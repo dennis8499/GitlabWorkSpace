@@ -2,7 +2,9 @@
 
 在 VS Code 單一工作台瀏覽 GitLab 專案、閱讀及討論 Issue、維護知識、審查變更與追蹤工時。
 
-0.58.8 讓 MR 預檢在切換頁面時繼續驗證 WorkflowKit，並確保舊版 runner 在取得 Git 憑證前完成必要的完整檢查。詳見 [0.58.8 版本說明](docs/releases/v0.58.8.md)。
+0.59.0 在 Wiki 選單加入「BA 可行性驗證」。搭配 WorkflowKit 1.13.0，工作台使用 Z3、Hypothesis 和 CrossHair 驗證 Markdown 需求文件。 [0.59.0 發行說明](https://github.com/dennis8499/GitlabWorkSpace/releases/tag/v0.59.0)
+
+MR 預檢可在切換頁面時繼續驗證 WorkflowKit，舊版 runner 在取得 Git 憑證前會完成必要的完整檢查。 [MR 預檢版本說明](docs/releases/v0.58.8.md)
 
 0.58.4 重新核對已安裝的 Reviewer、讓同一份審查只使用一個終端，並修正 Repo 清單刷新及 PowerShell 自動搜尋。詳見 [0.58.4 版本說明](docs/releases/v0.58.4.md)。
 
