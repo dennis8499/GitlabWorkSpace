@@ -43,14 +43,28 @@ test('both Analysis profiles expose the frozen analysis capabilities while BMAD 
   for (const profile of ['group', 'repository'] as const) {
     assert.equal(snapshot.capabilities[profile].includes('bmad-workflow'), false);
     assert.equal(snapshot.capabilities[profile].length, 14);
-    const legacyCards = getSkillGuideCards(profile).filter(card => card.tool !== 'commit-reviewer');
+    const legacyCards = getSkillGuideCards(profile).filter(card => card.tool !== 'commit-reviewer' && card.id !== 'ba-verification');
     assert.deepEqual(legacyCards.filter(card => card.id !== 'visualize').map(card => card.id).sort(), snapshot.capabilities[profile]);
     assert.ok(current.capabilities[profile].includes('bmad-workflow'));
     assert.deepEqual(legacyCards.map(card => card.id).sort(),
       current.capabilities[profile].filter((capability: string) => capability !== 'bmad-workflow'));
     const latest = JSON.parse(readFileSync(path.join(__dirname, '../../../test/fixtures/workflowkit-release-1.5.0/capabilities.json'), 'utf8'));
-    assert.deepEqual(getSkillGuideCards(profile).map(card => card.id).sort(),
+    assert.deepEqual(getSkillGuideCards(profile).filter(card => card.id !== 'ba-verification').map(card => card.id).sort(),
       latest.capabilities[profile].filter((capability: string) => !['bmad-workflow', 'model-routing'].includes(capability)));
+  }
+});
+
+test('copied BA prompts keep the standard-library workflow in both profiles', () => {
+  for (const profile of ['group', 'repository'] as const) {
+    const card = getSkillGuideCards(profile).find(candidate => candidate.id === 'ba-verification');
+    assert.ok(card);
+    assert.equal(card.fields.some(field => field.id === 'repo'), profile === 'group');
+    const inputs = { 'ba-verification.repo': context.repositories[0].path, 'ba-verification.document': 'docs/自撰 BA.md',
+      'ba-verification.destination': '對話', 'wiki.profile': profile };
+    const prompt = buildSkillGuidePrompt(card, inputs, { ...context, profile, root: context.repositories[0].path });
+    assert.match(prompt, /docs\/自撰 BA\.md/);
+    assert.match(prompt, /ba-verification-workflow\.md/);
+    assert.doesNotMatch(prompt, /WorkflowKit runner|\.venv|agent\/model\.json/);
   }
 });
 

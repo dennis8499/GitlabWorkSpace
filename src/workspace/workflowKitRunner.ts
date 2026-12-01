@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import type { PythonRuntime } from './pythonRuntime';
 import { isReviewerTool, type WorkflowKitRunnerBinding } from './reviewSessionProtocol';
 import { assertWorkflowKitManifestCurrent, readWorkflowKitManifest, type VerifiedWorkflowKitManifest, type WorkflowKitManifest } from './workflowKitIntegration';
+import { ownedStoragePath } from '../storage/ownedStorage';
 
 const RUNNER_RELATIVE_PATH = '.agents/gitlab-workspace-kit/run.py';
 const RUNNER_FILE = RUNNER_RELATIVE_PATH.split('/').join(path.sep);
@@ -56,6 +57,23 @@ async function verifiedAsset(root: string, relative: string, expected: unknown):
   const bytes = await fs.readFile(file);
   if (createHash('sha256').update(bytes).digest('hex') !== expected) throw new Error('WorkflowKit runner 能力與安裝紀錄不符。');
   return bytes;
+}
+
+export async function workflowKitBaHelper(installation: VerifiedWorkflowKitInstallation): Promise<string> {
+  const { marker, runner } = installation;
+  const helper = '.agents/gitlab-workspace-kit/scripts/ba-verification.py';
+  if (!runner || !Array.isArray(marker.capabilities) || !marker.capabilities.includes('ba-verification')) {
+    throw new Error('已驗證的 WorkflowKit 缺少 BA 驗證能力。');
+  }
+  for (const relative of [CAPABILITIES_FILE, helper]) {
+    if (!await ownedStoragePath(marker.root, path.join(marker.root, relative))) {
+      throw new Error('缺少受管理的 BA 驗證工具。');
+    }
+  }
+  const capabilities = JSON.parse((await verifiedAsset(marker.root, CAPABILITIES_FILE, marker.files[CAPABILITIES_FILE])).toString('utf8'));
+  if (capabilities.ba_verification !== 1) throw new Error('WorkflowKit 的 BA 驗證介面不相容。');
+  await verifiedAsset(marker.root, helper, marker.files[helper]);
+  return path.join(marker.root, helper);
 }
 
 /** The installer status API authenticates the marker before a caller requests this binding. */
@@ -117,7 +135,7 @@ async function unboundRunnerManifest(root: string): Promise<WorkflowKitManifest 
 /** Recheck the runner before launch and preserve Python launcher arguments for both processes. */
 export async function workflowKitPythonCommand(python: PythonRuntime,
   runner: WorkflowKitRunnerBinding | undefined, helperArgs: readonly string[], options: {
-    readOnly?: boolean; installation?: VerifiedWorkflowKitManifest;
+    readOnly?: boolean; isolated?: boolean; installation?: VerifiedWorkflowKitManifest;
   } = {}): Promise<{ executable: string; args: string[] }> {
   const installation = options.installation;
   if (installation) await assertWorkflowKitManifestCurrent(installation);
@@ -147,5 +165,6 @@ export async function workflowKitPythonCommand(python: PythonRuntime,
     ? ['--read-only', ...(installation && runner.read_only_manifest_sha256
       ? ['--expected-install-manifest-sha256', installation.sha256] : [])] : [];
   return { executable: python.executable,
-    args: [...python.args, '-X', 'utf8', '-B', runner.script_path, ...readOnly, '--', python.executable, ...python.args, ...helperArgs] };
+    args: [...python.args, '-X', 'utf8', '-B', ...(options.isolated ? ['-I'] : []), runner.script_path,
+      ...readOnly, '--', python.executable, ...python.args, ...helperArgs] };
 }

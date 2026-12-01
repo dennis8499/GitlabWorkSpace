@@ -8,6 +8,7 @@ import { NetworkLeaseError } from '../../src/api/localNetworkLease';
 import { windowsExecutionLeases } from '../../src/api/windowsLocalLease';
 import { resolveProjectRootContext } from '../../src/workspace/projectRoot';
 import { WorkflowKitService, WorkflowKitVersionMismatchError, type WorkflowKitContext } from '../../src/workspace/workflowKitService';
+import { WorkflowKitInstallerFailure } from '../../src/workspace/workflowKitResult';
 import { readInstalledReviewerBinding } from '../../src/workspace/installedReviewer';
 import { workflowKitPythonCommand } from '../../src/workspace/workflowKitRunner';
 import * as runnerModule from '../../src/workspace/workflowKitRunner';
@@ -46,6 +47,54 @@ function latch() {
   const promise = new Promise<void>(done => { resolve = done; });
   return { promise, resolve };
 }
+
+test('BA-capable installation requires a ready receipt or an exact recovered installation', async t => {
+  const selected = { id: 'ba-kit', version: '1.13.0', source: 'github', format: 'zip', entryRoot: 'workflow-kit',
+    descriptor: { installerApi: 2 }, archivePath: 'kit.zip', installerPath: 'installer.py', sha256: 'c'.repeat(64) };
+  const receipt = { status: 'ready', environment: 'kit-' + 'a'.repeat(32),
+    versions: { z3: '5', hypothesis: '6', crosshair: '0' } };
+  const success = { ok: true, package: 'gitlab-workspace-kit', version: selected.version, source: selected.source, profile: 'group' };
+  for (const scenario of ['ready', 'lost-output', 'missing-engine', 'wheel-failure'] as const) {
+    await t.test(scenario, async child => {
+      const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kit-ba-install-')));
+      child.after(() => rm(root, { recursive: true, force: true }));
+      const runtime = { python: { executable: 'fixture-python.exe', version: 'Python 3.14', args: [], env: {} },
+        authorization: 'a'.repeat(64) };
+      const calls: string[] = [];
+      const service = new WorkflowKitService({ ...options(root, [selected], async () => ({})),
+        baInstallRuntime: async target => { assert.equal(target, root); return runtime; },
+        runHelper: async (args, timeout, installerPath, beforeLaunch, ba) => {
+          if (args[0] === 'status') return { ok: true, status: 'missing' };
+          calls.push(args[0]);
+          assert.equal(ba, runtime);
+          assert.equal(installerPath, selected.installerPath);
+          await beforeLaunch?.();
+          if (args[0] === 'verify-ba-install') {
+            assert.equal(timeout, 120_000);
+            assert.deepEqual(args.slice(1), [root, selected.version, selected.source, '--archive-sha256', selected.sha256, '--profile', 'group']);
+            return { ...success, baRuntime: receipt };
+          }
+          assert.equal(timeout, 15 * 60_000);
+          assert.ok(args.includes('--prepare-ba-runtime'));
+          if (scenario === 'lost-output') throw new Error('missing stdout');
+          if (scenario === 'wheel-failure') throw new WorkflowKitInstallerFailure('missing wheel');
+          const baRuntime = scenario === 'missing-engine' ? { ...receipt, versions: { ...receipt.versions, crosshair: undefined } } : receipt;
+          return { ...success, baRuntime };
+        }
+      });
+      child.after(() => service.dispose());
+      service.setContext(context(root, 'fixture'));
+      await service.refreshStatus();
+      const operation = service.install(selected.id, {
+        canInstall: () => undefined, checkAccess: () => undefined, validateTarget: async () => undefined
+      });
+      if (scenario === 'missing-engine') await assert.rejects(operation, /CrossHair/);
+      else if (scenario === 'wheel-failure') await assert.rejects(operation, /missing wheel/);
+      else assert.equal((await operation).version, selected.version);
+      assert.deepEqual(calls, scenario === 'lost-output' ? ['install', 'verify-ba-install'] : ['install']);
+    });
+  }
+});
 
 async function verificationFixture(t: test.TestContext, attestedRunner = true, source = 'bundled') {
   const root = await mkdtemp(path.join(os.tmpdir(), 'kit-attestation-'));

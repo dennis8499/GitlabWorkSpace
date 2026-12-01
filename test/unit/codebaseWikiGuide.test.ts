@@ -5,10 +5,10 @@ import {
 } from '../../src/webview/codebaseWikiGuideData';
 
 test('defines the complete offline Codebase LLM Wiki guide and working default selections', () => {
-  assert.equal(wikiGuideCards.length, 14);
+  assert.equal(wikiGuideCards.length, 15);
   assert.deepEqual(wikiGuideCards.map((card) => card.id), [
     'install', 'ingest', 'query', 'functional-exploration', 'lint', 'audit', 'adr', 'synthesis', 'visualize', 'business-analysis',
-    'system-analysis', 'system-design', 'notebooklm-export', 'archaeology'
+    'ba-verification', 'system-analysis', 'system-design', 'notebooklm-export', 'archaeology'
   ]);
 
   const defaults = createDefaultWikiGuideInputs();
@@ -16,6 +16,7 @@ test('defines the complete offline Codebase LLM Wiki guide and working default s
   assert.equal(defaults['ingest.mode'], '互動');
   assert.equal(defaults['lint.operation'], '品質檢查');
   assert.equal(defaults['notebooklm-export.root'], '.');
+  assert.equal(defaults['ba-verification.destination'], '對話');
   assert.equal(wikiGuideCards.find((card) => card.id === 'install')!.fields.length, 0);
   assert.equal(canCopyWikiPrompt(wikiGuideCards.find((card) => card.id === 'install')!, defaults), false);
   assert.equal(canCopyWikiPrompt(wikiGuideCards.find((card) => card.id === 'notebooklm-export')!, defaults), true);

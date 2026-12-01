@@ -129,6 +129,17 @@ export const wikiGuideCards: readonly WikiGuideCard[] = [
     fields: [field('scope', '分析範圍（選填）', { placeholder: '留空代表整體系統。' })]
   },
   {
+    id: 'ba-verification', title: 'BA 可行性驗證',
+    description: '用自撰 Markdown 檢查業務規則及流程，並核對目前程式的支援。',
+    output: '可重播反例、缺口及改善建議。',
+    behavior: '安裝 WorkflowKit 時準備 Z3、Hypothesis 和 CrossHair。複製提示詞使用 Python 標準庫。',
+    fields: [
+      field('repo', '來源 Repo', { required: true }),
+      field('document', 'Markdown 需求文件路徑', { required: true, placeholder: '例如 docs/order-rules.md' }),
+      field('destination', '報告位置', { kind: 'select', defaultValue: '對話', options: ['對話', '保存 Wiki'] })
+    ]
+  },
+  {
     id: 'system-analysis', title: 'SA 系統分析文件',
     description: '在 BA 與 Wiki 證據上整理 solution-neutral 的系統需求。',
     output: '可驗證的系統需求，以及 SR／NFR／IF 追溯。',
@@ -306,6 +317,17 @@ function buildWikiGuideTaskPrompt(cardId: string, inputs: WikiGuideInputValues, 
     }
     case 'business-analysis':
       return `請使用 $codebase-wiki，以目前 Wiki 與可查證來源產出「${promptValue(card, 'scope', inputs)}」的標準 BA 業務分析文件；依 Business Analysis 標準建立功能涵蓋、BA IDs 與 gaps，保留人工 notes，寫入 wiki/synthesis/，並同步 wiki/index.md 與 wiki/log.md。`;
+    case 'ba-verification': {
+      const repo = context?.profile === 'repository' ? context.root : inputValue(card, 'repo', inputs);
+      return [
+        '請依 $codebase-wiki 的 references/ba-verification-workflow.md 驗證指定 Markdown 需求文件。',
+        `來源 Repo ${JSON.stringify(repo ?? '')}，需求文件路徑 ${JSON.stringify(inputValue(card, 'document', inputs))}。相對路徑以來源 Repo 為基準。`,
+        '唯讀核對原文、程式、設定及測試原始碼。獨立使用時執行 Python 標準庫驗證器，提供原文定位、反例以及改善建議。',
+        inputValue(card, 'destination', inputs) === '保存 Wiki'
+          ? '我要求將報告保存到目前工作區所屬的 Wiki。'
+          : '請只在對話回報。'
+      ].join('\n');
+    }
     case 'system-analysis':
       return `請使用 $codebase-wiki，基於「${promptValue(card, 'scope', inputs)}」的 BA 與目前 Wiki 產出 solution-neutral SA 系統分析文件。使用 SR、NFR、IF 建立可驗證的需求與追溯，不加入技術選型或部署設計；保留人工 notes，並同步 wiki/index.md 與 wiki/log.md。`;
     case 'system-design':

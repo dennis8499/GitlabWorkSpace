@@ -1,3 +1,5 @@
+export class WorkflowKitInstallerFailure extends Error {}
+
 /** Extract a structured installer error without hiding its original message. */
 export function workflowKitFailure(output: string): Error | undefined {
   for (const line of output.trim().split(/\r?\n/).reverse()) {
@@ -5,7 +7,7 @@ export function workflowKitFailure(output: string): Error | undefined {
     try { value = JSON.parse(line); } catch { continue; }
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
     const result = value as Record<string, unknown>;
-    return result.ok === false && typeof result.error === 'string' ? new Error(result.error) : undefined;
+    return result.ok === false && typeof result.error === 'string' ? new WorkflowKitInstallerFailure(result.error) : undefined;
   }
   return undefined;
 }

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import * as vscode from 'vscode';
 import { WorkflowKitReleaseManager, WORKFLOW_KIT_RELEASES } from '../../src/workspace/workflowKitReleases';
 import { WorkflowKitService } from '../../src/workspace/workflowKitService';
@@ -14,6 +15,183 @@ import { readReviewerCapabilities } from '../../src/workspace/reviewerCapabiliti
 import { resolvePythonRuntime } from '../../src/workspace/pythonRuntime';
 import { LEASE_SCHEMA, networkRuntimeRoot } from '../../src/api/localNetworkLease';
 import { OperationLog } from '../../src/logging/operationLog';
+import type { CodexCliSource } from '../../src/codex/cliProtocol';
+import type { ManualCodexResult, ManualCodexTerminal } from '../../src/codex/manualTerminal';
+import type { CodexTerminalLaunch } from '../../src/codex/terminal';
+
+const baCandidate = process.env.GITLAB_WORKSPACE_BA_CANDIDATE;
+const baDigest = (content: Buffer) => createHash('sha256').update(content).digest('hex');
+
+async function baReceipt(file: string) {
+  const deadline = Date.now() + 145_000;
+  while (Date.now() < deadline) {
+    try { return JSON.parse(await readFile(file, 'utf8')); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    await delay(150);
+  }
+  throw new Error(`BA 工作台沒有回傳 ${path.basename(file)}`);
+}
+
+async function seedBaInstall(root: string, profile: 'group' | 'repository') {
+  const runtime = path.join(root, '.gitlab-workspace', 'runtime', 'ba-verification');
+  const wheelhouse = process.env.GITLAB_WORKSPACE_BA_WHEELHOUSE;
+  const python311 = process.env.GITLAB_WORKSPACE_BA_PY311;
+  assert.ok(wheelhouse && python311);
+  await mkdir(runtime, { recursive: true });
+  await cp(wheelhouse, path.join(runtime, 'wheelhouse'), { recursive: true });
+  const python = profile === 'group' ? python311 : 'python';
+  await vscode.workspace.getConfiguration('gitlabWorkspace').update('pythonPath', python, vscode.ConfigurationTarget.Workspace);
+}
+
+async function verifyBaWorkbench(host: any, root: string, profile: 'group' | 'repository', source: string,
+  extensionRoot: string) {
+  const runtime = path.join(root, '.gitlab-workspace', 'runtime', 'ba-verification');
+  const venv = path.join(runtime, '.venv');
+  const installed = await baReceipt(path.join(root, '.gitlab-workspace', 'tool-manifests', 'workflow-kit.json'));
+  const environments = await readdir(venv);
+  assert.deepEqual(environments, [installed.baRuntime.environment]);
+  const ready = path.join(venv, installed.baRuntime.environment, 'Scripts', 'python.exe');
+  const smoke = 'import sys,z3,hypothesis,crosshair; print(".".join(map(str,sys.version_info[:2])))';
+  assert.equal(execFileSync(ready, ['-I', '-B', '-c', smoke], { encoding: 'utf8' }).trim(),
+    profile === 'group' ? '3.11' : '3.14');
+  await rename(path.join(runtime, 'wheelhouse'), path.join(runtime, 'offline-install-wheels'));
+  const wikiSource = path.resolve(extensionRoot, '..', 'code-base-llm-wiki');
+  await cp(path.join(wikiSource, 'samples', 'task-tracker'), source, { recursive: true });
+  const model = await readFile(process.env.GITLAB_WORKSPACE_BA_MODEL
+    ?? path.join(wikiSource, 'tests', 'fixtures', 'ba-verification', 'task-tracker.json'));
+  const expectedBaseline = process.env.GITLAB_WORKSPACE_BA_BASELINE;
+  const document = 'docs/ba-create-task.md';
+  const documentSha = baDigest(await readFile(path.join(source, document)));
+  const modelSha = baDigest(model);
+  const evidence = path.join(source, 'src/task_tracker/service.py');
+  const evidenceSha = baDigest(await readFile(evidence));
+  const relativeEvidence = path.relative(root, evidence).split(path.sep).join('/');
+  const log = path.join(root, 'wiki', 'log.md');
+  const initialLog = await readFile(log, 'utf8');
+  const proxies = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'];
+  const priorProxies = proxies.map(name => process.env[name]);
+  const messages: Array<{ type: string; message?: string }> = [];
+  const launcher = Object.assign(Object.create(WorkspacePanel.prototype), host, {
+    resolveProjectContext: async () => host.projectContext, cliRuns: new Map(), cliTerminals: new Map(),
+    cliSettlements: new Set(), cliInputQueue: Promise.resolve(), operationPhase: () => undefined, noteOutcome: () => undefined,
+    prepareCodexPowerShell: async () => '', codexManualStartSetting: () => ({ powerShell: '' }),
+    post: (message: { type: string; message?: string }) => messages.push(message)
+  });
+  const request = (save: boolean): Extract<CodexCliSource, { kind: 'skill' }> => ({
+    kind: 'skill', featureId: 'ba-verification', revision: launcher.getSkillsContext().revision,
+    inputs: { 'ba-verification.document': document, 'ba-verification.repo': source,
+      'ba-verification.destination': save ? '保存 Wiki' : '對話' }
+  });
+  const begin = async (save: boolean) => {
+    let show!: () => void;
+    let confirm!: (value: boolean) => void;
+    let exit!: (result: ManualCodexResult) => void;
+    let launched!: (options: CodexTerminalLaunch) => void;
+    const shown = new Promise<void>(resolve => { show = resolve; });
+    const handoff = new Promise<CodexTerminalLaunch>(resolve => { launched = resolve; });
+    const controller = new AbortController();
+    const cancel = () => { controller.abort(); confirm(false); exit({ state: 'not-started' }); };
+    const manual = {
+      signal: controller.signal, terminal: { show },
+      requested: new Promise<boolean>(resolve => { confirm = resolve; }),
+      completion: new Promise<ManualCodexResult>(resolve => { exit = resolve; }),
+      start() {}, close: cancel, reject: cancel
+    } as unknown as ManualCodexTerminal;
+    launcher.openManualCodexTerminal = async () => manual;
+    launcher.getCodexTerminal = () => ({
+      choose: async () => ({ executable: { file: 'fixture-codex.exe', version: '0.170.0' }, model: 'fixture', effort: 'high' }),
+      launch: async (_selection: unknown, options: CodexTerminalLaunch, controls: { beforeCreate: () => Promise<void> }) => {
+        await controls.beforeCreate(); launched(options); return manual.terminal;
+      }
+    });
+    const started: Promise<void> = launcher.runCodexCli(request(save));
+    const failure = started.then(() => { throw new Error('工作台在交接前已停止。'); });
+    await Promise.race([shown, failure]);
+    return {
+      async cancel() { cancel(); await started; },
+      async enter() { confirm(true); const options = await Promise.race([handoff, failure]); await started; return options; },
+      async finish() {
+        controller.abort(); // The production terminal also aborts its startup signal upon normal exit.
+        exit({ state: 'exited', code: 0 });
+        await delay(0);
+        await Promise.all([...launcher.cliSettlements]);
+      }
+    };
+  };
+  const run = async (save: boolean) => {
+    const terminal = await begin(save);
+    const options = await terminal.enter();
+    assert.ok(options.cwd.startsWith(path.join(runtime, 'jobs') + path.sep));
+    assert.deepEqual(options.writableRoots, [options.cwd]);
+    assert.match(options.prompt, /model\.json/);
+    await writeFile(path.join(options.cwd, 'model.tmp'), model);
+    await rename(path.join(options.cwd, 'model.tmp'), path.join(options.cwd, 'model.json'));
+    const receipt = await baReceipt(path.join(options.cwd, 'result.json'));
+    assert.equal(receipt.baseline?.status, 'complete', JSON.stringify(receipt));
+    assert.ok(['complete', 'partial'].includes(receipt.status), JSON.stringify(receipt));
+    assert.equal(receipt.document_sha256, documentSha);
+    assert.equal(receipt.model_sha256, modelSha);
+    if (expectedBaseline) assert.deepEqual(receipt.baseline, JSON.parse(await readFile(expectedBaseline, 'utf8')));
+    for (const key of ['z3', 'hypothesis', 'crosshair']) {
+      const engine = receipt.engines[key];
+      assert.equal(engine.model_sha256, modelSha, JSON.stringify({ engine, preparation: receipt.environment_issue }));
+      assert.ok(engine.version && engine.targets > 0, JSON.stringify(engine));
+    }
+    assert.ok(receipt.engines.crosshair.results.some((row: { symbolic_cases: number }) => row.symbolic_cases > 0));
+    return { terminal, directory: options.cwd, receipt };
+  };
+  try {
+    for (const name of proxies) process.env[name] = name === 'NO_PROXY' ? '' : 'http://127.0.0.1:9';
+    assert.ok(launcher.getSkillsContext().availableFeatures.includes('ba-verification'));
+    const copied = await launcher.prepareSkillGuideTask(request(false), undefined, undefined, true);
+    assert.equal(copied.ba, undefined);
+    assert.doesNotMatch(copied.prompt, /agent[\\/]model\.json/);
+    const waiting = await begin(false);
+    assert.deepEqual(await readdir(venv), environments);
+    await waiting.cancel();
+    assert.deepEqual(await readdir(venv), environments);
+
+    const chat = await run(false);
+    await chat.terminal.finish();
+    assert.deepEqual(await readdir(venv), environments);
+    assert.equal(await readFile(log, 'utf8'), initialLog);
+    assert.deepEqual(await readdir(path.join(root, 'wiki', 'synthesis')), ['.gitkeep']);
+
+    const saved = await run(true);
+    const draft = {
+      document_sha256: documentSha, model_sha256: modelSha, sources: { [relativeEvidence]: evidenceSha },
+      report: ['---', 'title: BA validation', 'type: synthesis', 'summary: Task Tracker BA findings',
+        'sources:', `  - ${JSON.stringify(relativeEvidence)}`, 'last_updated: 2026-11-30', 'tags: [ba]', 'status: active',
+        '---', '', '# BA validation', '', 'Both requests read the same count.', '',
+        '<!-- codebase-wiki:user-notes:start -->', '', '<!-- codebase-wiki:user-notes:end -->', ''].join('\n')
+    };
+    await writeFile(path.join(saved.directory, 'save.json'), JSON.stringify(draft));
+    await saved.terminal.finish();
+    assert.ok(!messages.some(message => message.type === 'error'), JSON.stringify(messages));
+    const published = await baReceipt(path.join(saved.directory, 'saved.json'));
+    const hostReceipt = await baReceipt(path.join(path.dirname(saved.directory), 'host', 'saved.json'));
+    assert.equal(hostReceipt.report, published.report);
+    const report = await readFile(path.join(root, published.report), 'utf8');
+    assert.match(report, /source_digest: "sha256:[0-9a-f]{64}"/);
+    assert.ok((await readFile(path.join(root, 'wiki/index.md'), 'utf8')).includes(path.basename(published.report, '.md')));
+    assert.equal((await readFile(log, 'utf8')).slice(initialLog.length).match(/\] synthesis \|/g)?.length, 1);
+    assert.equal(baDigest(await readFile(evidence)), evidenceSha);
+    assert.deepEqual(await readdir(venv), environments);
+    const resultDirectory = process.env.GITLAB_WORKSPACE_BA_RESULT_DIR;
+    if (resultDirectory) await writeFile(path.join(resultDirectory, `workbench-ba-${profile}.json`),
+      JSON.stringify({ profile, chat: chat.receipt, verification: saved.receipt, publication: hostReceipt }, null, 2));
+    console.log(`BA workbench ${profile}: SDK ${execFileSync(ready, ['--version']).toString().trim()}; ` +
+      `model ${modelSha}; ${JSON.stringify(Object.fromEntries(Object.entries(saved.receipt.engines).map(([id, value]) =>
+        [id, { version: (value as { version: string }).version, status: (value as { status: string }).status }])))}; published ${published.report}`);
+  } finally {
+    await launcher.shutdownCliTerminals();
+    proxies.forEach((name, index) => {
+      const previous = priorProxies[index];
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+}
 
 suite('Online workflow kit installation', () => {
   test('the shared root setting defaults to the opened folder and supports workspace overrides', async () => {
@@ -38,7 +216,7 @@ suite('WorkflowKit compatibility installation', () => {
   const externalProfiles = ['group', 'repository'] as const;
   const perProfileTimeout = 4 * 60_000;
 
-  for (const kitVersion of ['1.0.0', '1.3.1', '1.3.4', '1.3.5', '1.5.0']) test(`installs WorkflowKit ${kitVersion} and follows shared root changes`, async function () {
+  for (const kitVersion of ['1.0.0', '1.3.1', '1.3.4', '1.3.5', '1.5.0', ...(baCandidate && process.platform === 'win32' ? ['1.13.0'] : [])]) test(`installs WorkflowKit ${kitVersion} and follows shared root changes`, async function () {
     // Each case runs one install in the opened Repo and one in each external profile.
     this.timeout((1 + externalProfiles.length) * perProfileTimeout);
     const temporaryParent = process.env.GITLAB_WORKSPACE_KIT_TEST_TMP;
@@ -49,6 +227,7 @@ suite('WorkflowKit compatibility installation', () => {
     let configuration: vscode.WorkspaceConfiguration | undefined;
     let previous: ReturnType<vscode.WorkspaceConfiguration['inspect']>;
     const setting = 'projectRoot';
+    const userPython = vscode.workspace.getConfiguration('gitlabWorkspace').inspect<string>('pythonPath')?.workspaceValue;
     let configurationTarget = vscode.ConfigurationTarget.WorkspaceFolder;
     let host: any;
     let nativeRepository: { rootUri: vscode.Uri } | undefined;
@@ -75,7 +254,8 @@ suite('WorkflowKit compatibility installation', () => {
       assert.ok(nativeRepository, 'VS Code Git must register the actual Repo');
       const extensionRoot = path.resolve(__dirname, '../../..');
       const packageJSON = JSON.parse(await readFile(path.join(extensionRoot, 'package.json'), 'utf8'));
-      const fixture = path.join(extensionRoot, `test/fixtures/workflowkit-release-${kitVersion}`);
+      const testBa = kitVersion === '1.13.0';
+      const fixture = testBa ? baCandidate! : path.join(extensionRoot, `test/fixtures/workflowkit-release-${kitVersion}`);
       const kitIndex = JSON.parse(await readFile(path.join(fixture, 'release.json'), 'utf8'));
       const expectedSkills = [...kitIndex.skills].sort();
       assert.notEqual(kitIndex.version, packageJSON.version);
@@ -97,6 +277,7 @@ suite('WorkflowKit compatibility installation', () => {
       configurationTarget = (vscode.workspace.workspaceFolders?.length ?? 0) > 1 ? vscode.ConfigurationTarget.WorkspaceFolder : vscode.ConfigurationTarget.Workspace;
       await configuration.update(setting, '', configurationTarget);
       const values = new Map<string, unknown>([['gitlabWorkspace.projectFolder', vscode.Uri.file(root).toString()]]);
+      const secrets = new Map<string, string>();
       const coordinationLog: string[] = [];
       const log = new OperationLog({ info: () => undefined, warn: () => undefined, error: line => coordinationLog.push(line) });
       host = Object.assign(Object.create(WorkspacePanel.prototype), {
@@ -107,7 +288,9 @@ suite('WorkflowKit compatibility installation', () => {
         gitRepositories: { getInventory: async () => [{ path: nativeRepository!.rootUri.fsPath }] },
         projectRootSelecting: false,
         session: { log, getClient: () => { throw new Error('Offline installation must not request a GitLab client'); } },
-        context: { extensionUri: vscode.Uri.file(extensionRoot), extension: { packageJSON }, globalState: {
+        context: { extensionUri: vscode.Uri.file(extensionRoot), extension: { packageJSON }, globalStorageUri: vscode.Uri.file(path.join(temporary, 'storage')), secrets: {
+          get: async (key: string) => secrets.get(key), store: async (key: string, value: string) => { secrets.set(key, value); }
+        }, globalState: {
           get: (key: string) => values.get(key),
           update: async (key: string, value: unknown) => { values.set(key, value); }
         }, workspaceState: {
@@ -127,7 +310,8 @@ suite('WorkflowKit compatibility installation', () => {
         writeSource: async source => { await host.context.globalState.update('gitlabWorkspace.workflowKit.source', source); },
         pythonPath: () => 'python', reportPhase: () => undefined, onMessage: () => undefined,
         runWithInstallProgress: (_version, task) => task(), releaseManager: manager,
-        runHelper: (args, timeout, installerPath, beforeLaunch) => host.runWorkflowKitHelper([...args], timeout, beforeLaunch, installerPath),
+        baInstallRuntime: root => host.baInstallRuntime(root),
+        runHelper: (args, timeout, installerPath, beforeLaunch, ba) => host.runWorkflowKitHelper([...args], timeout, beforeLaunch, installerPath, ba),
         onDidChange: () => host.sendSnapshot()
       });
       await host.refreshWorkflowKitInstallState(false);
@@ -153,6 +337,7 @@ suite('WorkflowKit compatibility installation', () => {
         // The Windows repair command has its own tests. Move only this fixture to simulate completed repair.
         await rename(stale, stale + '.fixture-retired');
       }
+      if (testBa) await seedBaInstall(root, 'repository');
       await host.handleMessage({ type: 'installWorkflowKit', releaseId: selected.id });
       assert.equal(host.workflowKit.snapshot.installTarget.root, root);
       assert.equal(host.workflowKit.snapshot.installTarget.state.status, 'installed');
@@ -162,7 +347,7 @@ suite('WorkflowKit compatibility installation', () => {
       assert.equal(host.groupRoot, root);
       assert.deepEqual((await readdir(path.join(root, '.agents/skills'))).sort(), expectedSkills);
       if (kitVersion === '1.5.0') console.log('WorkflowKit 1.5.0: repository installation verified');
-      assert.equal((await readdir(root)).includes('_bmad'), ['1.3.1', '1.3.4', '1.3.5', '1.5.0'].includes(kitVersion));
+      assert.equal((await readdir(root)).includes('_bmad'), testBa || ['1.3.1', '1.3.4', '1.3.5', '1.5.0'].includes(kitVersion));
       if (['1.3.1', '1.3.4', '1.3.5', '1.5.0'].includes(kitVersion)) {
         assert.equal(host.workflowKit.snapshot.state.bmadMode, 'bundled');
         assert.ok(host.workflowKit.snapshot.state.capabilities.includes('visualize'));
@@ -213,10 +398,16 @@ suite('WorkflowKit compatibility installation', () => {
       await host.refreshWorkflowKit(false);
       const skills = host.getSkillsContext();
       assert.equal(skills.root, root); assert.equal(skills.installed.status, 'installed');
+      if (testBa) await verifyBaWorkbench(host, root, 'repository', root, extensionRoot);
       for (const profile of externalProfiles) {
         const external = path.join(temporary, `外部 ${profile}`); await mkdir(external);
         if (profile === 'repository') execFileSync('git', ['init', '--quiet', external]);
         const externalRoot = await realpath(external);
+        const source = path.join(externalRoot, 'Task Tracker');
+        if (testBa && profile === 'group') {
+          await mkdir(source);
+          execFileSync('git', ['init', '--quiet', source]);
+        }
         const existingBmad = kitVersion === '1.3.1' && profile === 'group' || kitVersion === '1.3.4' || ['1.3.5', '1.5.0'].includes(kitVersion);
         if (existingBmad) {
           await mkdir(path.join(externalRoot, '_bmad'), { recursive: true });
@@ -225,6 +416,7 @@ suite('WorkflowKit compatibility installation', () => {
         await configuration.update(setting, externalRoot, configurationTarget);
         await host.refreshWorkflowKit(false);
         assert.equal(host.workflowKit.snapshot.installTarget.profile, profile);
+        if (testBa) await seedBaInstall(externalRoot, profile);
         await host.handleMessage({ type: 'installWorkflowKit', releaseId: selected.id });
         assert.equal(host.workflowKit.snapshot.installTarget.root, externalRoot);
         assert.equal(host.workflowKit.snapshot.installTarget.state.status, 'installed');
@@ -232,7 +424,7 @@ suite('WorkflowKit compatibility installation', () => {
         if (kitVersion === '1.5.0') console.log(`WorkflowKit 1.5.0: external ${profile} installation verified`);
         assert.deepEqual((await readdir(path.join(externalRoot, '.agents/skills'))).sort(),
           existingBmad ? expectedSkills.filter((name: string) => !name.startsWith('bmad-')) : expectedSkills);
-        assert.equal((await readdir(externalRoot)).includes('_bmad'), existingBmad || kitVersion === '1.3.1');
+        assert.equal((await readdir(externalRoot)).includes('_bmad'), testBa || existingBmad || kitVersion === '1.3.1');
         if (existingBmad) {
           assert.equal(host.workflowKit.snapshot.state.bmadMode, 'external');
           assert.ok(!host.workflowKit.snapshot.state.capabilities.includes('bmad-workflow'));
@@ -243,6 +435,7 @@ suite('WorkflowKit compatibility installation', () => {
         assert.equal(host.getSkillsContext().installed.profile, profile);
         assert.notEqual(host.getSkillsContext().revision, skills.revision);
         assert.equal(vscode.workspace.workspaceFolders?.some(folder => folder.uri.fsPath === externalRoot), false);
+        if (testBa && profile === 'group') await verifyBaWorkbench(host, externalRoot, profile, source, extensionRoot);
       }
     } catch (error) {
       console.error(`WorkflowKit ${kitVersion} installation assertion failed:`, error);
@@ -255,6 +448,9 @@ suite('WorkflowKit compatibility installation', () => {
         if (host.remoteRefreshTimer) clearTimeout(host.remoteRefreshTimer);
       }
       if (configuration) await configuration.update(setting, configurationTarget === vscode.ConfigurationTarget.WorkspaceFolder ? previous?.workspaceFolderValue : previous?.workspaceValue, configurationTarget);
+      if (baCandidate && kitVersion === '1.13.0') {
+        await vscode.workspace.getConfiguration('gitlabWorkspace').update('pythonPath', userPython, vscode.ConfigurationTarget.Workspace);
+      }
       if (nativeRepository) await vscode.commands.executeCommand('git.close', nativeRepository.rootUri);
       if (fixtureAdded) {
         const restored = new Promise<void>(resolve => {

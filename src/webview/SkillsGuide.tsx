@@ -19,7 +19,7 @@ import { buildSkillGuideContext, buildSkillGuidePrompt, canCopySkillPrompt, getS
 const wikiGroups = [
   { title: '閱讀與探索', ids: ['query', 'functional-exploration', 'audit', 'archaeology'] },
   { title: '知識維護', ids: ['ingest', 'lint', 'adr', 'synthesis', 'visualize'] },
-  { title: '分析文件', ids: ['business-analysis', 'system-analysis', 'system-design'] },
+  { title: '分析文件', ids: ['business-analysis', 'ba-verification', 'system-analysis', 'system-design'] },
   { title: '匯出', ids: ['notebooklm-export'] }
 ];
 
@@ -60,9 +60,10 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
   const card = getSkillGuideCard(tool, state.selections[tool], profile);
   const available = skillsContext ? skillsContext.availableFeatures.includes(card.id) : !!context.groupRoot && kitInstalled;
   const reviewer = tool === 'merge-reviewer' || tool === 'release-reviewer';
-  const repositoryTool = reviewer || tool === 'commit-reviewer';
+  const groupBa = card.id === 'ba-verification' && profile === 'group';
+  const repositoryTool = reviewer || tool === 'commit-reviewer' || groupBa;
   const explicitRepositoryRequired = tool === 'commit-reviewer' && state.commitRepositoryRequired?.[card.id] === true;
-  const repositories = reviewerRepositories ?? context.repositories;
+  const repositories = groupBa ? context.repositories : reviewerRepositories ?? context.repositories;
   const repoInput = state.inputs[`${card.id}.repo`] ?? '';
   const selectedRepo = repositoryTool ? resolveReviewerRepository(repoInput, repositories) : undefined;
   const repo = selectedRepo?.path;

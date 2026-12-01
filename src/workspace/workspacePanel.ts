@@ -25,7 +25,7 @@ import type { IssuePanels } from '../issues/issuePanel';
 import { cloneProjects, createScopedGitEnvironment, prepareOperationLayout, projectRemoteIdentity, projectRemoteMatches, syncLocalDefaultBranches } from '../git/cloneService';
 import { resolveLocalRepositoryLayout } from './localRepositoryLayout';
 import { groupRepositoryPath, inspectWorkflowKitInstallRoot, localRepositoryStateAsync, resolveWorkflowKitInstallRoot, sameLocalPath, type WorkspaceRootResolution } from './workspacePaths';
-import { resolvePythonRuntime, withPythonRuntimeScope } from './pythonRuntime';
+import { resolveBaPythonRuntime, resolvePythonRuntime, withPythonRuntimeScope } from './pythonRuntime';
 import { workflowKitFailure } from './workflowKitResult';
 import type { BmadWorkflowController } from './bmadWorkflowController';
 import { buildBmadCommand } from './bmadCommand';
@@ -71,7 +71,7 @@ import type { BranchFreshness, ConnectedScope, LoadedWorkspaceIdentity, DraftIss
 import { parseWorkspaceRequest, WorkspaceProtocolError } from './workspaceRequestValidation';
 import { promptNativeAccountLogin, type NativeAccountLogin } from '../connection/nativeAccountLogin';
 import { workspaceSettingIds, type WorkspaceSettingId } from './workspaceProtocol';
-import { WorkflowKitService, WorkflowKitVersionMismatchError } from './workflowKitService';
+import { WorkflowKitService, WorkflowKitVersionMismatchError, type WorkflowKitBaInstallRuntime } from './workflowKitService';
 import type { WorkflowKitStatusProof } from './workflowKitIntegration';
 import { workflowKitInstallationVerified, workflowKitInterfaceCompatible } from './workflowKitCompatibility';
 import { normalizeWorkspaceMode } from './workspaceProtocol';
@@ -88,7 +88,8 @@ import { readReviewerBranches } from './reviewerBranches';
 import { readReviewSessions, readReviewJob, readVerifiedReviewPublication, cancelReviewSession, reviewSessionScript, invalidateReviewAuth, reviewerAuthScope, defaultReviewRuntime, reviewRuntimeCandidates, resolveReviewRuntime, sharedReviewCacheRoot, sharedReviewCacheV2Root } from './reviewSessions';
 import { isReviewerTool, type ReviewerToolId } from './reviewSessionProtocol';
 import { readInstalledReviewerBinding } from './installedReviewer';
-import { readWorkflowKitRunnerBinding, type VerifiedWorkflowKitInstallation } from './workflowKitRunner';
+import { readWorkflowKitRunnerBinding, workflowKitBaHelper, workflowKitPythonCommand, type VerifiedWorkflowKitInstallation } from './workflowKitRunner';
+import { baWorkbenchHandoff, readBaEnvironmentKey, startBaVerification, type BaVerificationSelection } from './baVerificationTask';
 import { workflowKitPolicy, type WorkflowKitPolicy } from './workflowKitPolicy';
 import { GitRepositoryService } from '../git/gitRepositoryService';
 import { isGitPanelRequest, isGitWriteAction, isGitRefName } from '../git/gitProtocol';
@@ -112,6 +113,8 @@ interface WorkflowCliPreparation {
   writableRoots: string[];
   prompt: string;
   skill: { name: string; path: string };
+  ba?: BaVerificationSelection & { installation: VerifiedWorkflowKitInstallation };
+  disposeTask?: () => Promise<void>;
   reviewerRuntimeRoots?: string[];
   review?: { tool: ReviewerToolId; requestId: string; runtimeRoot: string; workspace: string; repository: string };
   finish?: () => Promise<void>;
@@ -422,7 +425,8 @@ export class WorkspacePanel implements vscode.Disposable {
       pythonPath: () => vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'),
       reportPhase: (action, phase) => this.operationPhase(action, phase),
       onMessage: message => this.post({ type: 'message', message }),
-      runHelper: (args, timeout, installerPath, beforeLaunch) => this.runWorkflowKitHelper([...args], timeout, beforeLaunch, installerPath),
+      baInstallRuntime: root => this.baInstallRuntime(root),
+      runHelper: (args, timeout, installerPath, beforeLaunch, ba) => this.runWorkflowKitHelper([...args], timeout, beforeLaunch, installerPath, ba),
       runWithInstallProgress: async (version, task) => await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
         title: `Install GitLab Workspace kit v${version}`, cancellable: false }, task),
       onDidChange: () => this.sendSnapshot()
@@ -2868,14 +2872,14 @@ export class WorkspacePanel implements vscode.Disposable {
     const gitLab = source.kind === 'merge-request';
     const checkAccess = this.captureProjectAccess(gitLab);
     let manual: ManualCodexTerminal | undefined;
-    const check = () => {
+    const checkWorkspace = () => {
       checkAccess();
-      manual?.signal.throwIfAborted();
       if (this.disposed || this.cliShuttingDown || !vscode.workspace.isTrusted) throw new Error('工作區已關閉或信任狀態已變更。');
       if (gitLab && (!this.projectContext?.root || !sameLocalPath(this.projectContext.root, root))) {
         throw new Error('專案根目錄已變更，請重新執行審查。');
       }
     };
+    const check = () => { checkWorkspace(); manual?.signal.throwIfAborted(); };
     if (source.kind === 'review' && source.action === 'resume') {
       const review = await this.locateReviewSession(source);
       if (!await this.reserveNativeReview(tracked, source.tool, review.root, source.requestId, root, check)) return;
@@ -2982,7 +2986,47 @@ export class WorkspacePanel implements vscode.Disposable {
           prepared = await this.prepareCliMergeRequest(source, current, root, localRepository, check, hold, manual?.signal);
         } else if (source.kind === 'skill') {
           prepared = await this.prepareSkillGuideTask(source);
-          if (prepared.skill.name === 'codebase-wiki') {
+          if (prepared.ba) {
+            const spec = prepared;
+            const ba = prepared.ba;
+            const checkBa = () => {
+              // Manual terminal completion also aborts its startup signal on exit zero.
+              if (launched) checkWorkspace();
+              else check();
+              if (source.revision !== this.getSkillsContext().revision) throw new Error('BA 的工作區或 Skills 環境已變更。');
+            };
+            await workflowKitBaHelper(ba.installation);
+            const python = await resolveBaPythonRuntime(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'),
+              ba.root, this.context.extensionUri.fsPath);
+            checkBa();
+            const key = await this.readBaEnvironmentKey();
+            this.operationPhase('runCodexCli', '正在核對 BA 驗證環境…');
+            const task = await startBaVerification({ ...ba, check: checkBa,
+              notify: message => this.post({ type: 'message', message }),
+              execute: async (operation, requestId, args) => {
+                checkBa();
+                await spec.verifyHandoff?.();
+                const helper = await workflowKitBaHelper(ba.installation);
+                const command = await workflowKitPythonCommand(python, ba.installation.runner, [
+                  '-X', 'utf8', '-I', '-B', helper, operation,
+                  '--manifest-sha256', ba.installation.marker.sha256, '--request-id', requestId, ...args
+                ], { installation: ba.installation.marker, isolated: true });
+                const cwd = path.join(ba.root, '.gitlab-workspace', 'runtime', 'ba-verification', 'jobs', requestId, 'host');
+                if (!await ownedStoragePath(ba.root, cwd)) throw new Error('BA 任務目錄已遺失。');
+                checkBa();
+                const result = await execLeasedFile(command.executable, command.args, {
+                  cwd, env: { ...python.env, GITLAB_WORKSPACE_BA_AUTH: key },
+                  timeout: operation === 'prepare' ? 510_000 : 135_000, maxBuffer: 32 * 1024 * 1024
+                });
+                return parseLastJsonLine(result.stdout);
+              }
+            });
+            spec.executionRoot = task.agent;
+            spec.writableRoots = [task.agent];
+            spec.prompt += `\n\n${baWorkbenchHandoff(task, ba.save)}`;
+            spec.finish = task.finish;
+            spec.rollback = spec.disposeTask = task.close;
+          } else if (prepared.skill.name === 'codebase-wiki') {
             for (const directory of prepared.writableRoots) {
               await ownedStoragePath(prepared.root, directory);
               await mkdir(directory, { recursive: true });
@@ -3095,6 +3139,7 @@ export class WorkspacePanel implements vscode.Disposable {
           }
           const exitCode = result?.state === 'exited' ? result.code : !result ? terminal.exitStatus?.code : undefined;
           if (!closing && exitCode !== undefined && exitCode !== 0) failure ??= `Codex CLI 結束，代碼 ${exitCode}。`;
+          if (closing || exitCode !== 0) await run.disposeTask?.();
           try {
             if (!closing && exitCode === 0) await withWindowsExecutionLeases(recovery, async () => { await run.finish?.(); });
           } catch (error) { failure ??= readableError(error); }
@@ -3119,7 +3164,10 @@ export class WorkspacePanel implements vscode.Disposable {
             this.setCodexRunState(tracked, 'failed', failure ?? 'Codex CLI 已停止，終端未回傳退出代碼。');
             if (failure) this.post({ type: 'error', message: failure });
           } else this.forgetCodexRun(tracked);
-        } finally { this.cliTerminals.delete(terminal); }
+        } finally {
+          await run.disposeTask?.();
+          this.cliTerminals.delete(terminal);
+        }
       };
       let settling: Promise<void> | undefined;
       const settle = () => {
@@ -3132,6 +3180,7 @@ export class WorkspacePanel implements vscode.Disposable {
       const close = async () => {
         if (!closing && (manual || !terminal.exitStatus)) {
           closing = true;
+          void run.disposeTask?.().catch(() => undefined);
           try { if (manual) manual.close(); else terminal.dispose(); }
           catch { /* Process termination still needs to be checked. */ }
         }
@@ -3332,6 +3381,17 @@ export class WorkspacePanel implements vscode.Disposable {
     this.post({ type: 'message', message: '已複製目前環境的 Skills 提示詞。' });
   }
 
+  private async readBaEnvironmentKey(): Promise<string> {
+    return readBaEnvironmentKey(this.context.globalStorageUri.fsPath, this.context.secrets);
+  }
+
+  private async baInstallRuntime(root: string): Promise<WorkflowKitBaInstallRuntime> {
+    if (!vscode.workspace.isTrusted) throw new Error('請先信任此 VS Code 工作區，才能安裝 BA 工具。');
+    const configured = vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python');
+    const python = await resolveBaPythonRuntime(configured, root, this.context.extensionUri.fsPath);
+    return { python, authorization: await this.readBaEnvironmentKey() };
+  }
+
   private async workflowCliSpec(title: string, root: string, skill: string, prompt: string, extraRoots: string[] = []): Promise<WorkflowCliPreparation> {
     const canonical = await realpath(root);
     return { title, root: canonical, skill: { name: skill, path: path.join(canonical, '.agents', 'skills', skill, 'SKILL.md') },
@@ -3464,6 +3524,22 @@ export class WorkspacePanel implements vscode.Disposable {
       if (card.id === 'notebooklm-export') spec.writableRoots.push(path.join(spec.root, '.notebooklm'));
       spec.prompt += `\n\n本次安裝及來源根目錄固定為 ${JSON.stringify(spec.root)}，Wiki 固定為 ${JSON.stringify(path.join(spec.root, 'wiki'))}。` +
         '執行目錄只是 helper runtime；所有來源與工具路徑均使用上述安裝根目錄解析，不得由 cwd 推導另一份 Wiki。原始碼保持唯讀。';
+      if (card.id === 'ba-verification') {
+        const group = current.mode === 'group';
+        const selected = group ? resolveReviewerRepository(inputs['ba-verification.repo'] ?? '', current.repositories)?.path : spec.root;
+        if (!selected) throw new Error('請為 BA 驗證選擇一個目前工作區的 Repo。');
+        const repository = await realpath(selected);
+        const gitMarker = await lstat(path.join(repository, '.git'));
+        if (!sameLocalPath(repository, selected) || gitMarker.isSymbolicLink() || (!gitMarker.isFile() && !gitMarker.isDirectory()) ||
+            (group && !sameLocalPath(path.dirname(repository), spec.root))) {
+          throw new Error('BA 驗證的來源須為目前工作區中已核對的 Repo。');
+        }
+        const document = inputs['ba-verification.document'].trim();
+        const save = inputs['ba-verification.destination'] === '保存 Wiki';
+        spec.prompt += `\nBA 驗證的來源 Repo 固定為 ${JSON.stringify(repository)}。相對 BA 路徑以此 Repo 為基準。`;
+        spec.writableRoots = [helperRuntime];
+        if (!promptOnly) spec.ba = { root: spec.root, source: repository, document, save, installation };
+      }
       if (card.id === 'ingest') {
         const coverage = localWikiCoveragePlan({ ...spec, source: { kind: 'skill' as const, ...request } });
         if (coverage.full) spec.prompt += `\n\n本次要求完整所選來源的 coverage。以 ingest-coverage.py inventory 明確傳 --root ${JSON.stringify(spec.root)} 與範圍參數 ${JSON.stringify(coverage.scopeArgs)}，依 helper 介面保存至 ${JSON.stringify(coverage.ledger)}。` +
@@ -6096,12 +6172,13 @@ export class WorkspacePanel implements vscode.Disposable {
 
   /** Process execution stays behind an injected adapter; the service owns serialization and results. */
   private async runWorkflowKitHelper(args: string[], timeout = 10 * 60_000,
-    beforeLaunch?: () => void | Promise<void>, installerPath?: string): Promise<Record<string, unknown>> {
+    beforeLaunch?: () => void | Promise<void>, installerPath?: string, ba?: WorkflowKitBaInstallRuntime): Promise<Record<string, unknown>> {
     this.operationPhase('', '正在準備 Skills 執行環境…');
     const pythonPath = vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python');
-    const python = await resolvePythonRuntime(pythonPath);
+    const python = ba?.python ?? await resolvePythonRuntime(pythonPath);
     await beforeLaunch?.();
-    this.operationPhase('', args[0] === 'install' ? '正在安裝 Skills…' : args[0] === 'inspect' ? '正在驗證工作流程包…' : '正在檢查 Skills 安裝狀態…');
+    this.operationPhase('', args[0] === 'install' && ba ? '正在安裝 Skills 與 BA Python 環境…' :
+      args[0] === 'install' ? '正在安裝 Skills…' : args[0] === 'inspect' ? '正在驗證工作流程包…' : '正在檢查 Skills 安裝狀態…');
     const helper: WorkflowKitHelper = installerPath ? { path: installerPath, version: '' }
       : await this.workflowKitHelper(args[0] === 'status' ? args[1] : undefined);
     try {
@@ -6111,8 +6188,9 @@ export class WorkspacePanel implements vscode.Disposable {
       args = index >= 0 ? [...args.slice(0, index + 1), version, ...args.slice(index + 2)]
         : [...args, '--expected-version', version];
     }
-    const result = await execLeasedFile(python.executable, [...python.args, helper.path, ...args], {
-      cwd: this.context.extensionUri.fsPath, env: python.env, timeout, maxBuffer: 1024 * 1024
+    const result = await execLeasedFile(python.executable, [...python.args, ...(ba ? ['-X', 'utf8', '-I', '-B'] : []), helper.path, ...args], {
+      cwd: this.context.extensionUri.fsPath, env: ba ? { ...python.env, GITLAB_WORKSPACE_BA_AUTH: ba.authorization } : python.env,
+      timeout, maxBuffer: 1024 * 1024
     }, helper.recovery ? [helper.recovery] : []).catch((error: unknown) => {
       const stdout = error && typeof error === 'object' && 'stdout' in error && typeof error.stdout === 'string' ? error.stdout : '';
       const stderr = error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr : '';

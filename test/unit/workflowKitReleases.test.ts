@@ -104,7 +104,7 @@ test('reports an unusable latest release without automatically installing an old
       const bytes = Buffer.from(JSON.stringify({ ...latest.descriptor, schema: 'workflowkit-release/v2' }));
       latest.files.set('release.json', bytes);
       Object.assign(latest.api.assets[0], { size: bytes.length, digest: `sha256:${sha(bytes)}` });
-    } else if (problem === 'installer') updateDescriptor(latest, { installerApi: 2 });
+    } else if (problem === 'installer') updateDescriptor(latest, { installerApi: 3 });
     else if (problem === 'missing-list') latest.api.assets = undefined as unknown as typeof latest.api.assets;
     else if (problem === 'missing-index') latest.api.assets = latest.api.assets.filter(asset => asset.name !== 'release.json');
     else if (problem === 'missing-archive') latest.api.assets = latest.api.assets.filter(asset => asset.name !== latest.descriptor.assets.package.name);
@@ -502,7 +502,7 @@ test('supports the intranet Gitea mirror without automatically contacting GitHub
 });
 test('reports an unsupported Gitea release without contacting GitHub', async t => {
   const latest = release('2.0.0', 'gitea');
-  updateDescriptor(latest, { installerApi: 2 });
+  updateDescriptor(latest, { installerApi: 3 });
   const { manager, calls } = await context(t, [release('1.0.0', 'gitea'), latest]);
   const versions = await manager.refresh('gitea');
   assert.equal(versions[0].available, false); assert.match(versions[0].error!, /安裝介面/);

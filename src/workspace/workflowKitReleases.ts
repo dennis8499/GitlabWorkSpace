@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, rename, rm, writeFile, realpath } from 'node:fs
 import path from 'node:path';
 import type { WorkflowKitReleaseSummary, RemoteToolSource } from './workspaceProtocol';
 import { compareVersions } from './workflowKitVersion';
-import { workflowKitInterfaceCompatible, workflowKitStatusApiCompatible } from './workflowKitCompatibility';
+import { workflowKitReleaseCompatible, workflowKitStatusApiCompatible } from './workflowKitCompatibility';
 import { LocalNetworkLease, NetworkLeaseError, atomicNetworkJson, reportWorkflowLeaseError } from '../api/localNetworkLease';
 import { windowsLeaseActive, type WindowsLeaseToken } from '../api/windowsLocalLease';
 import { currentOperationLog, type OperationLog } from '../logging/operationLog';
@@ -59,7 +59,7 @@ export class WorkflowKitReleaseManager {
     for (const item of (await this.readCache()).filter(record => record.source === source)
       .sort((a, b) => compareVersions(b.descriptor.version, a.descriptor.version))) {
       const descriptor = item.descriptor;
-      if (!workflowKitInterfaceCompatible(descriptor)) continue;
+      if (!workflowKitReleaseCompatible(descriptor)) continue;
       try {
         await verifiedFile(this.assetPath(descriptor.assets.installer), descriptor.assets.installer);
         await verifiedFile(this.assetPath(descriptor.assets.package), descriptor.assets.package);
@@ -114,7 +114,7 @@ export class WorkflowKitReleaseManager {
         if (!published || published.size !== asset.size || published.digest && published.digest !== `sha256:${asset.sha256}`) throw new PackageIntegrityError('Release 缺少完整且摘要一致的附件。');
         assertAssetUrl(published.browser_download_url, source, candidate.tag_name, asset.name);
       }
-      const compatible = workflowKitInterfaceCompatible(descriptor);
+      const compatible = workflowKitReleaseCompatible(descriptor);
       const selected: WorkflowKitRelease = { id: `workflowkit:${source}:${descriptor.version}:${digest(bytes)}`, version: descriptor.version, source,
         assetName: descriptor.assets.package.name, format: 'zip', entryRoot: 'workflow-kit', available: compatible,
         ...(!compatible ? { error: '此 Release 的工作台契約或安裝介面不受支援。' } : {}),

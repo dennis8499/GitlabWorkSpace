@@ -3,13 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { NetworkLeaseError } from '../api/localNetworkLease';
 import { execLeasedFile, withWindowsExecutionLeases } from '../api/windowsLocalLease';
 import type { OperationLog } from '../logging/operationLog';
-import { resolvePythonRuntime } from './pythonRuntime';
+import { resolvePythonRuntime, type PythonRuntime } from './pythonRuntime';
 import { assertWorkflowKitManagedInstructions, assertWorkflowKitManagedSkill, assertWorkflowKitManifestCurrent, installedKitIdentity, readWorkflowKitManifest,
   workflowKitTransactions, type WorkflowKitStatusProof } from './workflowKitIntegration';
 import { readWorkflowKitRunnerBinding, type VerifiedWorkflowKitInstallation } from './workflowKitRunner';
-import { workflowKitFailure, workflowKitWarnings } from './workflowKitResult';
+import { WorkflowKitInstallerFailure, workflowKitFailure, workflowKitWarnings } from './workflowKitResult';
 import { WorkflowKitReleaseManager, PackageIntegrityError, compareVersions } from './workflowKitReleases';
-import { workflowKitInterfaceCompatible, workflowKitStatusApiCompatible } from './workflowKitCompatibility';
+import { WORKFLOW_KIT_BA_INSTALLER_API, workflowKitInterfaceCompatible, workflowKitStatusApiCompatible } from './workflowKitCompatibility';
 import { resolveWorkflowKitInstallRoot, sameRealLocalPathAsync } from './workspacePaths';
 import type { InstalledWorkflowKitState, RemoteToolSource, ToolSource, WorkflowKitInstallTarget, WorkflowKitReleaseSummary } from './workspaceProtocol';
 import type { WorkflowKitRelease, WorkflowKitHelper } from './workflowKitReleases';
@@ -48,8 +48,15 @@ export interface WorkflowKitServiceOptions {
   runWithInstallProgress: (version: string, task: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>;
   log?: OperationLog;
   releaseManager?: WorkflowKitReleaseManager;
-  runHelper?: (args: readonly string[], timeout: number, installerPath?: string, beforeLaunch?: () => void | Promise<void>) => Promise<Record<string, unknown>>;
+  baInstallRuntime?: (root: string) => Promise<WorkflowKitBaInstallRuntime>;
+  runHelper?: (args: readonly string[], timeout: number, installerPath?: string, beforeLaunch?: () => void | Promise<void>,
+    ba?: WorkflowKitBaInstallRuntime) => Promise<Record<string, unknown>>;
   onDidChange?: () => void;
+}
+
+export interface WorkflowKitBaInstallRuntime {
+  python: PythonRuntime;
+  authorization: string;
 }
 
 export interface WorkflowKitInstallGuard {
@@ -264,12 +271,32 @@ export class WorkflowKitService {
       let result: Record<string, unknown>;
       try {
         const leases = 'recovery' in selected && Array.isArray(selected.recovery) ? selected.recovery : [];
-        result = await this.options.runWithInstallProgress(selected.version, () => withWindowsExecutionLeases(leases, () => this.runHelper(
-          ['install', selected.archivePath!, root, selected.version, selected.source, '--format', selected.format,
-            '--entry-root', selected.entryRoot, '--archive-sha256', selected.sha256, '--profile', profile],
-          10 * 60_000, selected.installerPath, beforeLaunch)));
+        const enhanced = selected.descriptor.installerApi === WORKFLOW_KIT_BA_INSTALLER_API;
+        result = await this.options.runWithInstallProgress(selected.version, () => withWindowsExecutionLeases(leases, async () => {
+          const ba = enhanced ? await this.options.baInstallRuntime?.(root) : undefined;
+          if (enhanced && !ba) throw new Error('無法取得 WorkflowKit 的 BA 安裝環境。');
+          const identity = [root, selected.version, selected.source];
+          const binding = ['--archive-sha256', selected.sha256, '--profile', profile];
+          const args = ['install', selected.archivePath!, ...identity, '--format', selected.format,
+            '--entry-root', selected.entryRoot, ...binding];
+          if (ba) args.push('--prepare-ba-runtime');
+          try {
+            return await this.runHelper(args, (ba ? 15 : 10) * 60_000, selected.installerPath, beforeLaunch, ba);
+          } catch (error) {
+            if (!ba || error instanceof WorkflowKitInstallerFailure) throw error;
+            // A lost response can follow a successful commit. Require the selected package and a live receipt.
+            try {
+              return await this.runHelper(['verify-ba-install', ...identity, ...binding], 120_000, selected.installerPath, beforeLaunch, ba);
+            } catch {
+              throw error;
+            }
+          }
+        }));
         if (result.package !== 'gitlab-workspace-kit' || result.version !== selected.version || result.profile !== profile) {
           throw new Error('安裝工具回傳的套件資訊不符。');
+        }
+        if (enhanced && (result.source !== selected.source || !baRuntimeReady(result.baRuntime))) {
+          throw new Error('安裝工具未確認 Z3、Hypothesis 與 CrossHair 已就緒。');
         }
       } catch (error) {
         const sourceLabel = selected.source === 'github' ? 'GitHub' : selected.source === 'gitea' ? 'Gitea' : 'WorkflowKit';
@@ -463,15 +490,16 @@ export class WorkflowKitService {
   }
 
   private async runHelper(args: readonly string[], timeout = 10 * 60_000, installerPath?: string,
-    beforeLaunch?: () => void | Promise<void>): Promise<Record<string, unknown>> {
+    beforeLaunch?: () => void | Promise<void>, ba?: WorkflowKitBaInstallRuntime): Promise<Record<string, unknown>> {
     const invoke = this.options.runHelper
-      ? () => this.options.runHelper!(args, timeout, installerPath, beforeLaunch)
+      ? () => this.options.runHelper!(args, timeout, installerPath, beforeLaunch, ba)
       : async () => {
       this.options.reportPhase('', '正在準備 Skills 執行環境…');
-      const python = await resolvePythonRuntime(this.options.pythonPath());
+      const python = ba?.python ?? await resolvePythonRuntime(this.options.pythonPath());
       await beforeLaunch?.();
       const action = args[0];
-      this.options.reportPhase('', action === 'install' ? '正在安裝 Skills…' : action === 'inspect' ? '正在驗證工作流程包…' : '正在檢查 Skills 安裝狀態…');
+      this.options.reportPhase('', action === 'install' && ba ? '正在安裝 Skills 與 BA Python 環境…' :
+        action === 'install' ? '正在安裝 Skills…' : action === 'inspect' ? '正在驗證工作流程包…' : '正在檢查 Skills 安裝狀態…');
       const helper: WorkflowKitHelper = installerPath ? { path: installerPath, version: '' } : await this.helper(action === 'status' ? String(args[1]) : undefined);
       try {
       let safeArgs = [...args];
@@ -480,8 +508,9 @@ export class WorkflowKitService {
         const version = helper.version;
         safeArgs = index >= 0 ? [...safeArgs.slice(0, index + 1), version, ...safeArgs.slice(index + 2)] : [...safeArgs, '--expected-version', version];
       }
-      const result = await execLeasedFile(python.executable, [...python.args, helper.path, ...safeArgs], {
-        cwd: this.options.extensionDirectory, env: python.env, timeout, maxBuffer: 1024 * 1024
+      const result = await execLeasedFile(python.executable, [...python.args, ...(ba ? ['-X', 'utf8', '-I', '-B'] : []), helper.path, ...safeArgs], {
+        cwd: this.options.extensionDirectory, env: ba ? { ...python.env, GITLAB_WORKSPACE_BA_AUTH: ba.authorization } : python.env,
+        timeout, maxBuffer: 1024 * 1024
       }, helper.recovery ? [helper.recovery] : []).catch((error: unknown) => {
         const output = error && typeof error === 'object' ? error as { stdout?: unknown; stderr?: unknown } : {};
         throw workflowKitFailure(typeof output.stdout === 'string' ? output.stdout : '') ??
@@ -521,6 +550,16 @@ export class WorkflowKitService {
   private assertActive(): void { if (this.disposed) throw new Error('WorkflowKit service is disposed.'); }
 
   private emit(): void { if (this.disposed) return; this.options.onDidChange?.(); for (const listener of this.listeners) listener(); }
+}
+
+function baRuntimeReady(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const receipt = value as Record<string, unknown>;
+  const versions = receipt.versions;
+  if (!versions || typeof versions !== 'object' || Array.isArray(versions)) return false;
+  const engines = versions as Record<string, unknown>;
+  return receipt.status === 'ready' && typeof receipt.environment === 'string' && /^kit-[a-f0-9]{32}$/.test(receipt.environment) &&
+    ['z3', 'hypothesis', 'crosshair'].every(engine => typeof engines[engine] === 'string' && !!engines[engine]);
 }
 
 function verifiedManifestDigest(response: Record<string, unknown>): string | undefined {

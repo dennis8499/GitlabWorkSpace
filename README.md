@@ -56,6 +56,7 @@
 - 本地 Codebase Wiki 在 Group 下選單一 Repo 時，只處理該 Repo 並保存在 Group 的 `wiki/`。直接開啟 Repo 時，成果保存在該 Repo 的 `wiki/`，來源包含 scanner 允許的本機修改。
 - 依 GitLab 帳號權限與伺服器能力操作討論串、子工作項目、通知、待辦、工時，以及複製、移動或刪除議題。
 - 在「Skills 功能指引」選擇 Wiki、MergeReviewer、ReleaseReviewer 或 CommitReviewer，填妥欄位後按「使用 Codex 執行」。合併審查與上版檢查在所選 Repo 的 `review-reports/` 產生報告。CommitReviewer 提供 Commit 草稿與 MR 前檢查，草稿由開發者手動複製。
+- 工作台安裝 WorkflowKit 1.13.0 時，以 `gitlabWorkspace.pythonPath` 指定的 Windows x64 CPython 3.11 或 3.14 建置專用 `.venv`。Z3、Hypothesis 與 CrossHair 通過檢查後才完成安裝，失敗時回復本次安裝或升級。完成後可在 Wiki 的「BA 可行性驗證」輸入一份 Markdown 需求文件，Group 模式另選一個直屬 Repo。獨立使用或複製提示詞時採用 Python 標準庫。預設在對話取得反例與建議，選擇「保存 Wiki」後寫入。
 - 以明確分支執行單一 Repo 與相關功能鏈審查；檢視指派給自己的 MR、回覆討論、核准或依 SHA 合併。
 - 「BMAD 開發流程」提供 `/goal`、`/plan`、`/build`、`/verify`、`/project` 五個入口，以及原生產物與進度。一般 Build 為預設。
 - 追蹤 Issue 工時；不確定的送出結果會先要求對帳，不自動重送。

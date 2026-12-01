@@ -61,7 +61,8 @@ function fixture(folders: string[], connected = false, workspaceState = memory()
   vscode.env.openExternal = async () => true;
   const installed = new Map<string, 'group' | 'repository'>();
   const calls: string[][] = [];
-  const bundle = { id: 'bundled', archivePath: 'offline.tar.xz', version: '0.17.0', source: 'bundled', format: 'tar.xz', entryRoot: 'workflow-kit', sha256: 'a'.repeat(64) };
+  const bundle = { id: 'bundled', archivePath: 'offline.tar.xz', version: '0.17.0', source: 'bundled', format: 'tar.xz',
+    entryRoot: 'workflow-kit', sha256: 'a'.repeat(64), descriptor: { installerApi: 1 } };
   const host: any = Object.assign(Object.create(WorkspacePanel!.prototype), {
     disposed: false, activeMode: 'sa', projectSource: 'local', developerView: 'list',
     requestGeneration: 0, viewGeneration: 0, inventoryGeneration: 0, cloneRootGeneration: 0,
@@ -119,7 +120,7 @@ test('an installer failure identifies the selected source and release', async t 
   const [, repo] = await directories(t); const { host } = fixture([repo]);
   const original = host.runWorkflowKitHelper;
   host.packages.getRelease = async () => ({ version: '2.0.0', source: 'github', archivePath: 'archive.zip', installerPath: 'installer.py',
-    format: 'zip', entryRoot: 'workflow-kit', sha256: 'a'.repeat(64) });
+    format: 'zip', entryRoot: 'workflow-kit', sha256: 'a'.repeat(64), descriptor: { installerApi: 1 } });
   host.runWorkflowKitHelper = async (args: string[], ...rest: unknown[]) => {
     if (args[0] === 'install') throw new Error('安裝工具拒絕操作');
     return original(args, ...rest);

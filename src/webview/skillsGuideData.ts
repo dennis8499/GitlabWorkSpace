@@ -118,7 +118,8 @@ export function resolveReviewerRepository<T extends { name: string; path: string
 }
 
 export function buildSkillGuideContext(card: SkillGuideCard, context: SkillGuideContext): string {
-  if (card.tool === 'codebase-wiki') return buildWikiGuideContext(context);
+  if (card.tool === 'codebase-wiki') return buildWikiGuideContext(
+    card.id === 'ba-verification' ? { ...context, workflowKitRunner: undefined } : context);
   if (context.reviewLaunch) return `GitLab Workspace 工作流程包版本：${context.workflowKitVersion ?? '已安裝'}\nSkills 專案根目錄：${context.root ?? context.groupRoot}`;
   return [
     `GitLab Workspace 工作流程包版本：${context.workflowKitVersion ?? '尚未安裝'}`,

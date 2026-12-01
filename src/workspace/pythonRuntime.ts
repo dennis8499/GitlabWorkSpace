@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { insideStorage } from '../storage/ownedStorage';
 
 const execFileAsync = promisify(execFile);
 
@@ -115,4 +117,36 @@ async function discoverPythonRuntime(configuredPath: string, platform: NodeJS.Pl
     }
   }
   throw new Error('需要 Python 3.11+ 才能安裝工具 Release。請確認 gitlabWorkspace.pythonPath，並確認 Windows 已安裝 Python 或 Python launcher。');
+}
+
+/** Choose a concrete interpreter before any process is started with the source as its working directory. */
+export async function resolveBaPythonRuntime(configuredPath: string, root: string, trustedCwd: string): Promise<PythonRuntime> {
+  const resolved = new Map<string, string>();
+  const outsideSource = async (file: string): Promise<string> => {
+    if (!path.isAbsolute(file)) throw new Error('Python 路徑須為絕對路徑。');
+    const physical = await realpath(file);
+    if (insideStorage(root, physical) || !(await stat(physical)).isFile()) throw new Error('Python 執行檔須位於 BA 來源外。');
+    return physical;
+  };
+  const python = await resolvePythonRuntime(configuredPath, process.platform, process.env, async (command, env) => {
+    const program = command.executable;
+    const searchPath = Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1] ?? '';
+    const suffix = process.platform === 'win32' && !path.extname(program) ? '.exe' : '';
+    const candidates = path.isAbsolute(program) ? [program] : path.basename(program) === program
+      ? searchPath.split(path.delimiter).map(folder => folder.replace(/^"(.*)"$/, '$1')).filter(path.isAbsolute)
+        .map(folder => path.join(folder, program + suffix)) : [];
+    for (const file of candidates) {
+      try {
+        const launcher = await outsideSource(file);
+        const result = await execFileAsync(launcher, [...command.args, '-X', 'utf8', '-I', '-B', '-c',
+          'import json, sys; print(json.dumps([sys.executable, sys.version.split()[0]]))'],
+        { cwd: trustedCwd, env, encoding: 'utf8', timeout: 10_000, windowsHide: true });
+        const [executable, version] = JSON.parse(result.stdout) as [string, string];
+        resolved.set(program, await outsideSource(executable));
+        return `Python ${version}`;
+      } catch { /* Try the next absolute interpreter outside the source. */ }
+    }
+    return '';
+  });
+  return { ...python, executable: resolved.get(python.executable)!, args: [] };
 }
