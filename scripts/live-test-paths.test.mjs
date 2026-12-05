@@ -1,7 +1,24 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import test from 'node:test';
-import { sameFilesystemPath, createLiveTestProfile } from './live-test-paths.mjs';
+import { sameFilesystemPath, createLiveTestProfile, reserveEvidenceDirectory, evidenceRuns } from './live-test-paths.mjs';
 import path from 'node:path';
+
+test('live evidence reserves unique run directories and preserves previous reports', t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'glw-live-evidence-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const first = reserveEvidenceDirectory(root, undefined, 'live');
+  const next = reserveEvidenceDirectory(root, undefined, 'live');
+  assert.notEqual(first, next);
+  const requested = path.join(root, evidenceRuns, 'requested');
+  assert.equal(reserveEvidenceDirectory(root, requested, 'live'), requested);
+  const report = path.join(requested, 'result.json');
+  writeFileSync(report, 'previous result');
+  assert.throws(() => reserveEvidenceDirectory(root, requested, 'live'), /already exists/);
+  assert.throws(() => reserveEvidenceDirectory(root, path.join(root, 'docs/work/old'), 'live'), /archived/);
+  assert.equal(readFileSync(report, 'utf8'), 'previous result');
+});
 
 test('fixture paths on Windows compare case-insensitively after normalization', () => {
   assert.equal(sameFilesystemPath(

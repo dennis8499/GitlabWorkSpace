@@ -16,7 +16,7 @@ function option(name) { const index = process.argv.indexOf(name); return index <
 const baselinePath = option('--baseline-vsix');
 if (!baselinePath) throw new Error('Pass --baseline-vsix <old.vsix>; add --revision-vsix <new.vsix> for comparison evidence.');
 const revisionPath = option('--revision-vsix');
-const outputPath = path.resolve(option('--output') || path.join(ROOT, 'docs/work/work-20261013-skills-ux/evidence/git-summary-commands.json'));
+const requestedOutput = option('--output');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function extractCode(bytes, destination) {
@@ -176,7 +176,16 @@ async function measure(vsixPath, temporary, label) {
       status: 'PASS', baseline, ...(revision ? { revision, coldReduction: {
         rawGitCommands: baseline.phases.coldSummary.rawGitCommands - revision.phases.coldSummary.rawGitCommands,
         nativeGetBranches: baseline.phases.coldSummary.nativeGetBranches - revision.phases.coldSummary.nativeGetBranches } } : {}) };
-    if (revision) { await fs.mkdir(path.dirname(outputPath), { recursive: true }); await fs.writeFile(outputPath, JSON.stringify(report, null, 2) + '\n'); }
+    let outputPath;
+    if (revision) {
+      const { reserveEvidenceDirectory } = await import('./live-test-paths.mjs');
+      outputPath = requestedOutput ? path.resolve(requestedOutput)
+        : path.join(reserveEvidenceDirectory(ROOT, undefined, 'git-summary'), 'git-summary-commands.json');
+      const relative = path.relative(ROOT, outputPath).split(path.sep).join('/');
+      if (relative.toLowerCase().startsWith('docs/work/')) throw new Error('Choose a new --output path outside the archived docs/work directory.');
+      await fs.mkdir(path.dirname(outputPath), { recursive: true });
+      await fs.writeFile(outputPath, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+    }
     process.stdout.write(JSON.stringify({ status: report.status, baseline: baseline.phases,
       ...(revision ? { revision: revision.phases, evidence: path.relative(ROOT, outputPath) } : { note: 'Baseline only; no comparison evidence written.' }) }, null, 2) + '\n');
   } finally {

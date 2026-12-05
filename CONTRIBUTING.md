@@ -39,7 +39,7 @@ npm test
 
 發行流程的 Python 測試預設使用兩個獨立 process，WorkflowKit 的三個 unittest class 分成三個工作，個別保留暫存夾與日誌，完整保留原有 16 個案例；固定附件在每個程序首次使用時驗證摘要。可透過 `GITLAB_WORKSPACE_TEST_WORKERS=1` 改為串行（接受 1–16）。每次執行的命令、退出碼、耗時及日誌位置寫入 `.gitlab-workspace-validation/runs/<時間>-<PID>/timings.json`；`GITLAB_WORKSPACE_VALIDATION_DIR` 必須指定本次尚未使用的證據目錄。`test/release/*_test.py` 與 `scripts/*.test.mjs` 會自動納入，新增測試須遵循這些命名。
 
-PR 的檢查由受信任 base commit 的分類器決定：只有 Webview／行為測試變更使用 `ui`，只有 unit 變更使用 `quick`，兩者混合使用 `ui`；只有公開文件使用 `package`，只有 `docs/work` 證據更新不跑產品回歸。其他程式、設定、依賴、未知或無法取得的變更一律完整驗證。重新命名會檢查前後兩個路徑。輕量 PR 使用 Windows／Python 3.11／VS Code stable，不能產生正式發行證據。main、版本標籤、手動及重用 workflow 仍使用完整三組矩陣。儲存庫若有 branch protection，請將穩定的 `Validation gate` 設為必要檢查，避免要求快 PR 不會產生的非 canonical 矩陣 job。
+PR 會由受信任 base commit 的分類器選擇驗證流程。Webview／行為變更使用 `ui`，只有單元測試使用 `quick`，公開文件使用 `package`，其他程式、設定或未知變更使用完整驗證。重新命名會比對新舊路徑。main、版本標籤、手動執行和重用 workflow 沿用完整三組矩陣。Branch protection 可要求穩定的 `Validation gate`。
 
 Extension Host 每次建立全新的使用者、擴充功能與日誌目錄，移除繼承的 Electron／VS Code 宿主執行環境，並保留明確指定的 `VSCODE_EXECUTABLE_PATH` 與 `VSCODE_TEST_VERSION`。`extension-host.json` 記錄實際執行檔、版本及移除的環境變數名稱；缺少安裝或指定版本不符會在長時間回歸前失敗。
 
@@ -51,7 +51,7 @@ Git GUI 的本機整合驗證使用獨立的工作目錄、VS Code 設定檔及�
 npm.cmd run test:git-gui:local
 ```
 
-測試會操作打包後的真實 Webview，並在開啟、點選檔案、暫存、提交及隱藏後各閒置 60 秒，分別記錄擴充功能的 Git 指令／Git API 呼叫與 VS Code Git 輸出。另驗證連點去重、Merge Parent Diff、空 Repo、Detached HEAD、真實 Worktree／Submodule、快速切換 Repo，以及 Webview 銷毀後的草稿還原。結果與截圖寫入 `docs/work/work-20261008-git-gui/evidence/`。破壞性操作的原生確認視窗由測試處理器回答；這個測試不驗證原生視窗的版面。加上 `--native-confirmation` 可另外驗證 Commit／Push 的 VS Code 自訂確認視窗；僅獨立測試設定檔使用 `window.dialogStyle=custom`，不涵蓋 Windows 系統原生視窗外觀。
+本機 Git GUI 測試操作打包後的 Webview，涵蓋連點去重、Merge Parent Diff、空 Repo、Detached HEAD、Worktree、Submodule、切換 Repo 與草稿還原。各階段閒置 60 秒以觀察 Git 指令及原生 Git API 呼叫。結果和截圖各自寫入 `.gitlab-workspace-validation/runs/` 下的獨立目錄。加上 `--native-confirmation` 可另測 Commit 和 Push 的 VS Code 自訂確認視窗。
 
 本機 Git GUI 測試接受已安裝的 VS Code 1.90 或更新版本，並在證據中記錄實際版本。若 VS Code 不在預設安裝位置，可明確指定執行檔；一般 Extension Host 測試也支援相同環境變數：
 
@@ -61,7 +61,23 @@ npm.cmd test
 npm.cmd run test:git-gui:local
 ```
 
-連線真實 GitLab 的測試預設要求 VS Code 1.140.0。可用測試參數 `--vscode-version 1.x.y` 明確指定 1.90 以上的固定版本；前後比較必須使用相同版本、資料與機器。`--evidence-dir docs/work/<工作目錄>/evidence` 可將報告集中到這次工作的目錄；`--label` 也會套用到各次執行報告，避免覆寫既有證據。Portable 模式也會為每次冷啟動建立獨立的 `VSCODE_PORTABLE` 根目錄，避免 CLI 的使用者資料參數被共用資料目錄覆蓋。
+實機測試以一份已驗證的候選 VSIX 為基準。GitLab CE 16.11.10 驗收使用 `http://127.0.0.1:8930` 和專用測試帳號。由測試程序提供 `GLW_CE16_TOKEN`。`preflight` 核對版本與測試父群組權限。每次執行用新的 Run ID，產物寫入獨立目錄。
+
+```powershell
+$env:VSCODE_EXECUTABLE_PATH = (Resolve-Path '.vscode-test/vscode-win32-x64-archive-1.147.0/Code.exe').Path
+$env:GLW_CE16_URL = 'http://127.0.0.1:8930'
+$env:GLW_CE16_EXPECTED_VERSION = '16.11.10'
+$runId = [guid]::NewGuid().ToString('N').Substring(0, 12)
+$vsix = (Resolve-Path 'dist/gitlab-workspace-0.59.0.vsix').Path
+node scripts/live-validation.mjs preflight --environment ce16
+node scripts/live-validation.mjs setup-acceptance --environment ce16 --run-id $runId
+node scripts/run-live-extension-tests.mjs --environment ce16 --fixture acceptance --run-id $runId --vsix $vsix --vscode-version 1.147.0
+node scripts/live-validation.mjs cleanup-acceptance --environment ce16 --run-id $runId
+```
+
+依序執行並確認各步結果。Setup 建立 manifest 後，遇到失敗也使用相同 Run ID 執行清理。使用 `--evidence-dir .gitlab-workspace-validation/runs/<new-directory>` 指定一個新目錄。效能比較使用 `--compare-with` 指向先前執行的 benchmark 報告。
+
+WorkflowKit 1.13.0 的 BA 安裝整合以 `GITLAB_WORKSPACE_BA_CANDIDATE` 指向已核對的正式附件目錄，`GITLAB_WORKSPACE_BA_WHEELHOUSE` 指向 Python 3.11／3.14 的離線依賴，`GITLAB_WORKSPACE_BA_PY311` 指向 Python 3.11。測試程序的主要 Python 採 3.14。使用現行 Extension Host 安裝相容性測試查驗 Group 和 Repo 兩種安裝。
 
 工作台使用 VS Code 的 `getState/setState` 保存 Issue、MR、Commit 草稿與選取狀態。隱藏時取消畫面讀取並釋放 Webview；已送出的寫入與工時計時仍繼續。恢復時使用 Host 快取並回傳完成回執，前端不重送寫入。側欄只接收 Repo 摘要，不接收 Diff 或提交歷史。
 

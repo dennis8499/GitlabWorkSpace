@@ -3,15 +3,20 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { chromium, type CDPSession, type Page } from 'playwright-core';
+import { chromium, errors, type CDPSession, type Page } from 'playwright-core';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
 import type { GitLabSession } from '../../src/connection/session';
-import type { WorkspaceSnapshot } from '../../src/workspace/workspaceProtocol';
+import type { IssuePanelRequest } from '../../src/issues/protocol';
+import type { NotificationSnapshot } from '../../src/notifications/notificationProtocol';
+import type { WorkspaceRequest, WorkspaceSnapshot } from '../../src/workspace/workspaceProtocol';
 import type { IssueGraphSnapshot } from '../../src/workspace/issueGraph';
 
 interface TestExtensionApi {
   session: GitLabSession;
+  getWorkspaceForTesting(): { dispatchMessage(request: WorkspaceRequest): Promise<void> };
+  getNotificationsForTesting(): NotificationSnapshot;
   setFetchForTesting(fetcher: typeof fetch): void;
   getGitRepositoryState(): Promise<{ repositories: Array<{ id: string; path: string; name: string; branches?: Array<{ name: string; kind: 'local' | 'remote' | 'tag'; current: boolean }> }>; available: boolean; message?: string }>;
   getGitRepositoryDetails?(repositoryId: string): Promise<{ branches: Array<{ name: string; kind: 'local' | 'remote' | 'tag'; current: boolean }> }>;
@@ -265,7 +270,14 @@ suite('Live GitLab Workspace Webview validation', function () {
       const forceWithLease = (gitGui.advancedActions as { forceWithLease?: Record<string, unknown> } | undefined)?.forceWithLease;
       assert.ok(forceWithLease, 'The advanced Git GUI actions completed before testing a persistent uncertain write.');
       forceWithLease.unknownOutcome = await exerciseUncertainForcePush(ui, workspaceRoot, runId, promptRace, actionTrace);
-      await page.screenshot({ path: path.join(path.dirname(reportPath), 'screenshots', 'local-git-gui.png') });
+      const screenshotPath = path.join(path.dirname(reportPath), 'screenshots', 'local-git-gui.png');
+      try {
+        await page.screenshot({ path: screenshotPath });
+      } catch (error) {
+        if (!(error instanceof errors.TimeoutError)) throw error;
+        await page.bringToFront();
+        await page.screenshot({ path: screenshotPath });
+      }
       const status = gitGui.committed === true && gitGui.pushedWithUpstream === true ? 'PASS' : gitGui.commitUi && typeof gitGui.commitUi === 'object' && 'error' in gitGui.commitUi && Boolean(gitGui.commitUi.error) ? 'FAIL' : 'BLOCKED';
       writeFileSync(reportPath, `${JSON.stringify({
         schema: 'GitLabWorkspaceLocalGitGuiEvidence/v1', generatedAt: new Date().toISOString(),
@@ -359,8 +371,10 @@ suite('Live GitLab Workspace Webview validation', function () {
   const reportPath = process.env.GLW_LIVE_REPORT!;
   const fixture = process.env.GLW_LIVE_FIXTURE ?? 'demo';
   const runId = process.env.GLW_LIVE_RUN_ID ?? 'demo';
-  assert.ok(fixture === 'demo' || fixture === 'load', 'the selected fixture is recognized');
-  const expectedRepoCount = fixture === 'load' ? 20 : 3;
+  assert.ok(fixture === 'demo' || fixture === 'load' || fixture === 'acceptance', 'the selected fixture is recognized');
+  const acceptanceFixture = fixture === 'acceptance' ? loadLiveAcceptance(runId) : undefined;
+  const acceptance: Record<string, 'PASS'> = {};
+  const expectedRepoCount = acceptanceFixture ? 1 : fixture === 'load' ? 20 : 3;
   const benchmarkRun = process.env.GLW_LIVE_BENCHMARK === '1';
   const baselineBenchmark = process.env.GLW_LIVE_BENCHMARK_BASELINE === '1';
   let token = process.env.GLW_LIVE_TOKEN!;
@@ -423,6 +437,10 @@ suite('Live GitLab Workspace Webview validation', function () {
     const groups = await api.session.cachedRead('live-validation-groups', (client) => client.listGroups(), { force: true });
     const group = groups.find((candidate) => candidate.full_path === groupPath);
     assert.ok(group, `the isolated ${environment} demo subgroup is visible to the connected user`);
+    if (acceptanceFixture) {
+      assert.equal(group.id, acceptanceFixture.group.id);
+      assert.equal(connected.id, acceptanceFixture.userId);
+    }
     await vscode.commands.executeCommand('gitlabWorkspace.selectGroup', group);
     await vscode.commands.executeCommand('gitlabWorkspace.openCloneMode');
 
@@ -440,6 +458,20 @@ suite('Live GitLab Workspace Webview validation', function () {
     const visibleRepoCount = await ui.text('.clone-list-column .count');
     assert.match(visibleRepoCount ?? '', new RegExp(`^${expectedRepoCount} 個 Repo$`));
     const cloneText = await ui.text('body');
+    if (acceptanceFixture) {
+      assert.ok(cloneText?.includes(acceptanceFixture.project.path), 'the fixture Repo is visible in the real Webview');
+      const extensionEntry = path.resolve(extension.extensionPath, extension.packageJSON.main);
+      const extensionRequire = createRequire(extensionEntry);
+      const extensionModule = Object.values(require.cache).find(module => module && path.relative(extensionEntry, module.filename) === '');
+      const { window } = (extensionModule ? extensionModule.require('vscode') : extensionRequire('vscode')) as typeof vscode;
+      const verification = await exerciseGitLabAcceptance(api, acceptanceFixture, ui, window, runId, metrics, acceptance);
+      writeFileSync(reportPath, JSON.stringify({
+        schema: 'GitLabWorkspaceLiveExtensionEvidence/v1', status: 'PASS', environment, version: api.session.metadata?.version,
+        vscodeVersion: vscode.version, selectedGroup: groupPath, runId, acceptance, verification, api: metrics,
+        testedArtifact: { vsix: process.env.GLW_LIVE_VSIX, sha256: process.env.GLW_LIVE_VSIX_SHA256 }
+      }, null, 2) + '\n', 'utf8');
+      return;
+    }
     const fixtureManifest = JSON.parse(readFileSync(process.env.GLW_LIVE_MANIFEST!, 'utf8')) as { resources: { projects: Array<{ path: string }> } };
     const repoPaths = fixtureManifest.resources.projects.map((project) => project.path);
     const repoSamples = [...new Set([repoPaths[0], repoPaths[Math.floor(repoPaths.length / 2)], repoPaths.at(-1)])].filter((item): item is string => !!item);
@@ -605,7 +637,7 @@ suite('Live GitLab Workspace Webview validation', function () {
       schema: 'GitLabWorkspaceLiveExtensionEvidence/v1', generatedAt: new Date().toISOString(),
       environment, baseUrl, expectedGitLabVersion,
       vscodeVersion: vscode.version, testedArtifact: { vsix: process.env.GLW_LIVE_VSIX, sha256: process.env.GLW_LIVE_VSIX_SHA256 },
-      status, error: message
+      status, error: message, ...(acceptanceFixture ? { acceptance, api: metrics } : {})
     }, null, 2)}\n`, 'utf8');
     throw error;
   } finally {
@@ -615,6 +647,160 @@ suite('Live GitLab Workspace Webview validation', function () {
   }
   });
 });
+
+
+interface LiveAcceptanceManifest {
+  userId: number;
+  checkoutRoot: string;
+  group: { id: number; fullPath: string };
+  project: { id: number; path: string; sourceBranch: string; baseSha: string; headSha: string; mergeRequestIid: number };
+}
+
+function loadLiveAcceptance(runId: string): LiveAcceptanceManifest {
+  const repository = path.resolve(__dirname, '../../..');
+  const loader = require('../../../scripts/live-acceptance-fixture.cjs') as {
+    readAcceptanceManifest(root: string, id: string, options: { file?: string }): LiveAcceptanceManifest;
+  };
+  return loader.readAcceptanceManifest(repository, runId, { file: process.env.GLW_LIVE_MANIFEST });
+}
+
+async function exerciseGitLabAcceptance(api: TestExtensionApi, manifest: LiveAcceptanceManifest, ui: WebviewCdp, window: typeof vscode.window,
+  runId: string, metrics: ApiMetric[], passed: Record<string, 'PASS'>) {
+  const client = await api.session.getClient();
+  const { project } = manifest;
+  const serverProject = await client.getProject(project.id);
+  assert.equal(serverProject.path_with_namespace, project.path);
+  assert.equal(serverProject.permissions?.group_access?.access_level, 50, 'the fixture account has owner access through its group');
+  passed['account-and-group'] = 'PASS';
+
+  // VS Code suppresses modal prompts in Extension Test mode. Match the real request before supplying the fixture's decision.
+  const confirmed: string[] = [];
+  const confirm = async (method: 'showInformationMessage' | 'showWarningMessage', label: string,
+    targets: string[], request: () => PromiseLike<unknown>) => {
+    const original = window[method];
+    const start = confirmed.length;
+    const notificationRevision = api.getNotificationsForTesting().revision;
+    let prompts = 0;
+    assert.ok(Reflect.set(window, method, (...args: unknown[]) => {
+      prompts++;
+      const [message, options, ...items] = args;
+      if (typeof message !== 'string' || (options as vscode.MessageOptions | undefined)?.modal !== true ||
+          items.length !== 1 || items[0] !== label || !targets.every(target => message.includes(target))) {
+        return Reflect.apply(original, window, args);
+      }
+      confirmed.push(label);
+      return Promise.resolve(confirmed.length === start + 1 ? label : undefined);
+    }), 'the fixture confirmation adapter can observe the packaged extension');
+    try { await request(); }
+    finally { Reflect.set(window, method, original); }
+    if (confirmed.length !== start + 1) {
+      const notices = api.getNotificationsForTesting().items.filter(item => item.contentRevision > notificationRevision && item.level !== 'info');
+      const reason = notices.flatMap(item => item.messages).join(' · ');
+      assert.fail(`The Host did not request exactly one ${label} confirmation for this fixture (${prompts} observed)${reason ? `: ${reason}` : ''}.`);
+    }
+  };
+  await confirm('showInformationMessage', '開始', [project.path], () => vscode.commands.executeCommand('gitlabWorkspace.cloneAllRepositories'));
+  const cloneRoot = path.join(manifest.checkoutRoot, serverProject.path + '--' + project.id);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: cloneRoot, encoding: 'utf8', windowsHide: true }).trim();
+  assert.ok(git('remote', 'get-url', 'origin') === serverProject.http_url_to_repo, 'the clone uses the fixture HTTP remote');
+  assert.equal(git('rev-parse', 'HEAD'), project.baseSha);
+  // The fixture must not depend on the user's filesystem monitor daemon to verify its clean worktree.
+  git('config', '--local', 'core.fsmonitor', 'false');
+
+  const host = api.getWorkspaceForTesting();
+  const issueAction = (request: IssuePanelRequest) => host.dispatchMessage({ type: 'issueRequest', request });
+  const title = 'Acceptance Issue ' + runId;
+  await host.dispatchMessage({ type: 'createIssue', projectId: project.id });
+  await ui.waitUntil(`Array.from(document.querySelectorAll('#issue-panel select')).some(select => select.value === ${JSON.stringify(String(project.id))} && select.selectedOptions[0]?.textContent === ${JSON.stringify(project.path)})`,
+    30_000, 'the Issue form has loaded the selected fixture project');
+  await issueAction({ type: 'create', projectId: project.id, input: { title, assigneeId: manifest.userId } });
+  const issue = (await client.searchProjectIssues(project.id, title)).find(result => result.title === title);
+  assert.ok(issue && issue.project_id === project.id, 'the requested Issue exists in the fixture project');
+  await ui.waitUntil(`document.querySelector('#issue-panel h1')?.textContent === ${JSON.stringify(`#${issue.iid} ${title}`)}`,
+    30_000, 'the Webview has opened the created Issue');
+  const loadPermissions = () => issueAction({ type: 'loadSection', sections: ['permissions'] });
+  const invokeIssue = async (action: 'close' | 'reopen' | 'note' | 'spend', payload?: Record<string, unknown>) => {
+    await loadPermissions();
+    await issueAction({ type: 'invoke', issueId: issue.id, action, payload });
+  };
+  await loadPermissions();
+  const description = 'Updated acceptance description';
+  await issueAction({ type: 'update', issueId: issue.id, expectedUpdatedAt: issue.updated_at, input: { description } });
+  await invokeIssue('close');
+  const closed = await client.getIssue(project.id, issue.iid);
+  assert.equal(closed.state, 'closed');
+  assert.equal(closed.description, description);
+  await invokeIssue('reopen');
+  assert.equal((await client.getIssue(project.id, issue.iid)).state, 'opened');
+
+  const discussion = 'Acceptance discussion ' + runId;
+  await invokeIssue('note', { body: discussion });
+  assert.ok((await client.listIssueDiscussions(project.id, issue.iid)).some(thread =>
+    thread.notes.some(item => item.body === discussion)));
+  await invokeIssue('spend', { duration: '5m' });
+  assert.equal((await client.getIssue(project.id, issue.iid)).time_stats?.total_time_spent, 300);
+  passed['issue-discussion-and-time'] = 'PASS';
+  await loadPermissions();
+  await confirm('showWarningMessage', 'Delete Issue', [`#${issue.iid}?`],
+    () => issueAction({ type: 'invoke', issueId: issue.id, action: 'delete' }));
+  await assert.rejects(client.getIssue(project.id, issue.iid), { status: 404 });
+  passed['issue-lifecycle'] = 'PASS';
+
+  const iid = project.mergeRequestIid;
+  const mr = await client.getMergeRequest(project.id, iid);
+  const { base_sha, start_sha, head_sha } = mr.diff_refs ?? {};
+  assert.ok(base_sha && start_sha && head_sha, 'GitLab prepared the acceptance MR diff refs');
+  const refs = { base_sha, start_sha, head_sha };
+  assert.equal(refs.head_sha, project.headSha);
+  assert.equal(mr.source_branch, project.sourceBranch);
+  const version = await client.findMergeRequestDiffVersion(project.id, iid, refs);
+  assert.ok(version, 'the MR has a fixed diff version for the recorded refs');
+  const beforeDiff = metrics.length;
+  await vscode.commands.executeCommand('gitlabWorkspace.openReviewerMode');
+  await host.dispatchMessage({ type: 'selectMergeRequest', projectId: project.id, iid });
+  await host.dispatchMessage({ type: 'loadMergeRequestSection', section: 'diffs', projectId: project.id, iid });
+  await ui.waitUntil("Array.from(document.querySelectorAll('.mr-native-diff')).some(button => button.textContent.includes('validation/review.md'))",
+    30_000, 'the Webview shows the committed file in the fixed diff');
+  assert.ok(metrics.slice(beforeDiff).some(metric => metric.method === 'GET' &&
+    metric.path === 'projects/' + project.id + '/merge_requests/' + iid + '/versions/' + version && metric.status === 200),
+  'the Host read the fixed review version');
+  const diff = await client.getMergeRequestDiffVersion(project.id, iid, version, refs);
+  assert.deepEqual(diff.diffRefs, refs);
+  assert.equal(diff.truncated, false);
+  assert.ok(diff.diffs.some(file => file.new_path === 'validation/review.md' && file.new_file === true && file.diff.includes('Fixture ' + runId)));
+  const reportTab = "Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === '留言與核准')";
+  await ui.waitUntil('Boolean(' + reportTab + ')', 15_000, 'the Webview shows the MR report tab');
+  await ui.evaluate('(' + reportTab + ').click()');
+  await ui.waitUntil("Array.from(document.querySelectorAll('button')).some(button => button.textContent.trim() === '核准' && button.disabled)",
+    15_000, 'the CE approval action is disabled');
+  await assert.rejects(host.dispatchMessage({ type: 'approveMergeRequest', projectId: project.id, iid, sha: project.headSha }), /Community Edition/);
+  const review = 'Acceptance MR note ' + runId;
+  await host.dispatchMessage({ type: 'postMergeRequestNote', projectId: project.id, iid, body: review });
+  assert.ok((await client.listMergeRequestDiscussions(project.id, iid)).some(thread =>
+    thread.notes.some(item => item.body.startsWith(review + '\n\n<!-- gitlab-workspace:mr-write:'))));
+  await confirm('showWarningMessage', '合併 MR', [project.sourceBranch, project.headSha],
+    () => host.dispatchMessage({ type: 'mergeMergeRequest', projectId: project.id, iid, sha: project.headSha }));
+  assert.equal((await client.getMergeRequest(project.id, iid)).state, 'merged');
+  assert.equal(metrics.filter(metric => metric.method === 'POST' && metric.path.endsWith('/approve')).length, 0);
+  passed['merge-request'] = 'PASS';
+
+  const main = await client.getRepositoryBranch(project.id, 'main');
+  assert.notEqual(main.commit.id, project.baseSha);
+  const notificationRevision = api.getNotificationsForTesting().revision;
+  await confirm('showWarningMessage', '更新預設分支', [manifest.group.fullPath],
+    () => vscode.commands.executeCommand('gitlabWorkspace.syncLocalDefaultBranches'));
+  const syncedHead = git('rev-parse', 'HEAD');
+  if (syncedHead !== main.commit.id) {
+    await ui.evaluate("document.querySelector('.repository-operation-trigger[aria-expanded=false]')?.click()").catch(() => undefined);
+    const detail = await ui.text('.operation-message').catch(() => undefined);
+    const notices = api.getNotificationsForTesting().items.filter(item => item.contentRevision > notificationRevision).flatMap(item => item.messages);
+    assert.equal(syncedHead, main.commit.id, `The local default branch did not reach GitLab main (origin/main=${git('rev-parse', 'refs/remotes/origin/main')}, ` +
+      `branch=${git('branch', '--show-current')}, status=${git('status', '--porcelain=v1') || 'clean'}). ${detail ?? notices.join(' · ')}`);
+  }
+  passed['http-clone-and-sync'] = 'PASS';
+  return { projectId: project.id, issueIid: issue.iid, mergeRequestIid: iid, initialSha: project.baseSha, syncedSha: main.commit.id,
+    diffVersion: version, confirmations: { mode: 'extension-host-test-adapter', labels: confirmed } };
+}
 
 async function waitForWorkbenchPage(pages: Page[]): Promise<Page> {
   for (let attempt = 0; attempt < 40; attempt++) {

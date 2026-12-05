@@ -3870,7 +3870,10 @@ test('joined Issue previews, project searches and uploads use the original corre
   const searchButton = [...document.querySelectorAll('.issue-actions button')].find(button => button.textContent === '搜尋專案');
   searchButton.click(); await view.tick(); searchButton.click(); await view.tick();
   const searches = view.requests.filter(message => message.type === 'issueRequest' && message.request.type === 'searchProjects'); assert.equal(searches.length, 1);
-  view.send({ type: 'issueResponse', revision, response: { type: 'reply', requestId: searches[0].request.requestId, result: [{ ...project(99, 'outside'), path_with_namespace: 'outside/matched-project' }] } }); await view.tick();
+  view.send({ type: 'issueResponse', revision, response: { type: 'reply', requestId: searches[0].request.requestId, result: {
+    items: [{ ...project(99, 'outside'), path_with_namespace: 'outside/matched-project' }],
+    query: 'outside', queryIdentity: 'outside-projects', complete: true, updatedAt: '2026-09-24T12:00:00Z'
+  } } }); await view.tick();
   assert.ok([...document.querySelectorAll('.issue-actions option')].some(option => option.textContent === 'outside/matched-project'));
   const upload = [...commentToolbar.querySelectorAll('button')].find(button => button.textContent === '上傳附件');
   upload.click(); await view.tick(); upload.click(); await view.tick();
@@ -3888,7 +3891,10 @@ test('joined similar-Issue searches accept the original response', async t => {
   const title = document.querySelector('.issue-embed .form-grid input[maxlength="1024"]'); title.value = 'Related bug'; title.dispatchEvent(new view.dom.window.Event('input', { bubbles: true })); await view.tick();
   title.dispatchEvent(new view.dom.window.FocusEvent('blur')); await view.tick(); title.dispatchEvent(new view.dom.window.FocusEvent('blur')); await view.tick();
   const requests = view.requests.filter(message => message.type === 'issueRequest' && message.request.type === 'search'); assert.equal(requests.length, 1);
-  view.send({ type: 'issueResponse', revision, response: { type: 'reply', requestId: requests[0].request.requestId, result: [{ ...data.issues[0], title: 'Matched related bug' }] } }); await view.tick();
+  view.send({ type: 'issueResponse', revision, response: { type: 'reply', requestId: requests[0].request.requestId, result: {
+    items: [{ ...data.issues[0], title: 'Matched related bug' }], query: requests[0].request.query,
+    queryIdentity: 'related-issues', complete: true, updatedAt: '2026-09-24T12:00:00Z'
+  } } }); await view.tick();
   assert.match(document.querySelector('.issue-embed .hint').textContent, /Matched related bug/);
 });
 

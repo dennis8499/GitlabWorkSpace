@@ -10,6 +10,7 @@ import type { CodexCliSource } from '../../src/codex/cliProtocol';
 import type { ManualCodexResult, ManualCodexTerminal } from '../../src/codex/manualTerminal';
 import type { CodexTerminalLaunch, CodexTerminalSelection } from '../../src/codex/terminal';
 import { LocalNetworkLease, NetworkLeaseError, networkRuntimeRoot } from '../../src/api/localNetworkLease';
+import * as windowsLocalLease from '../../src/api/windowsLocalLease';
 import { CodexReviewLeasePool, CodexWorkspaceLease } from '../../src/codex/workspaceLease';
 import { OperationLog } from '../../src/logging/operationLog';
 import * as managedRepository from '../../src/codex/managedRepository';
@@ -251,6 +252,10 @@ async function mrWorkflowKit(t: test.TestContext, f: Awaited<ReturnType<typeof f
 }
 
 async function coldMr(t: test.TestContext) {
+  // These cases coordinate concurrent reviewers around real Git and a loopback remote.
+  // The Windows lease suite separately exercises the native process monitor.
+  t.mock.method(windowsLocalLease, 'windowsExecutionLeases',
+    (additional: Parameters<typeof windowsLocalLease.windowsExecutionLeases>[0] = []) => [...additional]);
   const f = await fixture(t);
   const kit = await mrWorkflowKit(t, f);
   const upstream = path.join(f.root, 'origin.git');

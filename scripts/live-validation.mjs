@@ -4,14 +4,18 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildLoadGraphEdges, buildLoadIssueWork, buildLoadMergeRequestBranches } from './live-fixture-plan.mjs';
-import { sameFilesystemPath } from './live-test-paths.mjs';
+import { sameFilesystemPath, reserveEvidenceDirectory } from './live-test-paths.mjs';
 import { liveEnvironments } from './live-environments.mjs';
+import acceptanceFixture from './live-acceptance-fixture.cjs';
+
+const { acceptanceTarget, acceptanceSchema, ownershipFile, acceptancePaths, assertAcceptanceTarget, assertAcceptanceRemote, assertFixturePath,
+  assertFixtureOwnership, readAcceptanceManifest } = acceptanceFixture;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STATE_ROOT = path.join(ROOT, '.gitlab-workspace-validation');
 const ENVIRONMENTS = liveEnvironments();
 const MARKER = 'GitLab Workspace isolated live-validation fixture';
-const RUN_ID = process.env.GLW_RUN_ID || `20261006-${randomUUID().slice(0, 8)}`;
+const RUN_ID = process.env.GLW_RUN_ID || `${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${randomUUID().slice(0, 8)}`;
 const MAX_REQUESTS = 6;
 const ASK_PASS_NAME = 'gitlab-workspace-askpass.cmd';
 const askPassBody = '@echo off\r\n@echo(%~1|%SystemRoot%\\System32\\findstr.exe /I "Username" >nul && (echo oauth2) || (echo %GLW_GITLAB_WORKSPACE_TEST_TOKEN%)\r\n';
@@ -174,7 +178,7 @@ function sortedPercentile(values, percent) {
   return Number(sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * percent) - 1)].toFixed(2));
 }
 
-async function preflight(client) {
+async function verifyFixtureOwner(client) {
   const [version, metadata, user, parent] = await Promise.all([
     client.request('version'), client.request('metadata'), client.request('user'), client.group('grp-sn-maint')
   ]);
@@ -188,6 +192,11 @@ async function preflight(client) {
   if (!parent?.id || !ownsGroup) {
     throw new Error(`Could not verify owner access to grp-sn-maint on ${client.key} (user=${user.id}, accessLevel=${accessLevel ?? 'none'}, memberStatus=${membership ? 'found' : 'not-found'}, groupFields=${Object.keys(parent ?? {}).slice(0, 32).join(',')}); no live fixtures were written.`);
   }
+  return { version, metadata, expectedVersion, user, parent };
+}
+
+async function preflight(client) {
+  const { version, metadata, expectedVersion, user, parent } = await verifyFixtureOwner(client);
   const [projects, children, issues, mergeRequests] = await Promise.all([
     client.pages(`groups/${parent.id}/projects?include_subgroups=true`),
     client.pages(`groups/${parent.id}/subgroups`),
@@ -219,7 +228,8 @@ function git(args, cwd, env) {
   }
 }
 
-function createRepository(client, project, root, role, askPass, token, branches = [], runId = RUN_ID, onProgress = () => undefined) {
+function createRepository(client, project, root, role, askPass, token, branches = [], runId = RUN_ID, onProgress = () => undefined,
+  environment = process.env) {
   mkdirSync(root, { recursive: true });
   const gitDirectory = path.join(root, '.git');
   const readmePath = path.join(root, 'README.md');
@@ -238,38 +248,38 @@ function createRepository(client, project, root, role, askPass, token, branches 
   const roleFile = role === 'contracts' ? 'contract.md' : role === 'service' ? 'service.ts' : 'client.tsx';
   const body = role === 'contracts' ? '# Contract\n\nexport interface Health { ok: boolean }\n' : role === 'service' ? "export const health = () => ({ ok: true });\n" : "export function HealthView() { return <output>ok</output>; }\n";
   writeFileSync(path.join(root, roleFile), body, 'utf8');
-  if (!existsSync(gitDirectory)) git(['init', '-b', 'main'], root, process.env);
-  git(['config', 'user.name', 'GitLab Workspace Validation'], root, process.env);
-  git(['config', 'user.email', 'gitlab-workspace-validation@example.invalid'], root, process.env);
+  if (!existsSync(gitDirectory)) git(['init', '-b', 'main'], root, environment);
+  git(['config', 'user.name', 'GitLab Workspace Validation'], root, environment);
+  git(['config', 'user.email', 'gitlab-workspace-validation@example.invalid'], root, environment);
   const fixedDate = '2024-01-01T00:00:00+00:00';
-  const baseEnv = { ...process.env, GIT_AUTHOR_DATE: fixedDate, GIT_COMMITTER_DATE: fixedDate };
+  const baseEnv = { ...environment, GIT_AUTHOR_DATE: fixedDate, GIT_COMMITTER_DATE: fixedDate };
   const remote = project.http_url_to_repo;
   if (!remote || new URL(remote).origin !== client.url.origin) throw new Error('GitLab returned a Repo URL outside the selected localhost environment.');
-  const gitEnv = { ...process.env, GIT_ASKPASS: askPass, GIT_ASKPASS_REQUIRE: 'force', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GLW_GITLAB_WORKSPACE_TEST_TOKEN: token };
-  if (git(['remote'], root, process.env).split(/\s+/).filter(Boolean).includes('origin')) {
-    if (git(['remote', 'get-url', 'origin'], root, process.env).trim() !== remote) throw new Error(`The existing isolated ${role} workspace points to another GitLab Repo.`);
+  const gitEnv = { ...environment, GIT_ASKPASS: askPass, GIT_ASKPASS_REQUIRE: 'force', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GLW_GITLAB_WORKSPACE_TEST_TOKEN: token };
+  if (git(['remote'], root, environment).split(/\s+/).filter(Boolean).includes('origin')) {
+    if (git(['remote', 'get-url', 'origin'], root, environment).trim() !== remote) throw new Error(`The existing isolated ${role} workspace points to another GitLab Repo.`);
   } else {
-    git(['remote', 'add', 'origin', remote], root, process.env);
+    git(['remote', 'add', 'origin', remote], root, environment);
   }
   git(['fetch', 'origin'], root, gitEnv);
   const remoteMain = git(['ls-remote', '--heads', 'origin', 'refs/heads/main'], root, gitEnv).trim().split(/\s+/)[0];
   let initialSha;
   if (remoteMain) {
-    const remoteReadme = git(['show', `${remoteMain}:README.md`], root, process.env);
-    const remoteRoleFile = git(['show', `${remoteMain}:${roleFile}`], root, process.env);
+    const remoteReadme = git(['show', `${remoteMain}:README.md`], root, environment);
+    const remoteRoleFile = git(['show', `${remoteMain}:${roleFile}`], root, environment);
     if (!remoteReadme.includes(MARKER) || !remoteReadme.includes(`Run: ${runId}`) || !remoteRoleFile.includes('ok')) {
       throw new Error(`Refusing to resume ${role}; the remote main branch does not match this run's marked fixture.`);
     }
-    git(['checkout', '-B', 'main', remoteMain], root, process.env);
+    git(['checkout', '-B', 'main', remoteMain], root, environment);
     initialSha = remoteMain;
   } else {
-    git(['checkout', '-B', 'main'], root, process.env);
-    try { git(['rev-parse', '--verify', 'HEAD'], root, process.env); }
+    git(['checkout', '-B', 'main'], root, environment);
+    try { git(['rev-parse', '--verify', 'HEAD'], root, environment); }
     catch {
-      git(['add', '--all'], root, process.env);
+      git(['add', '--all'], root, environment);
       git(['commit', '-m', 'Add minimal validation fixture'], root, baseEnv);
     }
-    initialSha = git(['rev-parse', 'HEAD'], root, process.env).trim();
+    initialSha = git(['rev-parse', 'HEAD'], root, environment).trim();
     git(['push', '--set-upstream', 'origin', 'main'], root, gitEnv);
   }
   onProgress({ initialSha, branchShas: [] });
@@ -279,24 +289,24 @@ function createRepository(client, project, root, role, askPass, token, branches 
     const remoteBranch = git(['ls-remote', '--heads', 'origin', `refs/heads/${localBranch}`], root, gitEnv).trim().split(/\s+/)[0];
     let sha;
     if (remoteBranch) {
-      const summary = git(['show', '-s', '--format=%s', remoteBranch], root, process.env).trim();
+      const summary = git(['show', '-s', '--format=%s', remoteBranch], root, environment).trim();
       if (summary !== `Add ${branch} validation change`) throw new Error(`Refusing to adopt validation branch ${localBranch}; its commit does not match this fixture.`);
       sha = remoteBranch;
-      git(['branch', '-f', localBranch, sha], root, process.env);
+      git(['branch', '-f', localBranch, sha], root, environment);
     } else {
-      git(['checkout', 'main'], root, process.env);
-      git(['checkout', '-B', localBranch, 'main'], root, process.env);
+      git(['checkout', 'main'], root, environment);
+      git(['checkout', '-B', localBranch, 'main'], root, environment);
       const file = `validation/${branch}.md`;
       mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
       writeFileSync(path.join(root, file), `# ${branch}\n\nFixture ${runId}\n`, 'utf8');
-      git(['add', file], root, process.env);
+      git(['add', file], root, environment);
       git(['commit', '-m', `Add ${branch} validation change`], root, baseEnv);
-      sha = git(['rev-parse', 'HEAD'], root, process.env).trim();
+      sha = git(['rev-parse', 'HEAD'], root, environment).trim();
       git(['push', 'origin', `${localBranch}:${localBranch}`], root, gitEnv);
     }
     branchShas.push({ branch: localBranch, sha });
     onProgress({ initialSha, branchShas: [...branchShas] });
-    git(['switch', 'main'], root, process.env);
+    git(['switch', 'main'], root, environment);
   }
   return { initialSha, branchShas };
 }
@@ -305,6 +315,113 @@ async function ensureValidationGroup(client, parent, type, slug, label, manifest
   const group = await client.createSubgroup(parent.id, label, slug, manifest.ownerMarker);
   if (group.created) manifest.resources.createdGroups.push({ id: group.id, fullPath: group.fullPath, slug, purpose: type });
   return group;
+}
+
+async function setupAcceptance(client, runId) {
+  assertAcceptanceTarget(client.key, client.url.href.replace(/\/$/, ''), ENVIRONMENTS[client.key].version);
+  const locations = acceptancePaths(ROOT, runId);
+  const { user, parent } = await verifyFixtureOwner(client);
+  if (parent.full_path !== 'grp-sn-maint') throw new Error('The acceptance parent group identity differs.');
+  reserveEvidenceDirectory(ROOT, locations.runDirectory, 'acceptance');
+  const shared = await client.createSubgroup(parent.id, 'GitLab Workspace Live Validation', 'gitlab-workspace-live-validation', `demo-${client.key}`);
+  if (shared.fullPath !== path.posix.dirname(locations.group)) throw new Error('The live validation group identity differs.');
+
+  const manifest = { ...acceptanceTarget, schema: acceptanceSchema, runId, phase: 'preparing',
+    parentId: shared.id, userId: user.id, ownerMarker: `${locations.slug}-${randomUUID()}`, checkoutRoot: locations.checkout };
+  const save = () => writeManifest(locations.manifest, manifest);
+  save();
+  const group = await client.createSubgroup(shared.id, `GitLab Workspace Acceptance ${runId}`, locations.slug, manifest.ownerMarker);
+  if (!group.created || group.fullPath !== locations.group) throw new Error('The acceptance group was not created for this run.');
+  manifest.group = group;
+  save();
+  const { project, created } = await client.createProject(group.id, 'service', manifest.ownerMarker);
+  if (!created || project.path_with_namespace !== `${locations.group}/service` || project.namespace?.id !== group.id) {
+    throw new Error('The acceptance project was not created in the dedicated group.');
+  }
+  manifest.project = { id: project.id, path: project.path_with_namespace };
+  save();
+  assertAcceptanceRemote(project.http_url_to_repo, manifest.project.path);
+
+  const workspaces = path.dirname(path.dirname(locations.checkout));
+  for (const directory of [workspaces, path.dirname(locations.checkout), locations.checkout]) {
+    try { mkdirSync(directory); }
+    catch (error) { if (directory === locations.checkout || error.code !== 'EEXIST') throw error; }
+    assertFixturePath(directory, directory, true);
+  }
+  const askPass = path.join(locations.runDirectory, ASK_PASS_NAME);
+  const seed = path.join(locations.runDirectory, 'seed');
+  mkdirSync(seed);
+  for (const directory of [locations.checkout, seed]) {
+    writeFileSync(path.join(directory, ownershipFile), manifest.ownerMarker, { encoding: 'utf8', flag: 'wx' });
+  }
+  writeFileSync(askPass, askPassBody, { encoding: 'utf8', flag: 'wx' });
+  const gitEnvironment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GIT_|GLW_(CE|LIVE))/i.test(name)));
+  Object.assign(gitEnvironment, {
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.followRedirects', GIT_CONFIG_VALUE_0: 'false'
+  });
+  const { initialSha, branchShas } = createRepository(client, project, path.join(seed, 'service'), 'service', askPass, client.token,
+    ['review'], runId, undefined, gitEnvironment);
+  const [source] = branchShas;
+  const mergeRequest = await client.request(`projects/${project.id}/merge_requests`, { method: 'POST', body: {
+    title: `Acceptance review ${runId}`, source_branch: source.branch, target_branch: 'main',
+    reviewer_ids: [user.id], description: `${MARKER}\n\nRun: ${runId}`, remove_source_branch: false
+  } });
+  Object.assign(manifest.project, { sourceBranch: source.branch, headSha: source.sha, baseSha: initialSha, mergeRequestIid: mergeRequest.iid });
+  manifest.phase = 'ready';
+  save();
+  readAcceptanceManifest(ROOT, runId);
+  return { group: group.fullPath, runId, file: locations.manifest };
+}
+
+export async function cleanupAcceptance(client, runId, repository = ROOT) {
+  assertAcceptanceTarget(client.key, client.url.href.replace(/\/$/, ''), ENVIRONMENTS[client.key].version);
+  const locations = acceptancePaths(repository, runId);
+  const manifest = readAcceptanceManifest(repository, runId, { allowIncomplete: true });
+  const seed = path.join(locations.runDirectory, 'seed');
+  const ownership = `${MARKER}; owner=${manifest.ownerMarker}`;
+  const user = await client.request('user');
+  if (user.id !== manifest.userId) throw new Error('The acceptance cleanup requires the account that created the fixture.');
+  const groupRoute = `groups/${encodeURIComponent(locations.group)}`;
+  const group = await client.request(groupRoute, { tolerate404: true });
+  if (group) {
+    const recovering = manifest.phase === 'preparing';
+    if (!Number.isSafeInteger(group.id) || group.id < 1 || (!recovering || manifest.group) && group.id !== manifest.group?.id ||
+        group.full_path !== locations.group || group.parent_id !== manifest.parentId || group.description !== ownership) {
+      throw new Error('The acceptance group ownership differs from its manifest.');
+    }
+    const [projects, subgroups] = await Promise.all([
+      client.pages(`groups/${group.id}/projects?include_subgroups=false`), client.pages(`groups/${group.id}/subgroups`)
+    ]);
+    const expectedProject = `${locations.group}/service`;
+    if (subgroups.length || projects.length > 1 || projects.some(project =>
+      !Number.isSafeInteger(project.id) || project.id < 1 || project.path_with_namespace !== expectedProject ||
+      (!recovering || manifest.project) && project.id !== manifest.project?.id || project.description !== ownership)) {
+      throw new Error('The acceptance group contains resources outside its manifest.');
+    }
+    // A successful create can outlive a lost response. Recover only this run's exact, marked identities.
+    manifest.group ??= { id: group.id, fullPath: group.full_path };
+    if (!manifest.project && projects[0]) manifest.project = { id: projects[0].id, path: expectedProject };
+    writeManifest(locations.manifest, manifest);
+    if (!manifest.deletionRequestedAt) {
+      await client.request(`groups/${group.id}`, { method: 'DELETE' });
+      manifest.deletionRequestedAt = new Date().toISOString();
+      writeManifest(locations.manifest, manifest);
+    }
+    if (await client.request(groupRoute, { tolerate404: true })) throw new Error('GitLab has not completed fixture deletion. Retry cleanup after it finishes.');
+  }
+  const preserved = [];
+  for (const directory of [locations.checkout, seed].filter(target => existsSync(target))) {
+    try { assertFixtureOwnership(directory, manifest.ownerMarker); }
+    catch { preserved.push(directory); continue; }
+    rmSync(directory, { recursive: true });
+  }
+  manifest.phase = 'cleaned';
+  manifest.cleanup = { deleted: Boolean(manifest.deletionRequestedAt) || manifest.cleanup?.deleted === true,
+    at: manifest.cleanup?.at ?? new Date().toISOString(), preserved };
+  delete manifest.deletionRequestedAt;
+  writeManifest(locations.manifest, manifest);
+  return { ...manifest.cleanup, group: locations.group, runId, file: locations.manifest };
 }
 
 async function ensureDemo(client) {
@@ -630,6 +747,12 @@ async function main() {
   const [command = 'preflight', ...args] = process.argv.slice(2);
   const option = (name, fallback) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : fallback; };
   const environments = getEnvironmentNames(option('--environment', 'both'));
+  if (['setup-acceptance', 'cleanup-acceptance'].includes(command)) {
+    if (environments.length !== 1 || environments[0] !== 'ce16' || !args.includes('--run-id')) {
+      throw new Error(`${command} requires --environment ce16 and an explicit --run-id.`);
+    }
+    assertAcceptanceTarget('ce16', ENVIRONMENTS.ce16.url, ENVIRONMENTS.ce16.version);
+  }
   const runId = option('--run-id', RUN_ID);
   if (!/^[a-z0-9][a-z0-9-]{3,39}$/.test(runId)) throw new Error('Run IDs may contain only 4–40 lowercase letters, digits, and hyphens.');
   const output = [];
@@ -637,7 +760,7 @@ async function main() {
     const token = process.env[ENVIRONMENTS[key].tokenName];
     if (!token) throw new Error(`Set ${ENVIRONMENTS[key].tokenName} in the test process environment to use ${key}.`);
     const client = new GitLab(key, token);
-    if (command !== 'preflight') {
+    if (command !== 'preflight' && command !== 'setup-acceptance') {
       const metadata = await client.request('metadata');
       const expectedVersion = ENVIRONMENTS[key].version;
       if (metadata.version !== expectedVersion || metadata.enterprise !== false) {
@@ -646,12 +769,14 @@ async function main() {
     }
     let result;
     if (command === 'preflight') result = await preflight(client);
+    else if (command === 'setup-acceptance') result = await setupAcceptance(client, runId);
+    else if (command === 'cleanup-acceptance') result = await cleanupAcceptance(client, runId);
     else if (command === 'setup-demo') result = await ensureDemo(client);
     else if (command === 'setup-load') result = await setupLoad(client, runId);
     else if (command === 'cleanup-load') result = await cleanupLoad(client, runId);
     else if (command === 'verify-demo') result = await verify(client, 'demo', runId);
     else if (command === 'verify-load') result = await verify(client, 'load', runId);
-    else throw new Error('Use preflight, setup-demo, setup-load, cleanup-load, verify-demo, or verify-load.');
+    else throw new Error('Use preflight, setup-acceptance, cleanup-acceptance, setup-demo, setup-load, cleanup-load, verify-demo, or verify-load.');
     output.push({ ...result, command });
     client.token = '';
   }

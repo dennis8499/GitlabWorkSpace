@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import * as networkLease from '../../src/api/localNetworkLease';
 import type { GitLabProject } from '../../src/api/types';
-import { windowsExecutionLeases, withWindowsExecutionLeases } from '../../src/api/windowsLocalLease';
+import * as windowsLocalLease from '../../src/api/windowsLocalLease';
 import { ensureManagedRepositoryCache } from '../../src/codex/managedRepository';
 import * as gitProcess from '../../src/git/gitProcess';
 import * as storageControl from '../../src/storage/controlLease';
@@ -16,6 +16,9 @@ const git = (root: string, ...args: string[]) => execFileSync('git',
   { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 async function fixture(t: test.TestContext, longPaths = false) {
+  // Keep real file-transport Git here. Windows process-tree supervision has its own integration suite.
+  t.mock.method(windowsLocalLease, 'windowsExecutionLeases',
+    (additional: Parameters<typeof windowsLocalLease.windowsExecutionLeases>[0] = []) => [...additional]);
   const directory = await mkdtemp(path.join(os.tmpdir(), 'codex-review-cache-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const local = path.join(directory, 'source');
@@ -101,7 +104,7 @@ async function queuedCache(t: test.TestContext, waits: {
     if (args.includes('fetch')) {
       await waits.network?.(opts.signal);
       opts.signal?.throwIfAborted();
-      fetches.push({ sha, callers: windowsExecutionLeases().map(lease => lease.nonce) });
+      fetches.push({ sha, callers: windowsLocalLease.windowsExecutionLeases().map(lease => lease.nonce) });
       fetchSignals.push(opts.signal);
       if (sha === first) { fetchStarted.resolve(); await finishFetch.promise; }
       opts.signal?.throwIfAborted();
@@ -138,7 +141,7 @@ async function queuedCache(t: test.TestContext, waits: {
   });
   t.mock.method(gitProcess, 'captureGitProcess', captureWithDelayedFetch);
   const prepare = (sha: string, caller: string, beforeAccess?: () => Promise<void>, signal?: AbortSignal, assertCurrent?: () => void) =>
-    withWindowsExecutionLeases([{ nonce: caller, kind: 'codex', directory: path.join(storage, caller + '.lock'), pid: process.pid,
+    windowsLocalLease.withWindowsExecutionLeases([{ nonce: caller, kind: 'codex', directory: path.join(storage, caller + '.lock'), pid: process.pid,
       birth: 'fixture', directoryId: caller }], () => ensureManagedRepositoryCache({
       storage, accountKey: 'account', baseUrl: 'https://gitlab.test', project, sourceSha: sha, signal, beforeAccess, assertCurrent
     }));

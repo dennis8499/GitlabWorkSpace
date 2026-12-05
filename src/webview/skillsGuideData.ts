@@ -161,12 +161,12 @@ export function isExplicitBranch(input: string): boolean {
 }
 
 export function buildSkillGuidePrompt(card: SkillGuideCard, inputs: SkillGuideInputValues, context: SkillGuideContext): string {
+  if (card.tool === 'codebase-wiki') return buildWikiGuidePrompt(card.id, inputs, context);
   return withOutputStyle(buildSkillGuideTaskPrompt(card, inputs, context),
     ['merge-reviewer', 'release-reviewer'].includes(card.tool) ? 'report' : undefined);
 }
 
 function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInputValues, context: SkillGuideContext): string {
-  if (card.tool === 'codebase-wiki') return buildWikiGuidePrompt(card.id, inputs, context);
   if (card.tool === 'commit-reviewer') return buildCommitGuidePrompt(card, inputs, context);
   const releaseWorkspace = context.workspaceRoot ?? context.groupRoot ?? context.root;
   if (['release-reviewer', 'merge-reviewer'].includes(card.tool) && (context.workspaceRootAmbiguous || !releaseWorkspace)) {

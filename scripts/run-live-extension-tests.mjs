@@ -7,14 +7,15 @@ import path from 'node:path';
 import { runTests } from '@vscode/test-electron';
 import { fileURLToPath } from 'node:url';
 import { compareLiveBenchmarks } from './live-benchmark-comparison.mjs';
-import { sameFilesystemPath, createLiveTestProfile } from './live-test-paths.mjs';
+import { sameFilesystemPath, createLiveTestProfile, reserveEvidenceDirectory, evidenceRuns } from './live-test-paths.mjs';
 import { liveEnvironments } from './live-environments.mjs';
+import acceptanceFixture from './live-acceptance-fixture.cjs';
+
+const { acceptancePaths, assertAcceptanceTarget, readAcceptanceManifest, assertAcceptanceReport } = acceptanceFixture;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STATE = path.join(ROOT, '.gitlab-workspace-validation');
-const EVIDENCE = path.resolve(option('--evidence-dir', path.join(ROOT, 'docs', 'work', process.argv.includes('--local-git-gui') ? 'work-20261008-git-gui' : 'work-20261006-live-validation', 'evidence')));
-const evidenceRelative = path.relative(path.join(ROOT, 'docs', 'work'), EVIDENCE);
-if (!evidenceRelative || evidenceRelative.startsWith('..' + path.sep) || evidenceRelative === '..' || path.isAbsolute(evidenceRelative)) throw new Error('--evidence-dir must remain inside docs/work.');
+let EVIDENCE;
 const TEST_PROFILE_ROOT = path.join(tmpdir(), 'gitlab-workspace-vscode-test');
 const PACKAGE = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 let validatedVSCodeVersion;
@@ -158,10 +159,14 @@ function removeOwnedTestDirectory(target) {
   }
 }
 
-async function runOne(key, round, args, executable, packageInfo) {
+function readLiveFixture(key, args) {
   const config = ENVS[key];
-  const token = process.env[config.tokenName];
-  if (!token) throw new Error(`Set ${config.tokenName} in the parent process environment before running live tests.`);
+  if (args.fixture === 'acceptance') {
+    assertAcceptanceTarget(key, config.url, config.version);
+    const locations = acceptancePaths(ROOT, args.runId);
+    const manifest = readAcceptanceManifest(ROOT, args.runId);
+    return { fixtureManifest: locations.manifest, checkoutRoot: manifest.checkoutRoot, groupPath: manifest.group.fullPath };
+  }
   const demo = args.fixture === 'demo';
   const fixtureManifest = path.join(STATE, 'runs', demo ? 'demo' : args.runId, `${key}-${demo ? 'retained' : 'load'}.json`);
   let manifest;
@@ -181,6 +186,14 @@ async function runOne(key, round, args, executable, packageInfo) {
     JSON.stringify(manifest.targetCounts) !== JSON.stringify({ projects: 20, issues: 500, mergeRequests: 50, graphNodes: 200 }))) {
     throw new Error(`The ${args.fixture} manifest does not contain its exact expected fixture inventory.`);
   }
+  return { fixtureManifest, checkoutRoot, groupPath: manifest.group.fullPath };
+}
+
+async function runOne(key, round, args, executable, packageInfo) {
+  const config = ENVS[key];
+  const token = process.env[config.tokenName];
+  if (!token) throw new Error(`Set ${config.tokenName} in the parent process environment before running live tests.`);
+  const { fixtureManifest, checkoutRoot, groupPath } = readLiveFixture(key, args);
   const profileId = `${key}-${round}-${process.pid}-${Date.now()}`;
   const profile = createLiveTestProfile(TEST_PROFILE_ROOT, profileId, !!process.env.VSCODE_PORTABLE);
   const { userData, extensions } = profile;
@@ -197,19 +210,22 @@ async function runOne(key, round, args, executable, packageInfo) {
     'update.mode': 'none',
     'workbench.startupEditor': 'none'
   }, null, 2));
-  mkdirSync(EVIDENCE, { recursive: true });
   const port = await freePort(config.port);
   const reportStem = `${key}-extension-${option('--label', '') ? option('--label') + '-' : ''}${String(round).padStart(2, '0')}`;
   const reportFile = path.join(EVIDENCE, `${reportStem}.json`);
   const env = {
     ...profile.environment,
+    // The fixture is under the development checkout, but its Git commands must only see fixture repositories.
+    ...(args.fixture === 'acceptance' ? { GIT_CEILING_DIRECTORIES: path.dirname(checkoutRoot) } : {}),
     ELECTRON_RUN_AS_NODE: undefined,
+    GLW_CE16_TOKEN: undefined,
+    GLW_CE19_TOKEN: undefined,
     GLW_LIVE_ENVIRONMENT: key,
     GLW_LIVE_BASE_URL: config.url,
     GLW_LIVE_EXPECTED_GITLAB_VERSION: config.version,
     GLW_LIVE_TOKEN: token,
     GLW_LIVE_MANIFEST: fixtureManifest,
-    GLW_LIVE_GROUP_PATH: manifest.group?.fullPath ?? config.group,
+    GLW_LIVE_GROUP_PATH: groupPath,
     GLW_LIVE_FIXTURE: args.fixture,
     GLW_LIVE_RUN_ID: args.runId,
     GLW_LIVE_COLD_STARTED_AT: String(Date.now()),
@@ -224,7 +240,7 @@ async function runOne(key, round, args, executable, packageInfo) {
     GLW_LIVE_EXPECTED_VERSION: PACKAGE.version,
     GLW_LIVE_VSIX: packageInfo.vsix,
     GLW_LIVE_VSIX_SHA256: packageInfo.sha256,
-    GLW_RUN_ID: process.env.GLW_RUN_ID || 'work-20261006-livevalidation'
+    GLW_RUN_ID: args.runId
   };
   const launch = runTests({
     vscodeExecutablePath: executable,
@@ -237,6 +253,7 @@ async function runOne(key, round, args, executable, packageInfo) {
   try {
     const [coldResult] = await Promise.all([cold, launch]);
     const report = readTestReport(reportFile);
+    if (args.fixture === 'acceptance') assertAcceptanceReport(report);
     return { ...report, coldStartToCdpMs: coldResult.startedMs, cdpBrowser: coldResult.details.Browser };
   } catch (error) {
     let recorded;
@@ -247,7 +264,7 @@ async function runOne(key, round, args, executable, packageInfo) {
       schema: 'GitLabWorkspaceLiveExtensionEvidence/v1', generatedAt: new Date().toISOString(),
       environment: key, baseUrl: config.url, expectedGitLabVersion: config.version,
       vscodeVersion: validatedVSCodeVersion, testedArtifact: { vsix: packageInfo.vsix, sha256: packageInfo.sha256 },
-      status: recorded?.status ?? (/timed out|fetch failed|ECONNREFUSED|network error/i.test(message) ? 'BLOCKED' : 'FAIL'), error: message
+      status: recorded?.status === 'FAIL' || recorded?.status === 'BLOCKED' ? recorded.status : classifyLiveStatus(error), error: message
     };
     writeFileSync(path.join(EVIDENCE, `${reportStem}-failure.json`), `${JSON.stringify(failure, null, 2)}\n`, 'utf8');
     throw new Error(message, { cause: error });
@@ -1017,7 +1034,7 @@ async function main() {
   const baseline = process.argv.includes('--baseline');
   if (baseline && !benchmark) throw new Error('--baseline is only supported in benchmark mode.');
   const fixture = option('--fixture', benchmark ? 'load' : 'demo');
-  if (!['demo', 'load'].includes(fixture)) throw new Error('Use --fixture demo or --fixture load.');
+  if (!['demo', 'load', 'acceptance'].includes(fixture)) throw new Error('Use --fixture demo, --fixture load, or --fixture acceptance.');
   const label = option('--label', '');
   if (label && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(label)) throw new Error('--label may contain only 1–32 lowercase letters, digits, and hyphens.');
   const runId = option('--run-id', process.env.GLW_RUN_ID ?? (fixture === 'demo' ? 'demo' : ''));
@@ -1026,14 +1043,17 @@ async function main() {
   const roundCount = Number(rounds);
   if (!Number.isInteger(roundCount) || roundCount < 1 || roundCount > 10) throw new Error('Cold-start rounds must be 1–10.');
   const args = { gitGui: process.argv.includes('--git-gui') || process.env.GLW_LIVE_GIT_GUI === '1', benchmark, baseline, fixture, runId };
+  if (fixture === 'acceptance' && (benchmark || args.gitGui || keys.length !== 1 || keys[0] !== 'ce16')) {
+    throw new Error('--fixture acceptance requires --environment ce16 and runs its own acceptance checks.');
+  }
   const comparisonPath = option('--compare-with', undefined);
   let baselineReport;
   if (comparisonPath) {
     if (!benchmark) throw new Error('--compare-with is only supported in benchmark mode.');
     const baselinePath = path.resolve(comparisonPath);
-    const baselineRelative = path.relative(EVIDENCE, baselinePath);
-    if (!baselineRelative || baselineRelative.startsWith(`..${path.sep}`) || path.isAbsolute(baselineRelative)) {
-      throw new Error('--compare-with must point to a report inside this work’s evidence directory.');
+    const baselineRelative = path.relative(path.join(ROOT, evidenceRuns), baselinePath);
+    if (!baselineRelative || baselineRelative.split(path.sep)[0] === '..' || path.isAbsolute(baselineRelative)) {
+      throw new Error('--compare-with must point to an existing report under .gitlab-workspace-validation/runs.');
     }
     baselineReport = JSON.parse(readFileSync(baselinePath, 'utf8'));
     if (baselineReport.schema !== 'GitLabWorkspaceLiveVerification/v1' || baselineReport.mode !== 'benchmark') {
@@ -1041,6 +1061,7 @@ async function main() {
     }
   }
   const executable = verifyVsCodeExecutable();
+  EVIDENCE = reserveEvidenceDirectory(ROOT, option('--evidence-dir'), localGitGui ? 'git-gui' : benchmark ? 'benchmark' : 'live');
   const packageInfo = preparePackagedExtension(option('--vsix', undefined));
   const artifactEvidence = { vsix: packageInfo.vsix, sha256: packageInfo.sha256 };
   if (localGitGui) {
@@ -1074,7 +1095,7 @@ async function main() {
     schema: 'GitLabWorkspaceLiveVerification/v1', generatedAt: new Date().toISOString(),
     targets: keys.map(key => ({ environment: key, baseUrl: ENVS[key].url, expectedGitLabVersion: ENVS[key].version })),
     vscodeVersion: validatedVSCodeVersion, testedArtifact: artifactEvidence,
-    mode: args.benchmark ? 'benchmark' : args.gitGui ? 'git-gui' : 'live-smoke', fixture: args.fixture, runId: args.runId,
+    mode: args.benchmark ? 'benchmark' : args.gitGui ? 'git-gui' : fixture === 'acceptance' ? 'live-acceptance' : 'live-smoke', fixture: args.fixture, runId: args.runId,
     ...(label ? { label } : {}),
     environments: results, failures,
     ...(args.benchmark ? { performance: keys.map((environment) => {
@@ -1114,7 +1135,7 @@ async function main() {
     ...(summary.baselineComparison ? [summary.baselineComparison.status] : [])
   ];
   summary.status = summaryStatuses.includes('FAIL') ? 'FAIL' : summaryStatuses.includes('BLOCKED') ? 'BLOCKED' : 'PASS';
-  const modeName = args.benchmark ? 'benchmark' : args.gitGui ? 'git-gui' : 'live-smoke';
+  const modeName = summary.mode;
   const file = path.join(EVIDENCE, `${modeName}${label ? `-${label}` : ''}.json`);
   writeFileSync(file, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
   process.stdout.write(`${JSON.stringify({ evidence: path.relative(ROOT, file), mode: summary.mode, testedArtifact: artifactEvidence, environments: results.map(({ environment, version, selectedGroup, projects, schemaBytes, coldStartToCdpMs, coldInteractiveReadyMs, warmNavigationMs, localRepoSearchMs, memory, gitGui }) => ({ environment, version, selectedGroup, projects, schemaBytes, coldStartToCdpMs, coldInteractiveReadyMs, warmNavigationMs, localRepoSearchMs, memory, gitGui })), performance: summary.performance, failures }, null, 2)}\n`);

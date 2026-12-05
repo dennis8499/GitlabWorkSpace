@@ -31,6 +31,23 @@ test('progressive Issue permissions keep checks, failures, schema limits and den
   assert.equal(derive({ canDelete: false, deleteAvailability: { status: 'unknown', reason: 'Owner 尚未確認' } }).canDelete!.status, 'unknown');
 });
 
+test('Issue section permissions retain independently confirmed capabilities during a permission refresh', () => {
+  const permissions = issueFeatureAvailability({
+    canEdit: true,
+    canLink: false,
+    canManageChildren: true,
+    canDelete: false,
+    sections: { permissions: 'loading', tasks: 'ready' },
+    deleteAvailability: { status: 'denied', reason: 'Only the owner can delete this Issue.' }
+  }, [], sanitizeDiagnostic);
+  assert.deepEqual(issueAvailabilityFlags(permissions), {
+    canEdit: false, canLink: false, canManageChildren: true, canDelete: false
+  });
+  assert.equal(permissions.canEdit?.status, 'unknown');
+  assert.equal(permissions.canLink?.reason, permissions.canEdit?.reason);
+  assert.equal(permissions.canDelete?.reason, 'Only the owner can delete this Issue.');
+});
+
 test('controls share a stable description and repeated causes are grouped with affected action labels', () => {
   const waiting = blockedWhen(true, '正在處理，請稍候。')!;
   const missing = blockedWhen(true, '請選擇 Repo。')!;

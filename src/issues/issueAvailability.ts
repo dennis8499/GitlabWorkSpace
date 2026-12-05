@@ -21,17 +21,20 @@ export function issueAvailabilityFlags(availability: Partial<Record<IssueCapabil
 export function issueFeatureAvailability(data: Partial<IssueDetailData>, diagnostics: readonly GitLabCapabilityDiagnostic[] = [],
   sanitize: (value: string) => string): Partial<Record<IssueCapability, ActionAvailability>> {
   const result: Partial<Record<IssueCapability, ActionAvailability>> = {};
+  const permissionState = data.sections?.permissions;
+  const permissionError = data.loadErrors?.permissions;
+  const uncheckedPermission: ActionAvailability | undefined = permissionError
+    ? { status: 'unknown', reason: '權限檢查失敗，請重新檢查。', details: permissionError }
+    : permissionState === 'loading' || permissionState === 'idle'
+      ? { status: 'unknown', reason: '正在確認此 Issue 的操作權限，請稍候。' }
+      : undefined;
   for (const [key, label] of Object.entries(labels) as [Exclude<IssueCapability, 'canCreateIssue'>, string][]) {
     if (data[key] === undefined) continue;
     let value: ActionAvailability;
-    const permissionState = data.sections?.permissions;
     const diagnostic = diagnostics.find(item => item.id === (capabilityIds[key] ?? 'permissions'));
     if (key === 'canDelete' && data.deleteAvailability) value = data.deleteAvailability;
-    else if (permissionDependent.has(key) && data.loadErrors?.permissions) value = { status: 'unknown', reason: '權限檢查失敗，請重新檢查。', details: data.loadErrors.permissions };
-    else if (permissionDependent.has(key) && (permissionState === 'loading' || permissionState === 'idle')) value = { status: 'unknown', reason: '正在確認此 Issue 的操作權限，請稍候。' };
-    else if (data[key] === true) value = { status: 'allowed' };
-    else if (data.loadErrors?.permissions) value = { status: 'unknown', reason: '權限檢查失敗，請重新檢查。', details: data.loadErrors.permissions };
-    else if (permissionState === 'loading' || permissionState === 'idle') value = { status: 'unknown', reason: '正在確認此 Issue 的操作權限，請稍候。' };
+    else if (data[key] === true && (!uncheckedPermission || !permissionDependent.has(key))) value = { status: 'allowed' };
+    else if (uncheckedPermission) value = uncheckedPermission;
     else if (diagnostic && diagnostic.status !== 'supported') value = {
       status: diagnostic.status === 'unsupported' ? 'denied' : 'unknown', reason: diagnostic.reason ?? `${label}的支援狀態尚未確認。`
     };

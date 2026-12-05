@@ -16,30 +16,11 @@ suite('GitLab Workspace extension activation', () => {
     assert.ok(!extension.packageJSON.activationEvents.includes('onView:gitlabWorkspace.quickActions'));
 
     const commands = await vscode.commands.getCommands(true);
-    for (const command of [
-      'gitlabWorkspace.connect',
-      'gitlabWorkspace.selectGroup',
-      'gitlabWorkspace.refresh',
-      'gitlabWorkspace.cloneRepositories',
-      'gitlabWorkspace.cloneAllRepositories',
-      'gitlabWorkspace.cloneSelectedRepositories',
-      'gitlabWorkspace.syncLocalDefaultBranches',
-      'gitlabWorkspace.createIssue',
-      'gitlabWorkspace.disconnect',
-      'gitlabWorkspace.openIssue',
-      'gitlabWorkspace.openWorkspace',
-      'gitlabWorkspace.openSettings', 'gitlabWorkspace.openTools', 'gitlabWorkspace.selectWorkflow',
-      'gitlabWorkspace.refreshMyWork', 'gitlabWorkspace.refreshRepositories', 'gitlabWorkspace.findMyWork', 'gitlabWorkspace.findRepositories',
-      'gitlabWorkspace.openCloneMode',
-      'gitlabWorkspace.openSaMode',
-      'gitlabWorkspace.openBmadMode',
-      'gitlabWorkspace.openDeveloperMode',
-      'gitlabWorkspace.openReviewerMode',
-      'gitlabWorkspace.openGitMode',
-      'gitlabWorkspace.openRepository',
-      'gitlabWorkspace.addAccount', 'gitlabWorkspace.switchAccount', 'gitlabWorkspace.removeAccount',
-      'gitlabWorkspace.openAdmin', 'gitlabWorkspace.showLogs', 'gitlabWorkspace.repairApiControl', 'gitlabWorkspace.scanRepositories'
-    ]) {
+    const contributed = extension.packageJSON.contributes.commands as Array<{ command: string; title: string; icon?: string }>;
+    const commandIds = contributed.map(({ command }) => command);
+    assert.ok(commandIds.length > 0);
+    assert.equal(new Set(commandIds).size, commandIds.length, 'each command ID is contributed once');
+    for (const command of commandIds) {
       assert.ok(commands.includes(command), `${command} is registered`);
     }
     const settings = extension.packageJSON.contributes.configuration.properties;
@@ -50,18 +31,18 @@ suite('GitLab Workspace extension activation', () => {
     for (const command of ['openCodexMode', 'createCodexTask', 'createCodexTaskFromSelection', 'openLocalWiki']) {
       assert.equal(commands.includes('gitlabWorkspace.' + command), false);
     }
-    const wikiGuideCommand = extension.packageJSON.contributes.commands.find((item: { command: string }) => item.command === 'gitlabWorkspace.openSaMode');
+    const wikiGuideCommand = contributed.find(item => item.command === 'gitlabWorkspace.openSaMode');
     assert.equal(wikiGuideCommand?.title, 'Skills 功能指引');
-    const scanCommand = extension.packageJSON.contributes.commands.find((item: { command: string }) => item.command === 'gitlabWorkspace.scanRepositories');
+    const scanCommand = contributed.find(item => item.command === 'gitlabWorkspace.scanRepositories');
     assert.equal(scanCommand?.icon, '$(search)');
     const titleActions = extension.packageJSON.contributes.menus['view/title'] as Array<{ command: string; when: string; group: string }>;
     assert.deepEqual(titleActions.filter(item => item.when === 'view == gitlabWorkspace.repositories' && item.group.startsWith('navigation'))
       .map(item => item.command), ['gitlabWorkspace.scanRepositories', 'gitlabWorkspace.openWorkspace']);
     assert.equal(titleActions.some(item => item.when === 'view == gitlabWorkspace.myWork' && item.command === 'gitlabWorkspace.openWorkspace'
       && item.group.startsWith('navigation')), true);
-    const showLogsCommand = extension.packageJSON.contributes.commands.find((item: { command: string }) => item.command === 'gitlabWorkspace.showLogs');
+    const showLogsCommand = contributed.find(item => item.command === 'gitlabWorkspace.showLogs');
     assert.equal(showLogsCommand?.title, '開啟 Log');
-    const settingsCommand = extension.packageJSON.contributes.commands.find((item: { command: string }) => item.command === 'gitlabWorkspace.openSettings');
+    const settingsCommand = contributed.find(item => item.command === 'gitlabWorkspace.openSettings');
     assert.equal(settingsCommand?.title, '設定');
     assert.ok(extension.packageJSON.activationEvents.includes('onCommand:gitlabWorkspace.openSettings'));
     assert.ok(extension.packageJSON.activationEvents.includes('onCommand:gitlabWorkspace.showLogs'));

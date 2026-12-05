@@ -1035,11 +1035,11 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
         }
         else if (editorTarget) setEditorHtml((current) => ({ ...current, [editorTarget]: (message.result as { html?: string })?.html ?? '' }));
         else if (message.requestId.startsWith('search-')) {
-          const page: IssuePageResult<GitLabIssue> = Array.isArray(message.result) ? { items: message.result, query: '', queryIdentity: 'legacy', complete: true, updatedAt: '' } : message.result as IssuePageResult<GitLabIssue>;
+          const page = message.result as IssuePageResult<GitLabIssue>;
           setSimilarPage(page); setSimilar(page?.items ?? []); setSearchLoading(false);
         }
         else if (message.requestId.startsWith('project-search-')) {
-          const page: IssuePageResult<GitLabProject> = Array.isArray(message.result) ? { items: message.result, query: '', queryIdentity: 'legacy', complete: true, updatedAt: '' } : message.result as IssuePageResult<GitLabProject>;
+          const page = message.result as IssuePageResult<GitLabProject>;
           setTargetProjectsPage(page); setTargetProjectResults(page?.items ?? []); setProjectSearchLoading(false);
         }
         else if (message.requestId.startsWith('template-')) {

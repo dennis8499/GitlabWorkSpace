@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { buildSkillGuideContext, buildSkillGuidePrompt, canCopySkillPrompt, getSkillGuideCard, resolveReviewerRepository, restoreSkillGuideState, skillGuideTools, getSkillGuideCards } from '../../src/webview/skillsGuideData';
+import { buildWikiGuidePrompt } from '../../src/webview/codebaseWikiGuideData';
 import { withOutputStyle } from '../../src/workspace/outputStyle';
 
 const context = { groupRoot: 'C:\\工作區 with spaces', workflowKitVersion: '0.15.0', repositories: [
@@ -17,6 +18,10 @@ test('default guide prompts preserve workflow contracts without invoking an extr
           : field.id === 'selfEmails' ? 'dev@example.test' : field.id === 'remote' ? 'origin' : field.id === 'target' ? 'main'
           : field.id === 'base' ? 'main' : field.id === 'head' ? 'feature/change' : field.defaultValue ?? 'fixture']));
       const prompt = buildSkillGuidePrompt(card, inputs, { ...context, profile, root: context.repositories[0].path });
+      if (card.tool === 'codebase-wiki') {
+        assert.equal(prompt, buildWikiGuidePrompt(card.id, inputs, { ...context, profile, root: context.repositories[0].path }),
+          'the workbench and Wiki guide produce the same complete prompt');
+      }
       assert.doesNotMatch(prompt, /\$output-style|output-style\/SKILL\.md/, `${profile}/${card.id}`);
       assert.match(prompt, /只有使用者明確要求或選取 output-style/);
       assert.equal(prompt.split('只有使用者明確要求或選取 output-style').length - 1, 1);

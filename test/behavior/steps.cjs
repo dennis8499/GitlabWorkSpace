@@ -429,7 +429,9 @@ When('I search for a target project in another group', async function () {
   await this.click('搜尋專案');
   const request = this.messages.find((item) => item.type === 'searchProjects');
   assert.equal(request.query, 'external');
-  await this.send({ type: 'reply', requestId: request.requestId, result: [{ ...target, id: 99, path_with_namespace: 'other-group/external' }] },
+  await this.send({ type: 'reply', requestId: request.requestId, result: { query: request.query,
+    queryIdentity: 'external-projects', complete: true, updatedAt: '2026-09-24T12:00:00Z',
+    items: [{ ...target, id: 99, path_with_namespace: 'other-group/external' }] } },
     () => !!this.root.querySelector('.sidebar option[value="99"]'));
 });
 Then('the other group project can be selected for moving or cloning', function () {
