@@ -481,6 +481,7 @@
     "d3-force": "^3.0.0",
     "dompurify": "^3.4.16",
     "preact": "^10.29.8",
+    "smol-toml": "1.9.1",
     "yaml": "^2.9.1"
   },
   "description": "在 VS Code 的單一工作台瀏覽專案、需求、Issue 與 Merge Request。",
@@ -556,5 +557,5 @@
     "vscode:prepublish": "node scripts/run-validation.mjs prepublish",
     "watch": "tsc -watch -p ."
   },
-  "version": "0.59.1"
+  "version": "0.60.0"
 }

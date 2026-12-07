@@ -26,20 +26,24 @@ export function prepareBmadContinuation(options: {
   const artifact = request.artifactId ? snapshot.steps.flatMap(step => step.artifacts).find(item => item.id === request.artifactId) : undefined;
   const story = request.storyId ? snapshot.stories.find(item => item.id === request.storyId) : undefined;
   if (request.artifactId && !artifact || request.storyId && !story) throw new Error('接續工作紀錄已不存在，請重新偵測。');
-  if (story && (story.status === 'conflict' || ['ambiguous', 'unconfirmed'].includes(story.association ?? ''))) throw new Error('Story 對應尚未確認，請先核對原工作紀錄。');
+  if (request.operation !== 'status' && story && (story.status === 'conflict' || ['ambiguous', 'unconfirmed'].includes(story.association ?? ''))) throw new Error('Ticket 對應尚未確認，請先核對原工作紀錄。');
   const selected = artifact?.path ?? story?.inventoryPath ?? story?.path;
   if (!selected) return { prompt: options.prompt + (request.operation === 'resume'
     ? '\n\n尚未綁定要接續的保存成果。請先讓使用者選擇工作紀錄；不要自行選擇其他任務、Repo 或提交基準。' : '') };
   if (!path.isAbsolute(selected)) throw new Error('接續工作紀錄路徑無效。');
   const captures = [...new Set(snapshot.persistedArtifactRoots ?? [])].filter(root => path.isAbsolute(root) && within(root, selected));
   if (captures.length > 1) throw new Error('工作紀錄對應到多份保存成果，請重新選擇。');
+  const ticketPaths = story ? [story.path, story.planPath, story.ticketScope, story.inventoryPath]
+    .filter((item): item is string => item !== undefined) : [];
   if (!captures.length) {
-    if (!snapshot.root || !within(snapshot.root, selected)) throw new Error('工作紀錄不屬於目前專案或已驗證成果。');
+    if (!snapshot.root || ![selected, ...ticketPaths].every(item => path.isAbsolute(item) && within(snapshot.root!, item))) {
+      throw new Error('工作紀錄不屬於目前專案或已驗證成果。');
+    }
     return { prompt: options.prompt };
   }
-  if (story && !within(captures[0], story.path)) throw new Error('Story 與工作清單不屬於同一份保存成果。');
   if (request.operation === 'status') return { prompt: options.prompt + '\n\n這次只查閱保存成果的進度；原件保持唯讀，不建立可寫副本或自動接續實作。' };
   const sourceRoot = path.join(captures[0], '_bmad-output');
+  if (ticketPaths.some(item => !path.isAbsolute(item) || !within(sourceRoot, item))) throw new Error('Ticket、範圍與 Plan 不屬於同一份保存成果。');
   if (!within(sourceRoot, selected)) {
     if (request.entry === 'project' || ['bmad-project-context', 'bmad-customize'].includes(request.nativeSkill ?? request.skill ?? '')) {
       return { prompt: options.prompt + '\n\n所選專案規則是唯讀參考；原件保持不變，修改只產生在本次專案規則提案目錄，待人工確認後套用。' };
@@ -49,6 +53,7 @@ export function prepareBmadContinuation(options: {
   if (within(sourceRoot, outputRoot) || within(outputRoot, sourceRoot)) throw new Error('接續工作副本必須與保存成果分開。');
   let prompt = relocate(options.prompt, sourceRoot, outputRoot);
   prompt += `\n\nHost 會在模型開始前，將本次明確選定成果的工作文件複製至 ${JSON.stringify(outputRoot)}。只接續這份可寫副本，保存成果保持唯讀。` +
+    '\n使用複本內的明確 Ticket 範圍解析 Ticket；有既有 Plan 時以複本中的 Plan 接續，將本次 Plan 和相關產物保存在複本。' +
     '\n文件內記錄的原執行 Repo、基準 SHA 與工作分支仍是來源證據，不代表目前可直接寫入。實作前先核對其位置、Repo 身分與固定基準；原 Repo／基準不存在或有歧義時先提問並保留受阻狀態，不把舊 patch 套用至其他 Repo，也不自行選擇替代來源。';
   return { prompt, seed: { sourceRoot, targetRoot: outputRoot } };
 }

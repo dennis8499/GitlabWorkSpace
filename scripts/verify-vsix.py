@@ -58,15 +58,16 @@ def verify_webview_dependencies(archive: zipfile.ZipFile) -> None:
 
 def verify_bmad_parsers(archive: zipfile.ZipFile) -> None:
     """Resolve parsers from the delivered extension, independently of this checkout."""
-    prefixes = ('extension/node_modules/yaml/', 'extension/node_modules/@iarna/toml/')
+    prefixes = ('extension/node_modules/yaml/', 'extension/node_modules/smol-toml/')
     reader = 'extension/out/src/workspace/bmadWorkflow.js'
     guide = 'extension/out/src/workspace/bmadGuide.js'
     entrypoints = 'extension/out/src/workspace/bmadEntrypoints.js'
+    output_paths = 'extension/out/src/workspace/bmadOutputPaths.js'
     catalog = 'extension/resources/bmad/bmad-help.csv'
     with tempfile.TemporaryDirectory(prefix='gitlab-workspace-bmad-vsix-') as temporary:
         root = Path(temporary)
         for name in archive.namelist():
-            if name.endswith('/') or not (name.startswith(prefixes) or name in (reader, guide, entrypoints, catalog)):
+            if name.endswith('/') or not (name.startswith(prefixes) or name in (reader, guide, entrypoints, output_paths, catalog)):
                 continue
             parts = name.split('/')
             if any(part in ('', '.', '..') or '\\' in part for part in parts):
@@ -79,20 +80,35 @@ const fs = require('node:fs'), path = require('node:path');
 const root = path.resolve(process.argv[1], 'extension');
 const filename = path.join(root, 'out/src/workspace/bmadWorkflow.js');
 const local = require('node:module').createRequire(filename);
-for (const name of ['yaml', '@iarna/toml']) {
+for (const name of ['yaml', 'smol-toml']) {
   const resolved = local.resolve(name);
   if (!resolved.startsWith(root + path.sep)) throw new Error('Parser resolved outside delivered VSIX: ' + name);
 }
 const fixture = path.join(process.argv[1], 'parser-fixture');
-fs.mkdirSync(path.join(fixture, '_bmad', '_config'), {recursive:true});
-fs.writeFileSync(path.join(fixture, '_bmad', '_config', 'manifest.yaml'), 'installation:\\n  version: 6.12.4\\n');
-fs.writeFileSync(path.join(fixture, '_bmad', 'config.toml'), '[core]\\noutput_folder = "_bmad-output"\\n');
+function write(relative, body) {
+  const file = path.join(fixture, relative);
+  fs.mkdirSync(path.dirname(file), {recursive:true});
+  fs.writeFileSync(file, body);
+}
+write('_bmad/config.toml', '[core]\\noutput_folder = "_bmad-output"\\nactive_initiative = "epic-parser"\\n');
+for (const [code, skill] of [['core-tools', 'bmad'], ['method', 'bmad-build']]) {
+  write('.agents/skills/bmod-' + code + '/bmod.toml', '[bmod]\\ncode = "' + code + '"\\nversion = "7.2.0"\\nskills = ["' + skill + '"]\\n');
+  write('.agents/skills/' + skill + '/SKILL.md', '# Fixture');
+}
+for (const name of [
+  'scripts/config_utils.py', 'scripts/resolve_config.py', 'scripts/render_skill.py',
+  'method/scripts/tickets.py', 'method/scripts/spec_lint.py', 'method/scripts/frontmatter.py'
+]) write('_bmad/' + name, '# Fixture');
+write('.agents/skills/bmad-build/bmod.toml', '[skill]\\nrecommended_skills = ["bmad", { skill = "bmad-agent-po" }]\\n');
+write('_bmad-output/epic-parser/tickets/tickets.toml', '[[entry]]\\nid = 1\\ntype = "story"\\ntitle = "Parse both formats"\\nafter = [2, "3.4"]\\n');
+write('_bmad-output/epic-parser/tickets/story-parser-plan.md', '---\\ntype: feature\\nticket: 1\\nstatus: built\\n---\\n');
 const bundledCatalog = fs.readFileSync(path.join(root, 'resources/bmad/bmad-help.csv'), 'utf8');
 Promise.all([local(filename).readBmadWorkflow({bundledCatalog}),
   local(filename).readBmadWorkflow({root:fixture, bundledCatalog})])
   .then(([catalog, parsed]) => {
-    if (catalog.nodes.length < 20) throw new Error('Packaged BMAD catalog is incomplete');
-    if (parsed.version !== '6.12.4' || parsed.diagnostics.some(item => /config.*(?:invalid|error)|manifest.*(?:invalid|error)/i.test(item.code))) {
+    if (catalog.nodes.length !== 24) throw new Error('Packaged BMAD catalog is incomplete');
+    if (parsed.version !== '7.2.0' || parsed.installation.state !== 'ready' || parsed.compatibility !== 'verified' ||
+        parsed.stories[0]?.nativeStatus !== 'built' || parsed.observation.state === 'error') {
       throw new Error('Packaged lazy YAML/TOML parsers did not read the fixture');
     }
   })

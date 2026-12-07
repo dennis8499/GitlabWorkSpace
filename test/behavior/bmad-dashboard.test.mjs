@@ -84,7 +84,7 @@ test('settings shows the observed external BMAD version without claiming kit own
   data.workflowKit = installed; data.workflowKitInstallTarget.state = installed;
   const view = await mount(t, data);
   await view.click('開始使用'); await view.click('開啟 WorkflowKit 設定');
-  assert.match(view.document.querySelector('.tool-drawer').textContent, /外部安裝（保留，由使用者管理）.*v6\.12\.4/s);
+  assert.match(view.document.querySelector('.tool-drawer').textContent, /外部安裝（保留，由使用者管理）.*v7\.2\.0/s);
 });
 
 test('BMAD runs the current validated request in Codex CLI only after the user selects Execute', async t => {

@@ -40,9 +40,11 @@ try { ({ WorkspacePanel } = require('../../src/workspace/workspacePanel')); }
 finally { loader._load = originalLoad; }
 
 const CATALOG = ['module,skill,display-name,menu-code,description,action,args,phase,preceded-by,followed-by,required,output-location,outputs',
-  'BMad Method,bmad-prd,PRD,PRD,Requirements,,,2-planning,,,true,planning_artifacts,prd',
-  'BMad Method,bmad-build,Build,BD,Build,,,ship,,,true,implementation_artifacts,spec',
-  'Core,bmad-help,Help,BH,Help,,,anytime,,,false,,'].join('\n');
+  'BMad Method,bmad-agent-pm,PRD,PRD,Requirements,,,plan,,,true,,prd',
+  'BMad Method,bmad-build,Build,BD,Build,,,implement,,,true,,plan',
+  'BMad Core Tools,bmad,Help,BH,Help,,,anytime,,,false,,'].join('\n');
+const METHOD_RECORD = '.agents/skills/bmod-method/bmod.toml';
+const PRD = '_bmad-output/prd-payment/prd-payment.md';
 function memory() {
   const values = new Map<string, unknown>();
   return { get: <T>(key: string, fallback?: T) => values.has(key) ? values.get(key) as T : fallback,
@@ -57,12 +59,16 @@ async function fixture(t: test.TestContext) {
   await fs.mkdir(root); await fs.mkdir(second); await fs.mkdir(path.join(base, 'storage'));
   await write(extensionRoot, 'resources/bmad/bmad-help.csv', CATALOG);
   for (const target of [root, second]) {
-    await write(target, '_bmad/_config/manifest.yaml', 'installation:\n  version: 6.12.4\n');
-    await write(target, '_bmad/_config/bmad-help.csv', CATALOG);
+    await write(target, '.agents/skills/bmod-core-tools/bmod.toml', '[bmod]\ncode = "core-tools"\nversion = "7.2.0"\nskills = ["bmad"]\n');
+    await write(target, METHOD_RECORD, '[bmod]\ncode = "method"\nversion = "7.2.0"\nskills = ["bmad-agent-pm", "bmad-build"]\n');
     await write(target, '_bmad/config.toml', '[core]\noutput_folder = "_bmad-output"\n');
-    await write(target, '_bmad/scripts/resolve_config.py', '# installed resolver\n');
-    await write(target, '_bmad/scripts/render_skill.py', '# installed renderer\n');
-    for (const skill of ['bmad-help', 'bmad-build', 'bmad-prd']) await write(target, `.agents/skills/${skill}/SKILL.md`, `---\nname: ${skill}\n---\n`);
+    for (const runtime of ['scripts/config_utils.py', 'scripts/resolve_config.py', 'scripts/render_skill.py',
+      'method/scripts/tickets.py', 'method/scripts/spec_lint.py', 'method/scripts/frontmatter.py']) {
+      await write(target, `_bmad/${runtime}`, '# installed runtime\n');
+    }
+    for (const skill of ['bmad', 'bmad-build', 'bmad-agent-pm']) {
+      await write(target, `.agents/skills/${skill}/SKILL.md`, `---\nname: ${skill}\n---\n`);
+    }
   }
   configuredRoots.clear(); opened.length = 0; shown.length = 0; copied.length = 0; terminals.length = 0; watches.length = 0; _terminalAvailable = true;
   vscode.workspace.isTrusted = true;
@@ -130,7 +136,7 @@ test('BMAD loads installed progress offline from the selected root and resolves 
   assert.notEqual(next.revision, first.revision);
 });
 
-test('BMAD CLI prepares the selected Skill and writes only to its advertised runtime and output roots', async t => {
+test('BMAD CLI sends Codex and the clipboard to the same native output root', async t => {
   const f = await fixture(t);
   f.setKitState({ status: 'installed', version: '1.3.5', integrity: 'verified', workspaceContract: 2,
     installerApi: 1, capabilities: ['bmad-workflow'] } as any);
@@ -141,11 +147,11 @@ test('BMAD CLI prepares the selected Skill and writes only to its advertised run
   await f.host.copyBmadCommand(request);
   assert.ok(prepared.prompt.startsWith(copied.at(-1)!));
   assert.equal(prepared.root, await fs.realpath(f.root));
-  assert.equal(prepared.skill.name, 'bmad-help');
+  assert.equal(prepared.skill.name, 'bmad');
   const [project, output, runtime] = prepared.writableRoots;
   assert.equal(project, prepared.root);
   assert.equal(path.dirname(output), path.join(f.host.context.globalStorageUri.fsPath, 'codex-bmad-artifacts'));
-  assert.ok(prepared.prompt.includes(JSON.stringify(output)));
+  assert.ok(prepared.prompt.includes(JSON.stringify(snapshot.outputRoot)));
   assert.equal(runtime, path.join(prepared.root, '.gitlab-workspace', 'runtime'));
   for (const current of [output, runtime]) assert.equal((await fs.lstat(current)).isDirectory(), true);
   assert.equal(terminals.length, 0, 'preparation alone does not create a terminal');
@@ -167,16 +173,32 @@ test('BMAD CLI project rules remain staged outside the original project writable
   assert.equal(await fs.readFile(path.join(f.root, 'AGENTS.md'), 'utf8'), 'Original project rules');
 });
 
+test('BMAD status starts in the live project without staging a writable proposal', async t => {
+  const f = await fixture(t);
+  await f.write(f.root, '.agents/skills/wk-project/SKILL.md', '---\nname: wk-project\n---\nReview the ticket board.\n');
+  await f.refresh(); await waitForBmadRegistration(f.host);
+  const snapshot = await f.refresh();
+  const prepared = await f.host.prepareBmadCli({ revision: snapshot.revision, command: 'entry', entry: 'project',
+    operation: 'status' }, fixtureExecutable, () => undefined);
+  const helperRuntime = path.join(snapshot.root!, '.gitlab-workspace', 'runtime');
+  assert.equal(prepared.executionRoot, helperRuntime);
+  assert.equal(prepared.root, snapshot.root);
+  assert.deepEqual(prepared.writableRoots, [helperRuntime]);
+  assert.match(prepared.prompt, /tickets\.py status/);
+  assert.ok(prepared.prompt.includes(JSON.stringify(snapshot.outputRoot)));
+  assert.deepEqual(await fs.readdir(f.host.context.globalStorageUri.fsPath), []);
+});
+
 test('copy works offline without launching and stale artifact revisions are rejected', async t => {
-  const f = await fixture(t); const snapshot = await f.refresh(); const node = snapshot.nodes.find(item => item.skill === 'bmad-prd')!;
+  const f = await fixture(t); const snapshot = await f.refresh(); const node = snapshot.nodes.find(item => item.skill === 'bmad-agent-pm')!;
   f.setFeatures([]); vscode.workspace.isTrusted = false;
   const request = { revision: snapshot.revision, command: 'skill' as const, stepId: node.id };
   await f.host.copyBmadCommand(request);
-  assert.equal(copied.length, 1); assert.match(copied[0], /\$bmad-prd/); assert.equal(terminals.length, 0);
+  assert.equal(copied.length, 1); assert.match(copied[0], /\$bmad-agent-pm/); assert.equal(terminals.length, 0);
   assert.equal(copied[0], buildBmadCommand(snapshot, request), 'Clipboard matches the native command generator');
   assert.equal(f.checks().runtime, 0);
   assert.ok(f.checks().kit > 0, 'Copying rechecks the selected WorkflowKit state');
-  await f.write(f.root, '_bmad-output/planning-artifacts/prd.md', '---\nstatus: final\n---\n');
+  await f.write(f.root, PRD, '---\nstatus: final\n---\n');
   await assert.rejects(f.host.copyBmadCommand(request), /已變更/);
   await assert.rejects(f.host.copyBmadCommand({ ...request, revision: (await f.refresh()).revision, stepId: 'invalid-step' }), /找不到/);
 });
@@ -184,11 +206,11 @@ test('copy works offline without launching and stale artifact revisions are reje
 test('copy validates observed work and rejects the retired installation command', async t => {
   const f = await fixture(t); await f.refresh(); await waitForBmadRegistration(f.host);
   const snapshot = await f.refresh(); const node = snapshot.nodes.find(item => item.skill === 'bmad-build')!;
-  await assert.rejects(f.host.copyBmadCommand({ revision: snapshot.revision, command: 'skill', stepId: node.id, storyId: 'removed' }), /Story/);
+  await assert.rejects(f.host.copyBmadCommand({ revision: snapshot.revision, command: 'skill', stepId: node.id, storyId: 'removed' }), /Ticket/);
   await assert.rejects(f.host.copyBmadCommand({ revision: snapshot.revision, command: 'skill', stepId: node.id, artifactId: 'removed' }), /紀錄/);
   await assert.rejects(f.host.copyBmadCommand({ revision: snapshot.revision, command: 'shell' }), /不支援/);
   assert.equal(copied.length, 0);
-  await fs.unlink(path.join(f.root, '_bmad', '_config', 'manifest.yaml'));
+  await fs.unlink(path.join(f.root, METHOD_RECORD));
   const missing = await f.refresh();
   await assert.rejects(f.host.copyBmadCommand({ revision: missing.revision, command: 'install' }), /不支援/);
   assert.equal(copied.length, 0);
@@ -218,7 +240,7 @@ test('task copy rechecks bundled integrity and writes a root-bound prompt', asyn
   await f.refresh(); await waitForBmadRegistration(f.host);
   const snapshot = await f.refresh();
   await f.host.copyBmadCommand({ revision: snapshot.revision, command: 'task', requirement: '完成付款功能' });
-  assert.match(copied[0], /\$bmad-help/);
+  assert.match(copied[0], /^\$bmad\n/);
   assert.ok(copied[0].includes(f.root));
   assert.ok(copied[0].includes('完成付款功能'));
   f.setKitState({ status: 'installed', bmadMode: 'bundled', workspaceContract: 2, installerApi: 1,
@@ -229,10 +251,10 @@ test('task copy rechecks bundled integrity and writes a root-bound prompt', asyn
 
 test('openArtifact accepts only the selected snapshot step artifact path', async t => {
   const f = await fixture(t);
-  await f.write(f.root, '_bmad-output/planning-artifacts/prd.md', '---\nstatus: final\n---\n');
+  await f.write(f.root, PRD, '---\nstatus: final\n---\n');
   await f.refresh();
   await waitForBmadRegistration(f.host);
-  const snapshot = await f.refresh(); const node = snapshot.nodes.find(item => item.skill === 'bmad-prd')!;
+  const snapshot = await f.refresh(); const node = snapshot.nodes.find(item => item.skill === 'bmad-agent-pm')!;
   const artifact = snapshot.steps.find(step => step.id === node.id)!.artifacts[0];
   await assert.rejects(f.host.openBmadArtifact(snapshot.revision, node.id, path.join(f.second, 'foreign.md')), /找不到/);
   await assert.rejects(f.host.openBmadArtifact(snapshot.revision, snapshot.nodes.find(item => item.skill === 'bmad-build')!.id, artifact.path), /找不到/);
@@ -242,8 +264,8 @@ test('openArtifact accepts only the selected snapshot step artifact path', async
 
 test('root changes during snapshot verification block copy and artifact actions', async t => {
   const f = await fixture(t);
-  await f.write(f.root, '_bmad-output/planning-artifacts/prd.md', '---\nstatus: final\n---\n');
-  const snapshot = await f.refresh(); const node = snapshot.nodes.find(item => item.skill === 'bmad-prd')!;
+  await f.write(f.root, PRD, '---\nstatus: final\n---\n');
+  const snapshot = await f.refresh(); const node = snapshot.nodes.find(item => item.skill === 'bmad-agent-pm')!;
   const artifactId = snapshot.steps.find(item => item.id === node.id)!.artifacts[0].id;
   f.host.bmad.requireSnapshot = async () => { configuredRoots.set(uri(f.root).toString(), '../second'); f.host.projectContext = await f.host.resolveProjectContext(); return snapshot; };
   await assert.rejects(f.host.copyBmadCommand({ revision: snapshot.revision, command: 'skill', stepId: node.id, artifactId }), /已變更/);
@@ -262,7 +284,7 @@ test('Codex guidance and the project terminal remain available after a config re
 
 test('the BMAD terminal opens at the selected root without installing a kit or sending commands', async t => {
   const f = await fixture(t);
-  await fs.unlink(path.join(f.root, '_bmad', '_config', 'manifest.yaml'));
+  await fs.unlink(path.join(f.root, METHOD_RECORD));
   const snapshot = await f.refresh(); f.setFeatures([]);
   await f.host.openBmadTerminal(snapshot.revision);
   assert.deepEqual(terminals, [{ name: 'BMAD 專案終端', cwd: snapshot.root }]);

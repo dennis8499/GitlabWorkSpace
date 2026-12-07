@@ -135,6 +135,7 @@
 .bmad-artifact-heading strong { font-weight: 600; min-width: 0; }
 .bmad-status-badge { font-size: .92rem; color: var(--bmad-muted); border: 1px solid var(--bmad-border); border-radius: 3px; padding: 1px 5px; }
 .bmad-status-complete > .bmad-artifact-heading .bmad-status-badge { color: var(--bmad-success); }
+.bmad-status-review > .bmad-artifact-heading .bmad-status-badge,
 .bmad-status-needs-confirmation > .bmad-artifact-heading .bmad-status-badge { color: var(--bmad-warning); }
 .bmad-status-error > .bmad-artifact-heading .bmad-status-badge, .bmad-status-blocked > .bmad-artifact-heading .bmad-status-badge { color: var(--bmad-danger); }
 .bmad-stories li > p, .bmad-artifact > p { margin-top: 6px; font-size: .95rem; }

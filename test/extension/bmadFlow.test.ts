@@ -10,7 +10,7 @@ import type { BmadArtifact, BmadStep, BmadWorkflowSnapshot } from '../../src/wor
 
 const pause = (milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds));
 const prdStatus = (snapshot: BmadWorkflowSnapshot | undefined) => {
-  const node = snapshot?.nodes.find(item => item.skill === 'bmad-prd');
+  const node = snapshot?.nodes.find(item => item.skill === 'bmad-agent-pm');
   return snapshot?.steps.find(step => step.id === node?.id)?.status;
 };
 const buildStep = (snapshot: BmadWorkflowSnapshot | undefined): BmadStep | undefined => {
@@ -19,7 +19,7 @@ const buildStep = (snapshot: BmadWorkflowSnapshot | undefined): BmadStep | undef
 };
 
 suite('BMAD dynamic artifact progress', () => {
-  test('real filesystem events track root/custom artifacts, native Build stages, visibility and root switches', async function () {
+  test('real filesystem events track installed modules, native ticket trees and plans across roots and visibility changes', async function () {
     this.timeout(30_000);
     const temporaryParent = await realpath(process.env.GITLAB_WORKSPACE_BMAD_TEST_ROOT ?? os.tmpdir());
     const temporary = await mkdtemp(path.join(temporaryParent, 'gw-bmad-flow-'));
@@ -34,22 +34,29 @@ suite('BMAD dynamic artifact progress', () => {
     const reads: Array<{ started: number; duration: number }> = [];
     let publications = 0, createdWatchers = 0, disposedWatchers = 0;
     let controller: BmadWorkflowController | undefined;
+    const modules = [['core-tools', 'BMad Core Tools'], ['method', 'BMad Method']];
+    const nodes = parseBmadCatalog(catalog);
+    const moduleRecord = (code: string, module: string) => `[bmod]\ncode = "${code}"\nversion = "7.2.0"\nskills = ${JSON.stringify(nodes.filter(node => node.module === module).map(node => node.skill))}\n`;
     async function fixture(name: string, outputFolder = '_bmad-output'): Promise<string> {
       const directory = path.join(temporary, name);
-      await mkdir(path.join(directory, '_bmad', '_config'), { recursive: true });
-      await writeFile(path.join(directory, '_bmad', '_config', 'manifest.yaml'), 'installation:\n  version: 6.12.4\n');
-      await writeFile(path.join(directory, '_bmad', '_config', 'bmad-help.csv'), catalog);
-      const planning = outputFolder === '.' ? '{project-root}' : `{project-root}/${outputFolder}/planning-artifacts`;
-      const implementation = outputFolder === '.' ? '{project-root}' : `{project-root}/${outputFolder}/implementation-artifacts`;
+      await mkdir(path.join(directory, '_bmad'), { recursive: true });
       await writeFile(path.join(directory, '_bmad', 'config.toml'), [
-        '[core]', `output_folder = "${outputFolder}"`, '[modules.bmm]',
-        `planning_artifacts = "${planning}"`,
-        `implementation_artifacts = "${implementation}"`, ''
+        '[core]', `output_folder = "${outputFolder}"`, ''
       ].join('\n'));
-      await mkdir(path.join(directory, '_bmad', 'scripts'), { recursive: true });
-      await writeFile(path.join(directory, '_bmad', 'scripts', 'resolve_config.py'), '# External installer fixture');
-      await writeFile(path.join(directory, '_bmad', 'scripts', 'render_skill.py'), '# External installer fixture');
-      for (const skill of new Set(['bmad-help', ...parseBmadCatalog(catalog).map(node => node.skill)])) {
+      for (const [code, module] of modules) {
+        const record = path.join(directory, '.agents', 'skills', 'bmod-' + code, 'bmod.toml');
+        await mkdir(path.dirname(record), { recursive: true });
+        await writeFile(record, moduleRecord(code, module));
+      }
+      for (const file of [
+        'scripts/config_utils.py', 'scripts/resolve_config.py', 'scripts/render_skill.py',
+        'method/scripts/tickets.py', 'method/scripts/spec_lint.py', 'method/scripts/frontmatter.py'
+      ]) {
+        const target = path.join(directory, '_bmad', file);
+        await mkdir(path.dirname(target), { recursive: true });
+        await writeFile(target, '# External installer fixture');
+      }
+      for (const { skill } of nodes) {
         await mkdir(path.join(directory, '.agents', 'skills', skill), { recursive: true });
         await writeFile(path.join(directory, '.agents', 'skills', skill, 'SKILL.md'), `# ${skill}`);
       }
@@ -117,13 +124,18 @@ suite('BMAD dynamic artifact progress', () => {
         () => controller?.snapshot?.installation.state === 'partial');
       await observedTransition('external-runtime-restore', () => writeFile(renderer, '# Restored by user CLI'),
         () => controller?.snapshot?.installation.state === 'ready');
+      const method = path.join(external, '.agents', 'skills', 'bmod-method', 'bmod.toml');
+      await observedTransition('external-module-delete', () => unlink(method),
+        () => controller?.snapshot?.installation.state === 'partial');
+      await observedTransition('external-module-restore', () => writeFile(method, moduleRecord('method', 'BMad Method')),
+        () => controller?.snapshot?.installation.state === 'ready');
       controller.setContext(first, 'first-root', true);
       await controller.refresh();
       assert.equal(prdStatus(controller.snapshot), 'not-observed');
       assert.ok(activeWatchers.size > 0);
       // Let VS Code attach its native watcher before creating a previously missing output tree.
       await pause(200);
-      const firstArtifact = path.join(first, '_bmad-output', 'planning-artifacts', 'prd.md');
+      const firstArtifact = path.join(first, '_bmad-output', 'prd-checkout', 'prd-checkout.md');
       await transition('mkdir-and-draft', async () => {
         await mkdir(path.dirname(firstArtifact), { recursive: true });
         await writeFile(firstArtifact, '---\nstatus: draft\n---\nDraft PRD\n');
@@ -146,7 +158,7 @@ suite('BMAD dynamic artifact progress', () => {
       await pause(400);
       assert.equal(controller.snapshot?.root, second);
       assert.equal(controller.snapshot?.revision, secondRevision, 'Old-root events must not overwrite the selected snapshot');
-      const secondArtifact = path.join(second, '_bmad-output', 'planning-artifacts', 'prd.md');
+      const secondArtifact = path.join(second, '_bmad-output', 'prd-checkout', 'prd-checkout.md');
       await transition('new-root-draft', async () => {
         await mkdir(path.dirname(secondArtifact), { recursive: true });
         await writeFile(secondArtifact, '---\nstatus: draft\n---\nNew root draft\n');
@@ -168,29 +180,37 @@ suite('BMAD dynamic artifact progress', () => {
       controller.setContext(custom, 'custom-root', true);
       await controller.refresh();
       await pause(200);
-      const customPlanning = path.join(custom, 'generated', 'custom', 'planning-artifacts');
+      const customPlanning = path.join(custom, 'generated', 'custom', 'prd-checkout');
       await transition('custom-output-first-create', async () => {
         await mkdir(customPlanning, { recursive: true });
         await writeFile(path.join(customPlanning, 'prd.md'), '---\nstatus: draft\n---\nCustom output PRD\n');
       }, 'draft');
-      const customImplementation = path.join(custom, 'generated', 'custom', 'implementation-artifacts');
-      const buildRecord = path.join(customImplementation, 'spec-feature.md');
-      for (const nativeStatus of ['draft', 'ready-for-dev', 'in-progress', 'in-review', 'blocked', 'done']) {
+      const customOutput = path.join(custom, 'generated', 'custom');
+      const buildRecord = path.join(customOutput, 'plan-feature.md');
+      for (const nativeStatus of ['draft', 'ready-for-dev', 'in-progress', 'in-review', 'blocked', 'built', 'done']) {
         await observedTransition(`build-${nativeStatus}`, async () => {
-          await mkdir(customImplementation, { recursive: true });
-          await writeFile(buildRecord, `---\nstatus: ${nativeStatus}\n---\nBuild record\n`);
+          await writeFile(buildRecord, `---\ntype: feature\nticket: ''\nstatus: ${nativeStatus}\n---\nBuild record\n`);
         }, () => buildStep(controller?.snapshot)?.artifacts.some(artifact => artifact.path === buildRecord && artifact.nativeStatus === nativeStatus) === true);
         const artifact: BmadArtifact = buildStep(controller.snapshot)!.artifacts.find(item => item.path === buildRecord)!;
         assert.ok(artifact.stage, 'Native Build state must expose its current phase');
         assert.ok(artifact.observedAt && !Number.isNaN(Date.parse(artifact.observedAt)), 'Build state must include its last observation time');
-        assert.equal(artifact.status, nativeStatus === 'done' ? 'complete' : nativeStatus === 'blocked' ? 'blocked' : 'draft');
+        assert.equal(artifact.status, nativeStatus === 'done' ? 'complete' : nativeStatus === 'blocked' ? 'blocked'
+          : ['in-review', 'built'].includes(nativeStatus) ? 'review' : 'draft');
       }
-      const sprint = path.join(customImplementation, 'sprint-status.yaml');
-      await observedTransition('parallel-classic-stories', () => writeFile(sprint,
-        'development_status:\n  1-1-first: review\n  1-2-second: in-progress\n'),
-      () => controller?.snapshot?.stories.length === 2 && buildStep(controller?.snapshot)?.status === 'draft');
-      assert.deepEqual(controller.snapshot!.stories.map(story => story.nativeStatus), ['review', 'in-progress']);
-      assert.equal(buildStep(controller.snapshot)!.artifacts.find(item => item.path === buildRecord)?.status, 'complete', 'Individual Build completion survives unfinished Story tracking');
+      const ticketFolder = path.join(customOutput, 'epic-catalog', 'tickets');
+      const inventory = path.join(ticketFolder, 'tickets.toml');
+      await observedTransition('nested-ticket-tree-create', async () => {
+        await mkdir(ticketFolder, { recursive: true });
+        await writeFile(inventory, '[[entry]]\nid = 1\ntype = "story"\ntitle = "Checkout"\n');
+      }, () => controller?.snapshot?.stories[0]?.status === 'planned');
+      const ticketPlan = path.join(ticketFolder, 'story-checkout-plan.md');
+      await observedTransition('ticket-plan-built', () => writeFile(ticketPlan, '---\ntype: feature\nticket: 1\nstatus: built\n---\n'),
+        () => controller?.snapshot?.stories[0]?.nativeStatus === 'built');
+      assert.equal(controller.snapshot!.stories[0].planPath, ticketPlan);
+      assert.equal(buildStep(controller.snapshot)!.artifacts.find(item => item.path === buildRecord)?.status, 'complete');
+      await observedTransition('ticket-inventory-expands', () => writeFile(inventory,
+        '[[entry]]\nid = 1\ntype = "story"\ntitle = "Checkout"\n\n[[entry]]\nid = 2\ntype = "bug"\ntitle = "Cart state"\n'),
+      () => controller?.snapshot?.stories.length === 2);
 
       const rootOutput = await fixture('根目錄輸出', '.');
       controller.setContext(rootOutput, 'root-output', true);
@@ -200,9 +220,11 @@ suite('BMAD dynamic artifact progress', () => {
       const rootArtifact = path.join(rootOutput, 'prd.md');
       await transition('root-output-first-create', () => writeFile(rootArtifact, '---\nstatus: draft\n---\nRoot PRD\n'), 'draft');
       await transition('root-output-modify', () => writeFile(rootArtifact, '---\nstatus: final\n---\nRoot PRD final\n'), 'complete');
-      await observedTransition('root-output-yaml-create', () => writeFile(path.join(rootOutput, 'sprint-status.yaml'),
-        'development_status:\n  1-1-root-story: in-progress\n'),
-      () => controller?.snapshot?.stories[0]?.nativeStatus === 'in-progress');
+      await observedTransition('root-output-ticket-create', async () => {
+        const folder = path.join(rootOutput, 'epic-root', 'tickets');
+        await mkdir(folder, { recursive: true });
+        await writeFile(path.join(folder, 'tickets.toml'), '[[entry]]\nid = 1\ntype = "story"\ntitle = "Root ticket"\n');
+      }, () => controller?.snapshot?.stories[0]?.label === 'Root ticket');
       await transition('root-output-delete', () => unlink(rootArtifact), 'not-observed');
 
       const finalPublications = publications;

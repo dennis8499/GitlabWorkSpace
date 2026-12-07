@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { BMAD_OUTPUT_DOCUMENT, BMAD_OUTPUT_FOLDER } from './bmadOutputPaths';
 import { atomicNetworkJson } from '../api/localNetworkLease';
 import { acquireStorageControl } from '../storage/controlLease';
 import { insideStorage, missingFile, ownedStoragePath } from '../storage/ownedStorage';
@@ -10,6 +11,7 @@ const sameArtifactPath = (stored: string, expected: string): boolean => typeof s
   (process.platform === 'win32' ? stored.toLowerCase() === expected.toLowerCase() : stored === expected);
 const MAX_BYTES = 32 * 1024 * 1024, MAX_FILES = 2000;
 interface ArtifactFile { path: string; sha256: string; bytes: number; }
+export interface BmadLiveOutput { root: string; baseline: ReadonlyMap<string, string>; }
 export interface BmadProjectChange { path: string; beforeHash: string | null; afterHash: string; }
 export interface BmadArtifactCapture {
   schema: 'GitLabWorkspaceBmadArtifacts/v1'; id: string; taskId: string; sourceRoot: string;
@@ -29,7 +31,8 @@ export class BmadArtifactStore {
   constructor(private readonly storage: string) {}
   private directory(sourceRoot: string): string { return path.join(this.storage, 'bmad-artifacts', digest(path.resolve(sourceRoot))); }
 
-  async capture(options: { sourceRoot: string; taskId: string; outputRoot?: string; outputPrefix?: string; projectChangesRoot?: string }): Promise<BmadArtifactCapture | undefined> {
+  async capture(options: { sourceRoot: string; taskId: string; outputRoot?: string; outputPrefix?: string; projectChangesRoot?: string;
+    liveOutput?: BmadLiveOutput }): Promise<BmadArtifactCapture | undefined> {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(options.taskId)) throw new Error('BMAD 任務識別無效。');
     const sourceRoot = await realpath(options.sourceRoot), files = new Map<string, Buffer>();
     const prefix = options.outputPrefix ?? '';
@@ -37,10 +40,40 @@ export class BmadArtifactStore {
         prefix.split('/').some(part => !part || part === '.' || part === '..' || !/^[a-zA-Z0-9_.-]+$/.test(part)))) throw new Error('BMAD 成果輸出前綴無效。');
     const changes: BmadProjectChange[] = []; let total = 0;
     const add = (relative: string, content: Buffer): void => {
+      const existing = files.get(relative);
+      if (existing) {
+        if (existing.equals(content)) return;
+        throw new Error('BMAD 產物路徑有多份不同的內容，原始成果已保留。');
+      }
       if (files.size >= MAX_FILES || content.length > 2 * 1024 * 1024 || total + content.length > MAX_BYTES) throw new Error('BMAD 成果超過保存上限，原始成果已保留。');
       files.set(relative, content); total += content.length;
     };
-    if (options.outputRoot) await walk(options.outputRoot, async (relative, content) => add(path.posix.join('_bmad-output', prefix, relative), content));
+    if (options.outputRoot) await walk(options.outputRoot, (relative, content) => add(path.posix.join('_bmad-output', prefix, relative), content),
+      (_relative, directory, file) => !directory || !options.projectChangesRoot || !sameArtifactPath(file, options.projectChangesRoot));
+    if (options.liveOutput) {
+      const { root, baseline } = options.liveOutput;
+      const seen = new Map<string, Buffer>();
+      const ticketContext = new Set<string>();
+      await walkBmadLiveOutput(sourceRoot, root, (relative, content) => {
+        seen.set(relative, content);
+        if (baseline.get(relative) === digest(content)) return;
+        add(path.posix.join('_bmad-output', relative), content);
+        const filename = path.posix.basename(relative);
+        const directory = path.posix.dirname(relative);
+        const scope = path.posix.dirname(directory);
+        if (path.posix.basename(directory) === 'tickets' && /^(?:story|spike|bug)-.+-plan\.md$/i.test(filename)) {
+          ticketContext.add(path.posix.join(directory, 'tickets.toml'));
+          ticketContext.add(path.posix.join(scope, path.posix.basename(scope) + '.md'));
+        }
+        if (directory === 'backlog' && /^(?:story|spike|bug)-.+-plan\.md$/i.test(filename)) {
+          ticketContext.add(path.posix.join(directory, filename.replace(/-plan\.md$/i, '.md')));
+        }
+      });
+      for (const file of ticketContext) {
+        const content = seen.get(file);
+        if (content) add(path.posix.join('_bmad-output', file), content);
+      }
+    }
     if (options.projectChangesRoot) {
       const proposalRoot = await realpath(options.projectChangesRoot);
       const candidate = async (relative: string, content: Buffer): Promise<void> => {
@@ -187,6 +220,24 @@ export class BmadArtifactStore {
   }
 }
 
+export async function captureBmadLiveBaseline(sourceRoot: string, outputRoot: string): Promise<BmadLiveOutput> {
+  const baseline = new Map<string, string>();
+  await walkBmadLiveOutput(sourceRoot, outputRoot, (relative, content) => { baseline.set(relative, digest(content)); });
+  return { root: outputRoot, baseline };
+}
+
+async function walkBmadLiveOutput(sourceRoot: string, outputRoot: string, visit: (relative: string, content: Buffer) => void): Promise<void> {
+  const rootOutput = sameArtifactPath(path.resolve(outputRoot), path.resolve(sourceRoot));
+  if (!rootOutput && !await ownedStoragePath(sourceRoot, outputRoot)) return;
+  await walk(outputRoot, visit, (relative, directory) => {
+    if (relative.split('/').some(part => part.startsWith('.'))) return false;
+    const topLevel = rootOutput && !relative.includes('/');
+    if (directory) return !topLevel || BMAD_OUTPUT_FOLDER.test(relative);
+    return topLevel ? BMAD_OUTPUT_DOCUMENT.test(relative) && /\.(?:md|html)$/i.test(relative)
+      : /\.(?:md|html)$/i.test(relative) || path.posix.basename(relative) === 'tickets.toml';
+  });
+}
+
 async function projectRuleNeedsApply(root: string, change: BmadProjectChange): Promise<boolean> {
   const before = await readProjectFile(root, change.path);
   const currentHash = before ? digest(before) : null;
@@ -212,7 +263,8 @@ async function readProjectFile(root: string, relative: string): Promise<Buffer |
   try { const info = await lstat(target); if (!info.isFile() || info.size > 2 * 1024 * 1024) throw new Error('專案規則檔案無效。'); return await readFile(target); }
   catch (error) { if (missingFile(error)) return undefined; throw error; }
 }
-async function walk(root: string, visit: (relative: string, content: Buffer) => Promise<void> | void): Promise<void> {
+async function walk(root: string, visit: (relative: string, content: Buffer) => Promise<void> | void,
+  include: (relative: string, directory: boolean, file: string) => boolean = () => true): Promise<void> {
   let physical: string;
   try { const info = await lstat(root); if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('BMAD 輸出不可重新導向。'); physical = await realpath(root); }
   catch (error) { if (missingFile(error)) return; throw error; }
@@ -220,12 +272,15 @@ async function walk(root: string, visit: (relative: string, content: Buffer) => 
   const scan = async (directory: string, depth: number): Promise<void> => {
     if (depth > 12) throw new Error('BMAD 輸出目錄過深，原始成果已保留。');
     for (const entry of await readdir(directory, { withFileTypes: true })) {
-      const file = path.join(directory, entry.name), info = await lstat(file);
+      const file = path.join(directory, entry.name);
+      const relative = path.relative(physical, file).split(path.sep).join('/');
+      if (!include(relative, entry.isDirectory(), file)) continue;
+      const info = await lstat(file);
       if (info.isSymbolicLink() || !insideStorage(physical, await realpath(file))) throw new Error('BMAD 輸出包含重新導向，原始成果已保留。');
       if (info.isDirectory()) { if (!['.git', 'node_modules', '__pycache__'].includes(entry.name)) await scan(file, depth + 1); }
       else if (info.isFile()) {
         if (++files > MAX_FILES || info.size > 2 * 1024 * 1024 || (bytes += info.size) > MAX_BYTES) throw new Error('BMAD 輸出超過保存上限，原始成果已保留。');
-        await visit(path.relative(root, file).split(path.sep).join('/'), await readFile(file));
+        await visit(relative, await readFile(file));
       }
     }
   };

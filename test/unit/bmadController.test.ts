@@ -7,9 +7,9 @@ import { BmadWorkflowController } from '../../src/workspace/bmadWorkflowControll
 import type { BmadWorkflowSnapshot } from '../../src/workspace/bmadProtocol';
 
 function snapshot(root = '/project', revision = 'one'): BmadWorkflowSnapshot {
-  return { root, revision, version: '6.12.4', guidanceVersion: '6.12.4', compatibility: 'verified',
-    codex: { state: 'ready', skills: ['bmad-help', 'bmad-product-brief'], reason: 'Ready' }, observation: { state: 'paused' }, installation: { state: 'ready', reason: 'Ready' }, catalogSource: 'installed',
-    nodes: [{ id: 'brief', module: 'BMad Method', skill: 'bmad-product-brief', displayName: 'Brief', menuCode: 'CB', description: '',
+  return { root, revision, version: '7.2.0', guidanceVersion: '7.2.0', compatibility: 'verified',
+    codex: { state: 'ready', skills: ['bmad', 'bmad-agent-analyst'], reason: 'Ready' }, observation: { state: 'paused' }, installation: { state: 'ready', reason: 'Ready' }, catalogSource: 'installed',
+    nodes: [{ id: 'brief', module: 'BMad Method', skill: 'bmad-agent-analyst', displayName: 'Brief', menuCode: 'CB', description: '',
       action: '', args: '-A', phase: 'plan', required: false, precededBy: [], followedBy: [], outputLocation: '', outputs: [] }],
     phases: [], edges: [], stories: [], currentCandidates: [], recommendations: [], diagnostics: [], watchDirectories: [root],
     steps: [{ id: 'brief', status: 'needs-confirmation', summary: '', artifacts: [{ id: 'file', path: root + '/brief.md', relativePath: 'brief.md',
@@ -97,7 +97,7 @@ test('root events refresh only observed targets, their missing ancestors, and ro
   } finally { f.controller.dispose(); }
 });
 
-test('configured root outputs observe direct Markdown and YAML artifacts without widening the recursive scope', async () => {
+test('configured root outputs observe direct plans and ticket inventories without widening the recursive scope', async () => {
   const root = path.resolve('/project');
   let reads = 0;
   let watchRootArtifacts = true;
@@ -113,7 +113,7 @@ test('configured root outputs observe direct Markdown and YAML artifacts without
     watcher.changed(path.resolve('/another-project/prd.md'));
     await new Promise(resolve => setTimeout(resolve, 220));
     assert.equal(reads, settledReads, 'Root outputs do not enable unrelated descendant or source-file events');
-    for (const filename of ['prd.md', 'sprint-status.yaml', 'stories.yml']) {
+    for (const filename of ['prd.md', 'plan-orders.md', 'tickets.toml']) {
       watcher.changed(path.join(root, filename));
       await new Promise(resolve => setTimeout(resolve, 220));
     }

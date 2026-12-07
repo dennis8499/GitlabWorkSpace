@@ -13,34 +13,37 @@ async function fixture(t: test.TestContext) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'glw-bmad-continuation-')));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
   const group = path.join(root, 'group'), storage = path.join(root, 'storage'), previousOutput = path.join(root, 'previous-output');
-  await mkdir(group); await mkdir(storage); await mkdir(path.join(previousOutput, 'specs', 'work'), { recursive: true });
-  const specification = '# SPEC\n\nOriginal execution Repo: /removed/task/repository\nBaseline: abcdef\n';
-  await writeFile(path.join(previousOutput, 'specs', 'work', 'SPEC.md'), specification);
-  await writeFile(path.join(previousOutput, 'specs', 'work', 'stories.yaml'), 'stories:\n  - id: S1\n    status: backlog\n');
+  const ticketFolder = path.join('epic-orders', 'tickets'), planName = 'story-pay-plan.md';
+  await mkdir(group); await mkdir(storage); await mkdir(path.join(previousOutput, ticketFolder), { recursive: true });
+  const specification = '---\nticket: 1\nstatus: in-progress\nbaseline_revision: abcdef\n---\nOriginal execution Repo: /removed/task/repository\n';
+  await writeFile(path.join(previousOutput, ticketFolder, planName), specification);
+  await writeFile(path.join(previousOutput, ticketFolder, 'tickets.toml'), '[[entry]]\nid = 1\ntype = "story"\ntitle = "Pay"\n');
   const store = new BmadArtifactStore(storage), capture = (await store.capture({ sourceRoot: group, taskId: 'previous-task', outputRoot: previousOutput }))!;
   const unrelated = path.join(root, 'unrelated'); await mkdir(unrelated); await writeFile(path.join(unrelated, 'unrelated.md'), 'another task');
   await store.capture({ sourceRoot: group, taskId: 'another-task', outputRoot: unrelated });
-  const sourceRoot = path.join(capture.root, '_bmad-output'), specFile = path.join(sourceRoot, 'specs', 'work', 'SPEC.md'), inventory = path.join(sourceRoot, 'specs', 'work', 'stories.yaml');
-  const snapshot: BmadWorkflowSnapshot = { root: group, revision: 'fixed', guidanceVersion: '6.12.4', compatibility: 'verified',
+  const sourceRoot = path.join(capture.root, '_bmad-output'), specFile = path.join(sourceRoot, ticketFolder, planName),
+    inventory = path.join(sourceRoot, ticketFolder, 'tickets.toml'), ticketScope = path.join(sourceRoot, 'epic-orders');
+  const snapshot: BmadWorkflowSnapshot = { root: group, revision: 'fixed', version: '7.2.0', guidanceVersion: '7.2.0', compatibility: 'verified',
     installation: { state: 'ready', reason: '' }, codex: { state: 'ready', reason: '', skills: ['bmad-build'] }, observation: { state: 'watching' },
     catalogSource: 'installed', nodes: [], phases: [], edges: [], steps: [{ id: 'build', status: 'draft', summary: '', artifacts: [{ id: 'spec', path: specFile,
-      relativePath: 'specs/work/SPEC.md', fingerprint: hash(specification), status: 'draft', reason: '' }] }],
-    stories: [{ id: inventory + '#S1', label: 'Story one', mode: 'spec', path: inventory, inventoryPath: inventory,
-      status: 'backlog', reason: '', association: 'confirmed' }], currentCandidates: [], recommendations: [], watchDirectories: [], diagnostics: [],
+      relativePath: 'epic-orders/tickets/story-pay-plan.md', fingerprint: hash(specification), status: 'draft', reason: '' }] }],
+    stories: [{ id: 'saved-ticket', label: 'Pay', mode: 'ticket', path: specFile, inventoryPath: inventory, planPath: specFile,
+      ticketScope, ticketRef: '1', status: 'in-progress', reason: '', association: 'confirmed' }],
+    currentCandidates: [], recommendations: [], watchDirectories: [], diagnostics: [],
     persistedArtifactRoots: await store.roots(group) };
   const outputRoot = path.join(storage, 'codex-bmad-artifacts', randomUUID());
   const request: BmadCommandRequest = { revision: 'fixed', command: 'entry', entry: 'build', operation: 'resume', artifactId: 'spec' };
-  return { group, storage, capture, sourceRoot, specFile, inventory, outputRoot, snapshot, request, specification };
+  return { group, storage, capture, sourceRoot, specFile, inventory, ticketScope, outputRoot, snapshot, request, specification, ticketFolder, planName };
 }
 
-test('a chosen Story relocates JSON, slash and native path arguments without changing its identity or Repo evidence', async t => {
+test('a chosen ticket relocates its scope and plan without changing its native reference or Repo evidence', async t => {
   const f = await fixture(t), request = { ...f.request, artifactId: undefined, storyId: f.snapshot.stories[0].id };
-  const prompt = `$bmad-build spec_folder=${JSON.stringify(path.dirname(f.inventory))} story_id="S1"\n` +
-    `Story ${JSON.stringify(f.snapshot.stories[0].id)}\n${f.specFile}\n${f.specFile.split(path.sep).join('/')}`;
+  const prompt = `$bmad-build ticket "1"\nScope: ${JSON.stringify(f.ticketScope)}\n${f.specFile}\n${f.specFile.split(path.sep).join('/')}`;
   const prepared = prepareBmadContinuation({ snapshot: f.snapshot, request, outputRoot: f.outputRoot, prompt });
   assert.deepEqual(prepared.seed, { sourceRoot: f.sourceRoot, targetRoot: f.outputRoot });
-  assert.ok(prepared.prompt.includes(`spec_folder=${JSON.stringify(path.join(f.outputRoot, 'specs', 'work'))}`));
-  assert.ok(prepared.prompt.includes('story_id="S1"')); assert.ok(prepared.prompt.includes('#S1'));
+  assert.ok(prepared.prompt.includes(`Scope: ${JSON.stringify(path.join(f.outputRoot, 'epic-orders'))}`));
+  assert.ok(prepared.prompt.includes('ticket "1"'));
+  assert.ok(prepared.prompt.includes(path.join(f.outputRoot, f.ticketFolder, f.planName)));
   assert.ok(!prepared.prompt.includes(f.capture.root)); assert.match(prepared.prompt, /原 Repo／基準不存在.*先提問/);
   assert.match(prepared.prompt, /不把舊 patch 套用至其他 Repo/);
   await assert.rejects(lstat(f.outputRoot), { code: 'ENOENT' });
@@ -49,8 +52,9 @@ test('a chosen Story relocates JSON, slash and native path arguments without cha
 test('only the explicitly selected capture is seeded and retries preserve continued work', async t => {
   const f = await fixture(t), prepared = prepareBmadContinuation({ snapshot: f.snapshot, request: f.request, outputRoot: f.outputRoot, prompt: JSON.stringify(f.specFile) });
   await seedBmadContinuation({ storage: f.storage, ...prepared.seed! });
-  const target = path.join(f.outputRoot, 'specs', 'work', 'SPEC.md');
+  const target = path.join(f.outputRoot, f.ticketFolder, f.planName);
   assert.equal(await readFile(target, 'utf8'), f.specification);
+  assert.equal(await readFile(path.join(f.outputRoot, f.ticketFolder, 'tickets.toml'), 'utf8'), await readFile(f.inventory, 'utf8'));
   await assert.rejects(lstat(path.join(f.outputRoot, 'unrelated.md')), { code: 'ENOENT' });
   await writeFile(target, '# Continued progress\n');
   await seedBmadContinuation({ storage: f.storage, ...prepared.seed! });
@@ -76,7 +80,7 @@ test('source drift and unmanaged destinations fail before copying any document',
 });
 
 test('an existing different working document is retained instead of overwritten', async t => {
-  const f = await fixture(t), target = path.join(f.outputRoot, 'specs', 'work', 'SPEC.md');
+  const f = await fixture(t), target = path.join(f.outputRoot, f.ticketFolder, f.planName);
   await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, 'User work that must remain');
   await assert.rejects(seedBmadContinuation({ storage: f.storage, sourceRoot: f.sourceRoot, targetRoot: f.outputRoot }), /保留原檔案/);
   assert.equal(await readFile(target, 'utf8'), 'User work that must remain');

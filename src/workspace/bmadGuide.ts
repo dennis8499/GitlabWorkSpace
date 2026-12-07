@@ -1,14 +1,14 @@
 /** Versioned guidance; installation is managed by WorkflowKit. */
-export const BMAD_GUIDANCE_VERSION = '6.12.4';
+export const BMAD_GUIDANCE_VERSION = '7.2.0';
 export const BMAD_CODEX_COMMAND = 'codex';
 
-const source = 'https://github.com/bmad-code-org/BMAD-METHOD/blob/v6.12.4/docs';
+const source = 'https://docs.bmad-method.org';
 export const BMAD_DOCUMENTATION_LINKS = [
-  { id: 'planning', title: '選擇規劃路徑', url: `${source}/plan/choose-a-planning-path.md` },
-  { id: 'existing', title: '在既有程式庫開始', url: `${source}/existing-codebases/start-in-an-existing-codebase.md` },
-  { id: 'skills', title: 'Skills 與代理參考', url: `${source}/reference/skills-and-agents.md` },
-  { id: 'build', title: '使用 Build 完成變更', url: `${source}/build/build-a-change.md` },
-  { id: 'release', title: '6.12.4 Release', url: 'https://github.com/bmad-code-org/BMAD-METHOD/releases/tag/v6.12.4' },
+  { id: 'planning', title: '規劃工作', url: `${source}/plan/plan-the-work/` },
+  { id: 'existing', title: '在既有程式庫開始', url: `${source}/existing-codebases/start-in-an-existing-codebase/` },
+  { id: 'skills', title: 'Skills 與代理參考', url: `${source}/reference/skills-and-agents/` },
+  { id: 'build', title: '使用 Build 完成變更', url: `${source}/build/build-a-change/` },
+  { id: 'release', title: '7.2.0 Release', url: 'https://github.com/bmad-code-org/BMAD-METHOD/releases/tag/v7.2.0' },
   { id: 'latest', title: '查看最新 Release', url: 'https://github.com/bmad-code-org/BMAD-METHOD/releases/latest' },
   { id: 'uv', title: '安裝 uv', url: 'https://docs.astral.sh/uv/getting-started/installation/' }
 ] as const;
@@ -16,54 +16,54 @@ export const BMAD_DOCUMENTATION_LINKS = [
 export interface BmadCapabilityGuide {
   title: string; purpose: string; input: string; output: string; nextStep: string;
 }
+
 export const BMAD_CAPABILITY_GUIDES: Record<string, BmadCapabilityGuide> = {
-  'bmad-build-auto': { title: '自動完成一次迭代', purpose: '明確選用的自動實作與多代理檢查；原生流程可先建立本機 Commit。', input: '明確需求或既有工作；需要乾淨工作樹、同步子代理及已驗證 sandbox Git 提交能力。', output: '實作、測試、原生狀態及本機 Commit；受阻時保留原因。', nextStep: '檢閱實作、Commit 與測試後確認遠端交付。done 再派送是 follow-up review；blocked 先核對原因。' },
-  'bmad-help': { title: '取得下一步建議', purpose: '依專案產物與你的問題，選擇適合的能力與下一步。', input: '說明目前想完成什麼；也可直接詢問下一步。', output: '目前位置、建議能力與使用方法。', nextStep: '依建議選擇下一項能力，在新的 Codex 對話提供相關文件。' },
-  'bmad-build': { title: '實作變更', purpose: '從明確需求、Bug 或 Story 開始，依序釐清、規劃、實作、檢視並呈現成果。', input: '需求、Issue、Story，或要續作的工作文件路徑。', output: '實作程式、驗證結果與帶有原生狀態的工作記錄。', nextStep: '先核對實作與驗證結果；獨立 Code Review 為選用，必要時使用 $bmad-code-review。' },
-  'bmad-spec': { title: '整理工作規格', purpose: '把已有需求、筆記、PRD 或其他來源整理為可交接的規格，也可更新或驗證既有規格。', input: '來源文件、筆記或已具體的需求。', output: '規格資料夾中的 SPEC.md 與補充文件；需要時互動拆分 stories.yaml。', nextStep: '規格清楚後交給 $bmad-build；若包含多個可交付項目，可先在 Spec 中互動拆分 Story。' },
-  'bmad-prd': { title: '建立或檢查 PRD', purpose: '透過引導釐清產品需求，也可修改既有 PRD 或檢查完整性。', input: '產品目標、使用者與需求；更新時提供既有 PRD。', output: 'PRD，或針對既有文件的檢查結果。', nextStep: '介面是重點時接 $bmad-ux；需求明確後用 $bmad-architecture 決定實作方式。' },
-  'bmad-ux': { title: '設計使用者體驗', purpose: '整理使用者流程、介面互動與體驗決策。介面是重點時，建議在架構與故事拆分前進行。', input: '需求、使用情境、畫面或參考設計。', output: 'DESIGN.md 與 EXPERIENCE.md。', nextStep: '將體驗決策與需求交給 $bmad-architecture，再視規模拆分 Story 或實作。' },
-  'bmad-architecture': { title: '決定架構', purpose: '需求明確後決定怎麼實作，讓跨功能與跨 Story 的技術決策一致。', input: 'PRD 或規格，以及已有的 UX 文件與程式庫。', output: '架構決策與 ARCHITECTURE-SPINE.md。', nextStep: '大型工作接 $bmad-create-epics-and-stories；單一明確變更可將決策交給 $bmad-build。' },
-  'bmad-create-epics-and-stories': { title: '拆分 Epic 與 Story', purpose: '把需求與架構拆成可交付的 Story，保留驗收條件。', input: 'PRD 與架構；有介面時加入 UX 決策。', output: 'Epic、Story 與驗收條件。', nextStep: '用 $bmad-sprint-planning 檢查規劃並建立追蹤，再逐一實作 Story。' },
-  'bmad-sprint-planning': { title: '規劃 Sprint', purpose: '檢查規劃是否足以進入實作，再建立正式進度追蹤；status 操作用於分析現況。', input: '既有規劃、Epic 與 Story；查狀態時讀取現有追蹤檔。', output: 'sprint-status.yaml，或 Sprint 進度、風險與下一步摘要。', nextStep: '依追蹤檔與狀態建議，用 $bmad-build 接續 Story；重大變更先交給 $bmad-correct-course 評估。' },
-  'bmad-deep-recon': { title: '研究並支援決策', purpose: '研究技術、市場、領域、競品、使用者或其他主題，整理有來源的決策依據。', input: '研究問題、範圍；可說明 technical、market 等類型。', output: '有來源的研究報告或摘要。', nextStep: '把研究結果交給 $bmad-spec 或 $bmad-prd；目標已明確時可直接交給 $bmad-build。' },
-  'bmad-code-review': { title: '審查程式變更', purpose: '獨立檢查程式變更，可作為 Build 內建檢視之外的額外審查。', input: '分支、Commit、Diff 或要審查的程式範圍。', output: '審查發現與後續處理建議。', nextStep: '先處理需要修正的發現，再核對驗證與驗收結果，決定是否交付。' },
-  'bmad-review': { title: '檢查文件與成果', purpose: '依內容選擇適合的檢視方法，檢查規格、PRD、架構、文字或程式變更。', input: '目標文件路徑或要檢查的變更。', output: '檢視發現與報告。', nextStep: '回到原文件或實作流程處理發現，再確認內容是否符合本次交付要求。' },
-  'bmad-qa-generate-e2e-tests': { title: '補上自動化測試', purpose: '為已實作的程式建立 API 或端到端測試。', input: '已完成的功能、測試環境與驗收重點。', output: '可執行的自動化測試。', nextStep: '在專案執行測試並檢查結果，再依驗收條件判斷是否完成。' },
-  'bmad-project-context': { title: '建立專案代理指引', purpose: '記錄已驗證的指令、規範、慣例與已知問題，協助代理正確處理既有程式庫。', input: '目前程式庫與需要保留的規範。', output: 'AGENTS.md 的專案指引。', nextStep: '用 $bmad-help 選擇下一步，或帶著需求直接交給 $bmad-build。' },
-  'bmad-product-brief': { title: '整理產品構想', purpose: '透過引導對話整理產品目標與情境，作為後續需求規劃的起點。', input: '產品想法、目標與使用者。', output: '產品簡報。', nextStep: '構想確定後交給 $bmad-prd 釐清需求；已有完整資料時也可先整理成 Spec。' },
-  'bmad-prfaq': { title: '檢驗產品構想', purpose: '從產品完成時的新聞稿與客戶問題，反向檢驗構想。', input: '想驗證的產品構想。', output: 'PRFAQ 文件。', nextStep: '確認構想後用 $bmad-prd 展開需求；仍有關鍵疑問時先補足研究或調整構想。' },
-  'bmad-brainstorming': { title: '發想與腦力激盪', purpose: '在構想初期或思考卡住時，透過引導方法探索方向。', input: '主題、問題與限制。', output: '發想記錄與可採取的方向。', nextStep: '選出值得推進的方向，再用產品簡報或 $bmad-spec 整理可交接的需求。' },
-  'bmad-forge-idea': { title: '淬鍊構想', purpose: '以不同觀點追問，評估構想是否值得投入。', input: '需要檢驗的想法。', output: '可交給 Spec 或 Build 的構想摘要。', nextStep: '決定採取行動後，交給 $bmad-spec 整理規格，或由 $bmad-build 處理明確變更。' },
-  'bmad-correct-course': { title: '調整開發方向', purpose: '評估進行中的重大變更，決定哪些規劃與工作需要更新。', input: '變更原因、影響與現有計畫。', output: '變更提案與後續調整建議。', nextStep: '依評估結果更新受影響的需求、架構或 Sprint，再用 $bmad-help 確認接續工作。' },
-  'bmad-walkthrough': { title: '閱讀變更導覽', purpose: '從目的與背景一路理解實作細節，協助人工審閱變更。', input: 'Commit、分支或 PR。', output: '變更導覽與說明。', nextStep: '核對變更是否符合原意；有需修正的工作時交給 $bmad-build，否則依專案流程審閱。' },
-  'bmad-retrospective': { title: '回顧與改善', purpose: '在 Epic 結束時整理成果、經驗與下一輪改進。', input: '已完成的 Epic 與實作記錄。', output: '回顧文件與待辦。', nextStep: '把改善事項帶入下一個 Epic；若影響既有方向，使用 $bmad-correct-course 評估。' },
-  'bmad-party-mode': { title: '多代理討論', purpose: '從不同角色的觀點共同評估問題。', input: '想討論的問題與背景。', output: '多觀點討論與結論。', nextStep: '將形成共識的決策交回目前能力，繼續原本的規劃或實作。' },
-  'bmad-advanced-elicitation': { title: '深入釐清與推敲', purpose: '在檢查點以追問、第一性原理等方法改善剛完成的內容。', input: '目前草稿、段落或計畫。', output: '更完整的內容與決策。', nextStep: '確認採用的改善，回到產生原草稿的能力繼續工作。' },
-  'bmad-customize': { title: '自訂 BMAD', purpose: '調整代理、流程、範本與選單，將客製內容保存在專案。', input: '想調整的行為或持續生效的規則。', output: '_bmad/custom/ 中的自訂設定。', nextStep: '在新的 Codex 對話試用調整過的能力，確認行為符合預期。' }
+  bmad: { title: '取得下一步建議', purpose: '依目前計畫、專案產物與需求選擇能力。', input: '目前的目標或想釐清的流程。', output: '已安裝的能力、目前位置與下一步。', nextStep: '帶著相關文件開始建議的能力。' },
+  'bmad-agent-analyst': { title: '探索與驗證產品構想', purpose: '從研究與使用情境判斷構想是否值得投入。', input: '產品構想、問題、使用者和可核對的資料。', output: '產品簡報、PRFAQ、商業分析或研究結果。', nextStep: '構想確定後用 $bmad-agent-pm 展開需求。' },
+  'bmad-agent-pm': { title: '建立或檢查 PRD', purpose: '釐清產品目標、能力、需求與成效。', input: '產品構想、使用者、來源證據或既有 PRD。', output: '適合目前規模的 PRD，或既有文件的檢查結果。', nextStep: '用 $bmad-agent-po 整理 Ticket；介面與架構由對應的設計代理協助。' },
+  'bmad-agent-ux-designer': { title: '設計使用者體驗', purpose: '梳理使用者流程、畫面、互動及各種狀態。', input: '需求、使用情境、畫面或參考設計。', output: '設計規範、體驗流程與適合階段的 UX 文件。', nextStep: '將 UX 決策提供給架構、Ticket 規劃與實作。' },
+  'bmad-agent-architect': { title: '決定架構', purpose: '把需求和既有程式的限制整理為可驗證的技術設計。', input: '需求、UX 契約、現有程式與目標範圍。', output: '架構骨幹、Epic 技術設計或 ADR。', nextStep: '讓 $bmad-agent-po 將相關設計連結到要實作的 Ticket。' },
+  'bmad-agent-po': { title: '規劃與追蹤 Ticket', purpose: '整理工作規格、拆分 Ticket、查閱進度或評估計畫變動。', input: '需求、來源文件、設計、現有 Ticket 或須處理的變更。', output: '計畫與 Ticket 規格、驗證條件、依賴關係及就緒狀態。', nextStep: '將可執行的 Ticket 交給 $bmad-build。' },
+  'bmad-agent-dev': { title: '實作與驗證 Ticket', purpose: '依就緒程度選擇實作、審查或測試。', input: '一張 Ticket、現有 Plan 或明確變更。', output: '實作、測試、審查結果及本機工作記錄。', nextStep: '核對成果後決定是否接受這張 Ticket。' },
+  'bmad-facilitate': { title: '引導撰寫文件', purpose: '依範本協作建立、更新或驗證文件。', input: '目標文件、要採用的範本和可核對的來源。', output: '文件、配套產物與範本提供的預覽。', nextStep: '將確認的文件連結到相關 Ticket 或下一階段。' },
+  'bmad-build': { title: '實作變更', purpose: '釐清、規劃、實作與驗證一項變更。', input: '明確需求、Ticket 識別或既有 Plan。', output: '實作、測試、檢視結果與原生 Plan。', nextStep: '核對 Plan 與驗證結果，必要時使用 $bmad-code-review。' },
+  'bmad-build-auto': { title: '自動完成一次迭代', purpose: '執行一張明確 Ticket 的實作、審查、驗證與本機 Commit。', input: '明確變更或 Ticket，以及乾淨工作樹、同步子代理與已驗證的沙箱 Git 能力。', output: 'Plan 與原生狀態。built 等待驗收，blocked 保留原因。', nextStep: '核對結果後決定是否接受。built 或 done 再派送會進入 follow-up review。' },
+  'bmad-deep-recon': { title: '研究並支援決策', purpose: '蒐集技術、市場、競品或領域的可核對證據。', input: '研究問題、範圍與現有資料。', output: '有來源的研究成果。', nextStep: '將研究成果交給相關代理，作為規劃或實作依據。' },
+  'bmad-code-review': { title: '審查程式變更', purpose: '獨立檢查程式變更與其驗收條件。', input: 'Ticket、Plan、分支、Commit 或 Diff。', output: '審查發現與後續處理建議。', nextStep: '確認修正與驗證結果，決定是否交付。' },
+  'bmad-review': { title: '檢查文件與成果', purpose: '依內容檢查規格、PRD、架構、文字或程式變更。', input: '目標文件或變更。', output: '檢視發現與報告。', nextStep: '在原本的流程處理發現並核對結果。' },
+  'bmad-qa-generate-e2e-tests': { title: '補上自動化測試', purpose: '為已實作的功能建立 API 或端到端測試。', input: '功能、測試環境與驗收重點。', output: '可執行的自動化測試。', nextStep: '執行測試並核對結果。' },
+  'bmad-project-context': { title: '建立專案代理指引', purpose: '記錄已驗證的專案指令、規範與慣例。', input: '目前程式庫與要保留的規則。', output: 'AGENTS.md 的專案指引。', nextStep: '用 $bmad 選擇下一步，或把明確需求交給 $bmad-build。' },
+  'bmad-brainstorming': { title: '發想與腦力激盪', purpose: '探索可行方向。', input: '主題、問題與限制。', output: '發想記錄與候選方向。', nextStep: '讓分析師驗證構想，或由 PO 整理成 Ticket。' },
+  'bmad-forge-idea': { title: '淬鍊構想', purpose: '追問不同觀點，評估構想。', input: '希望檢驗的想法。', output: '構想摘要與後續方向。', nextStep: '決定採取行動後，用 $bmad-agent-po 規劃，或直接實作明確變更。' },
+  'bmad-walkthrough': { title: '閱讀變更導覽', purpose: '從目的與背景理解實作細節。', input: 'Commit、分支、PR 或檔案。', output: '變更導覽與說明。', nextStep: '核對變更是否符合原意，記下需修正的項目。' },
+  'bmad-retrospective': { title: '回顧與改善', purpose: '核對 Epic 的交付成果及證據。', input: 'Epic、Ticket、Plan、程式變更與驗證結果。', output: '回顧文件、改善事項與驗收結論。', nextStep: '將改善建議交給 PO，核對 Epic 是否能結案。' },
+  'bmad-party-mode': { title: '多代理討論', purpose: '從不同角色的觀點共同評估問題。', input: '想討論的問題與背景。', output: '多觀點討論與結論。', nextStep: '將決策提供給目前的規劃或實作流程。' },
+  'bmad-advanced-elicitation': { title: '深入釐清與推敲', purpose: '套用實際的推理方法檢查草稿或計畫。', input: '目前草稿、段落或計畫。', output: '可供確認的改善方案。', nextStep: '採用改善後，接續原本的工作。' },
+  'bmad-customize': { title: '自訂 BMAD', purpose: '調整代理、流程、範本與規則。', input: '想調整的行為與適用範圍。', output: '_bmad/custom/ 下的團隊或個人設定。', nextStep: '在新的 Codex 對話試用設定。' }
 };
 
 export interface BmadTaskGuide {
   id: string; title: string; description: string; note: string;
   steps: Array<{ skill: string; action?: string }>;
 }
+
 export const BMAD_TASK_GUIDES: BmadTaskGuide[] = [
   { id: 'change', title: '修 Bug 或完成明確變更', description: '已有具體目標，想在程式庫完成一項功能或修正。',
-    note: '直接向 Build 說明需求即可；它會完成自己的規劃與檢視，不必先跑完整 PRD 或 Sprint。', steps: [{ skill: 'bmad-build' }] },
-  { id: 'product', title: '規劃新產品或大型功能', description: '需求跨多個功能、需要一致的架構與可交付的工作拆分。',
-    note: '先確定做什麼，再決定怎麼做。介面是重點時，在架構前加入 UX；構想仍模糊時可先做產品簡報。',
-    steps: [{ skill: 'bmad-prd' }, { skill: 'bmad-architecture' }, { skill: 'bmad-create-epics-and-stories' }, { skill: 'bmad-sprint-planning' }, { skill: 'bmad-build' }] },
+    note: '直接向 Build 說明需求，或提供一張已就緒的 Ticket。', steps: [{ skill: 'bmad-build' }] },
+  { id: 'product', title: '規劃新產品或大型功能', description: '需求跨多個功能，需一致的設計與可交付的工作拆分。',
+    note: '先釐清產品目標與需求，再整理計畫和 Epic。依範圍加入 UX 與架構，將設計連結到 Ticket。',
+    steps: [{ skill: 'bmad-agent-pm' }, { skill: 'bmad-agent-ux-designer' }, { skill: 'bmad-agent-architect' }, { skill: 'bmad-agent-po' }, { skill: 'bmad-build' }] },
   { id: 'spec', title: '把現有資料整理成規格', description: '已有筆記、討論、PRD 或參考資料，需要可交接的工作規格。',
-    note: 'Spec 整理的是「做什麼」。資料還太少時先用 PRD 釐清；規格穩定後再交給 Build 實作。', steps: [{ skill: 'bmad-spec' }, { skill: 'bmad-build' }] },
+    note: '將來源交給 PO，確認該工作需要一張 Ticket、Epic 或跨功能的計畫。', steps: [{ skill: 'bmad-agent-po' }, { skill: 'bmad-build' }] },
   { id: 'ux', title: '設計介面與使用者體驗', description: '畫面、互動或使用者流程是本次需求的重點。',
-    note: '先提供需求與使用情境，再把體驗決策交給後續架構與實作。', steps: [{ skill: 'bmad-ux' }] },
+    note: '提供需求與使用情境，將確認的體驗決策交給架構與實作。', steps: [{ skill: 'bmad-agent-ux-designer' }] },
   { id: 'research', title: '先研究再做決定', description: '需要比較技術、理解市場、領域、競品或使用者。',
-    note: '說明要回答的問題與研究類型，例如 technical 或 market，保留來源作為後續決策依據。', steps: [{ skill: 'bmad-deep-recon' }] },
+    note: '說明要回答的問題與研究範圍，保留來源作為後續決策依據。', steps: [{ skill: 'bmad-deep-recon' }] },
   { id: 'review', title: '檢查程式或文件', description: '交付前檢查程式變更、規格、架構或其他成果。',
-    note: '程式變更選 Code Review，文件與其他成果選 Review。Code Review 是 Build 內建檢視之外的選用檢查。', steps: [{ skill: 'bmad-code-review' }, { skill: 'bmad-review' }] },
+    note: '程式變更選 Code Review，文件與其他成果選 Review。', steps: [{ skill: 'bmad-code-review' }, { skill: 'bmad-review' }] },
   { id: 'tests', title: '補上 API 與端到端測試', description: '功能已經實作，需要建立可執行的自動化驗證。',
-    note: '提供現有功能、測試環境與驗收重點；此能力用於建立測試，程式審查請選 Code Review。', steps: [{ skill: 'bmad-qa-generate-e2e-tests' }] },
-  { id: 'continue', title: '續作或調整進行中的工作', description: '接續既有 Story、整理 Sprint 進度，或處理重大變更。',
-    note: '續作時將原始工作文件路徑交給 Build；Sprint Status 分析目前追蹤檔，Correct Course 評估重大變更。',
-    steps: [{ skill: 'bmad-build' }, { skill: 'bmad-sprint-planning', action: 'status' }, { skill: 'bmad-correct-course' }] }
+    note: '提供現有功能、測試環境與驗收重點。', steps: [{ skill: 'bmad-qa-generate-e2e-tests' }] },
+  { id: 'continue', title: '續作或調整進行中的工作', description: '接續既有 Ticket、查閱進度，或處理計畫變更。',
+    note: '向 PO 查閱 Ticket 樹及阻擋原因。續作時提供準確的 Ticket 識別或 Plan 路徑。',
+    steps: [{ skill: 'bmad-agent-po' }, { skill: 'bmad-build' }] }
 ];

@@ -3,7 +3,7 @@ import type { BmadCommandRequest, BmadWorkflowSnapshot } from './bmadProtocol';
 /** Generated mirror of WorkflowKit's common/bmad-entrypoints.json; parity is tested. */
 export const BMAD_ENTRY_REGISTRY = {
   "schema": "workflowkit-bmad-entrypoints/v1",
-  "bmadVersion": "6.12.4",
+  "bmadVersion": "7.2.0",
   "entries": [
     {
       "id": "goal",
@@ -11,27 +11,23 @@ export const BMAD_ENTRY_REGISTRY = {
       "title": "描述目標，讓 BMAD 選流程",
       "description": "分類任務、核對目前階段並協調下一步。",
       "skills": [
-        "bmad-help"
+        "bmad"
       ]
     },
     {
       "id": "plan",
       "label": "/plan",
-      "title": "規劃需求與 Story",
-      "description": "從構想探索、研究、需求到架構與可執行 Story。",
+      "title": "規劃需求與工作項目",
+      "description": "從構想、研究和需求推進到設計、架構與可執行的 ticket。",
       "skills": [
         "bmad-brainstorming",
         "bmad-forge-idea",
         "bmad-deep-recon",
-        "bmad-product-brief",
-        "bmad-prfaq",
-        "bmad-prd",
-        "bmad-spec",
-        "bmad-ux",
-        "bmad-architecture",
-        "bmad-create-epics-and-stories",
-        "bmad-sprint-planning",
-        "bmad-correct-course",
+        "bmad-agent-analyst",
+        "bmad-agent-pm",
+        "bmad-agent-ux-designer",
+        "bmad-agent-architect",
+        "bmad-agent-po",
         "bmad-advanced-elicitation"
       ]
     },
@@ -39,7 +35,7 @@ export const BMAD_ENTRY_REGISTRY = {
       "id": "build",
       "label": "/build",
       "title": "實作與修改",
-      "description": "完成明確變更、Bug 或 Story，執行測試並展示成果。",
+      "description": "完成明確變更、Bug 或已選 ticket，執行測試並展示成果。",
       "skills": [
         "bmad-build",
         "bmad-build-auto"
@@ -67,8 +63,8 @@ export const BMAD_ENTRY_REGISTRY = {
         "bmad-project-context",
         "bmad-customize",
         "bmad-party-mode",
-        "bmad-help",
-        "bmad-sprint-planning"
+        "bmad",
+        "bmad-agent-po"
       ]
     }
   ],
@@ -108,7 +104,7 @@ export function bmadAutoBuildIssue(snapshot: BmadWorkflowSnapshot): string | und
 }
 /** Resolve only the router; native candidates are loaded just in time by that entry. */
 export function bmadRequestSkill(snapshot: BmadWorkflowSnapshot, request: BmadCommandRequest): string {
-  if (request.command !== 'entry') return request.command === 'task' ? (snapshot.codex.skills.includes('wk-goal') ? 'wk-goal' : 'bmad-help') : request.skill ?? '';
+  if (request.command !== 'entry') return request.command === 'task' ? (snapshot.codex.skills.includes('wk-goal') ? 'wk-goal' : 'bmad') : request.skill ?? '';
   const entry = bmadEntry(request.entry ?? '');
   if (!entry) throw new Error('找不到此 BMAD 入口，請重新選擇。');
   if (!snapshot.codex.skills.includes('wk-' + entry.id)) throw new Error('此專案尚未安裝 BMAD 簡化入口，請更新 WorkflowKit。');

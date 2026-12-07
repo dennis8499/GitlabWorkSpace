@@ -9,6 +9,7 @@ import { WorkflowKitReleaseManager, WORKFLOW_KIT_RELEASES } from '../../src/work
 import { WorkflowKitService } from '../../src/workspace/workflowKitService';
 import { WorkspacePanel } from '../../src/workspace/workspacePanel';
 import { readBmadWorkflow } from '../../src/workspace/bmadWorkflow';
+import { buildBmadCommand } from '../../src/workspace/bmadCommand';
 import { readInstalledCommitReviewer } from '../../src/workspace/commitReviewer';
 import { readInstalledReviewerBinding } from '../../src/workspace/installedReviewer';
 import { readReviewerCapabilities } from '../../src/workspace/reviewerCapabilities';
@@ -20,6 +21,7 @@ import type { ManualCodexResult, ManualCodexTerminal } from '../../src/codex/man
 import type { CodexTerminalLaunch } from '../../src/codex/terminal';
 
 const baCandidate = process.env.GITLAB_WORKSPACE_BA_CANDIDATE;
+const bmadCandidate = process.env.GITLAB_WORKSPACE_BMAD_CANDIDATE;
 const baDigest = (content: Buffer) => createHash('sha256').update(content).digest('hex');
 
 async function baReceipt(file: string) {
@@ -32,14 +34,13 @@ async function baReceipt(file: string) {
   throw new Error(`BA 工作台沒有回傳 ${path.basename(file)}`);
 }
 
-async function seedBaInstall(root: string, profile: 'group' | 'repository') {
+async function seedBaInstall(root: string, pythonVersion: '3.11' | '3.14') {
   const runtime = path.join(root, '.gitlab-workspace', 'runtime', 'ba-verification');
   const wheelhouse = process.env.GITLAB_WORKSPACE_BA_WHEELHOUSE;
-  const python311 = process.env.GITLAB_WORKSPACE_BA_PY311;
-  assert.ok(wheelhouse && python311);
+  const python = pythonVersion === '3.11' ? process.env.GITLAB_WORKSPACE_BA_PY311 : 'python';
+  assert.ok(wheelhouse && python, 'Use the locked BA wheelhouse and Python interpreter for installer API 2');
   await mkdir(runtime, { recursive: true });
   await cp(wheelhouse, path.join(runtime, 'wheelhouse'), { recursive: true });
-  const python = profile === 'group' ? python311 : 'python';
   await vscode.workspace.getConfiguration('gitlabWorkspace').update('pythonPath', python, vscode.ConfigurationTarget.Workspace);
 }
 
@@ -216,7 +217,10 @@ suite('WorkflowKit compatibility installation', () => {
   const externalProfiles = ['group', 'repository'] as const;
   const perProfileTimeout = 4 * 60_000;
 
-  for (const kitVersion of ['1.0.0', '1.3.1', '1.3.4', '1.3.5', '1.5.0', ...(baCandidate && process.platform === 'win32' ? ['1.13.0'] : [])]) test(`installs WorkflowKit ${kitVersion} and follows shared root changes`, async function () {
+  const versions = ['1.0.0', '1.3.1', '1.3.4', '1.3.5', '1.5.0'];
+  if (baCandidate && process.platform === 'win32') versions.push('1.13.0');
+  if (bmadCandidate) versions.push('1.14.0');
+  for (const kitVersion of versions) test(`installs WorkflowKit ${kitVersion} and follows shared root changes`, async function () {
     // Each case runs one install in the opened Repo and one in each external profile.
     this.timeout((1 + externalProfiles.length) * perProfileTimeout);
     const temporaryParent = process.env.GITLAB_WORKSPACE_KIT_TEST_TMP;
@@ -255,7 +259,8 @@ suite('WorkflowKit compatibility installation', () => {
       const extensionRoot = path.resolve(__dirname, '../../..');
       const packageJSON = JSON.parse(await readFile(path.join(extensionRoot, 'package.json'), 'utf8'));
       const testBa = kitVersion === '1.13.0';
-      const fixture = testBa ? baCandidate! : path.join(extensionRoot, `test/fixtures/workflowkit-release-${kitVersion}`);
+      const testBmad = kitVersion === '1.14.0';
+      const fixture = testBmad ? bmadCandidate! : testBa ? baCandidate! : path.join(extensionRoot, `test/fixtures/workflowkit-release-${kitVersion}`);
       const kitIndex = JSON.parse(await readFile(path.join(fixture, 'release.json'), 'utf8'));
       const expectedSkills = [...kitIndex.skills].sort();
       assert.notEqual(kitIndex.version, packageJSON.version);
@@ -337,7 +342,7 @@ suite('WorkflowKit compatibility installation', () => {
         // The Windows repair command has its own tests. Move only this fixture to simulate completed repair.
         await rename(stale, stale + '.fixture-retired');
       }
-      if (testBa) await seedBaInstall(root, 'repository');
+      if (testBa || testBmad) await seedBaInstall(root, '3.14');
       await host.handleMessage({ type: 'installWorkflowKit', releaseId: selected.id });
       assert.equal(host.workflowKit.snapshot.installTarget.root, root);
       assert.equal(host.workflowKit.snapshot.installTarget.state.status, 'installed');
@@ -347,14 +352,38 @@ suite('WorkflowKit compatibility installation', () => {
       assert.equal(host.groupRoot, root);
       assert.deepEqual((await readdir(path.join(root, '.agents/skills'))).sort(), expectedSkills);
       if (kitVersion === '1.5.0') console.log('WorkflowKit 1.5.0: repository installation verified');
-      assert.equal((await readdir(root)).includes('_bmad'), testBa || ['1.3.1', '1.3.4', '1.3.5', '1.5.0'].includes(kitVersion));
+      assert.equal((await readdir(root)).includes('_bmad'), testBmad || testBa || ['1.3.1', '1.3.4', '1.3.5', '1.5.0'].includes(kitVersion));
+      if (testBmad) {
+        const catalog = await readFile(path.join(extensionRoot, 'resources/bmad/bmad-help.csv'), 'utf8');
+        const readBmad = () => readBmadWorkflow({ root, bundledCatalog: catalog });
+        const bmad = await readBmad();
+        assert.equal(host.workflowKit.snapshot.state.upstreamVersions['bmad-method'], '7.2.0');
+        assert.equal(bmad.version, '7.2.0');
+        assert.equal(bmad.installation.state, 'ready', JSON.stringify(bmad.diagnostics));
+        assert.ok(bmad.codex.skills.includes('bmad'));
+        assert.ok(bmad.codex.skills.includes('bmad-agent-po'));
+        const epic = path.join(bmad.outputRoot!, 'epic-checkout'), tickets = path.join(epic, 'tickets');
+        await mkdir(tickets, { recursive: true });
+        await writeFile(path.join(epic, 'epic-checkout.md'), '---\ntype: epic\n---\n# Checkout\n');
+        await writeFile(path.join(tickets, 'tickets.toml'), '[[entry]]\nid = 1\ntype = "story"\ntitle = "Checkout"\n');
+        const plan = path.join(tickets, 'story-checkout-plan.md');
+        await writeFile(plan, '---\nticket: 1\nstatus: built\ntype: feature\n---\n');
+        const progress = await readBmad(), ticket = progress.stories[0];
+        assert.equal(ticket.nativeStatus, 'built');
+        const selected = buildBmadCommand(progress, { revision: progress.revision, command: 'skill', skill: 'bmad-code-review', storyId: ticket.id });
+        assert.match(selected, /^\$bmad-code-review ticket "1"\n/);
+        assert.match(selected, /story-checkout-plan\.md/);
+        await writeFile(plan, '---\nticket: 1\nstatus: done\ntype: feature\n---\n');
+        const accepted = await readBmad();
+        assert.equal(accepted.stories[0].nativeStatus, 'done');
+        assert.ok(!accepted.currentCandidates.some(candidate => candidate.storyId === ticket.id));
+      }
       if (['1.3.1', '1.3.4', '1.3.5', '1.5.0'].includes(kitVersion)) {
         assert.equal(host.workflowKit.snapshot.state.bmadMode, 'bundled');
         assert.ok(host.workflowKit.snapshot.state.capabilities.includes('visualize'));
         const catalog = await readFile(path.join(extensionRoot, 'resources/bmad/bmad-help.csv'), 'utf8');
         const bmad = await readBmadWorkflow({ root, bundledCatalog: catalog });
-        assert.equal(bmad.installation.state, 'ready');
-        assert.ok(bmad.codex.skills.includes('bmad-help'));
+        assert.equal(bmad.installation.state, 'unsupported');
         const python = await resolvePythonRuntime('python');
         const hasManagedRunner = await readdir(path.join(root, '.agents/gitlab-workspace-kit')).then(names => names.includes('run.py'), () => false);
         assert.equal(hasManagedRunner, ['1.3.5', '1.5.0'].includes(kitVersion));
@@ -408,7 +437,7 @@ suite('WorkflowKit compatibility installation', () => {
           await mkdir(source);
           execFileSync('git', ['init', '--quiet', source]);
         }
-        const existingBmad = kitVersion === '1.3.1' && profile === 'group' || kitVersion === '1.3.4' || ['1.3.5', '1.5.0'].includes(kitVersion);
+        const existingBmad = testBmad || kitVersion === '1.3.1' && profile === 'group' || kitVersion === '1.3.4' || ['1.3.5', '1.5.0'].includes(kitVersion);
         if (existingBmad) {
           await mkdir(path.join(externalRoot, '_bmad'), { recursive: true });
           await writeFile(path.join(externalRoot, '_bmad', 'config.toml'), '# user BMAD\n');
@@ -416,14 +445,14 @@ suite('WorkflowKit compatibility installation', () => {
         await configuration.update(setting, externalRoot, configurationTarget);
         await host.refreshWorkflowKit(false);
         assert.equal(host.workflowKit.snapshot.installTarget.profile, profile);
-        if (testBa) await seedBaInstall(externalRoot, profile);
+        if (testBa || testBmad) await seedBaInstall(externalRoot, testBa && profile === 'group' ? '3.11' : '3.14');
         await host.handleMessage({ type: 'installWorkflowKit', releaseId: selected.id });
         assert.equal(host.workflowKit.snapshot.installTarget.root, externalRoot);
         assert.equal(host.workflowKit.snapshot.installTarget.state.status, 'installed');
         assert.equal(host.workflowKit.snapshot.installTarget.state.profile, profile);
         if (kitVersion === '1.5.0') console.log(`WorkflowKit 1.5.0: external ${profile} installation verified`);
         assert.deepEqual((await readdir(path.join(externalRoot, '.agents/skills'))).sort(),
-          existingBmad ? expectedSkills.filter((name: string) => !name.startsWith('bmad-')) : expectedSkills);
+          existingBmad ? expectedSkills.filter((name: string) => name !== 'bmad' && !/^(bmad|bmod)-/.test(name)) : expectedSkills);
         assert.equal((await readdir(externalRoot)).includes('_bmad'), testBa || existingBmad || kitVersion === '1.3.1');
         if (existingBmad) {
           assert.equal(host.workflowKit.snapshot.state.bmadMode, 'external');
@@ -448,7 +477,7 @@ suite('WorkflowKit compatibility installation', () => {
         if (host.remoteRefreshTimer) clearTimeout(host.remoteRefreshTimer);
       }
       if (configuration) await configuration.update(setting, configurationTarget === vscode.ConfigurationTarget.WorkspaceFolder ? previous?.workspaceFolderValue : previous?.workspaceValue, configurationTarget);
-      if (baCandidate && kitVersion === '1.13.0') {
+      if (kitVersion === '1.13.0' || kitVersion === '1.14.0') {
         await vscode.workspace.getConfiguration('gitlabWorkspace').update('pythonPath', userPython, vscode.ConfigurationTarget.Workspace);
       }
       if (nativeRepository) await vscode.commands.executeCommand('git.close', nativeRepository.rootUri);

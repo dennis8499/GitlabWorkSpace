@@ -28,9 +28,9 @@ import { groupRepositoryPath, inspectWorkflowKitInstallRoot, localRepositoryStat
 import { resolveBaPythonRuntime, resolvePythonRuntime, withPythonRuntimeScope } from './pythonRuntime';
 import { workflowKitFailure } from './workflowKitResult';
 import type { BmadWorkflowController } from './bmadWorkflowController';
-import { buildBmadCommand } from './bmadCommand';
+import { bmadStatusRequest, buildBmadCommand } from './bmadCommand';
 import { bmadRequestSkill } from './bmadEntrypoints';
-import { BmadArtifactStore, BmadProjectApplyError, type BmadArtifactCapture } from './bmadArtifactStore';
+import { BmadArtifactStore, BmadProjectApplyError, captureBmadLiveBaseline, type BmadArtifactCapture } from './bmadArtifactStore';
 import { prepareBmadContinuation, seedBmadContinuation } from './bmadContinuation';
 import { bmadKitTaskIssue } from './bmadKit';
 import { inspectBmadEnvironment } from './bmadEnvironment';
@@ -4771,11 +4771,16 @@ export class WorkspacePanel implements vscode.Disposable {
     const storage = this.context.globalStorageUri.fsPath;
     const id = randomUUID();
     const outputRoot = path.join(storage, 'codex-bmad-artifacts', id);
-    const projectChangesRoot = request.command === 'entry' && request.entry === 'project' ? path.join(outputRoot, 'project') : undefined;
+    const statusOnly = bmadStatusRequest(task.snapshot, request);
+    const proposedSkill = request.nativeSkill ?? skill;
+    const projectProposal = !statusOnly && (['bmad-project-context', 'bmad-customize'].includes(proposedSkill) ||
+      !request.nativeSkill && request.command === 'entry' && request.entry === 'project' && request.operation !== 'resume');
+    const projectChangesRoot = projectProposal ? path.join(outputRoot, 'project') : undefined;
     const helperRuntime = path.join(root, '.gitlab-workspace', 'runtime');
-    let prompt = `${task.prompt}\n\n本次規劃、Story、進度與工作文件只保存至 ${JSON.stringify(outputRoot)}；原專案根 ${JSON.stringify(root)} 提供來源與共用 Skills。下一次任務依本機成果索引接續。`;
+    const nativeOutput = task.snapshot.outputRoot ?? path.join(root, '_bmad-output');
+    let prompt = task.prompt;
     const extraRoots = [outputRoot, helperRuntime];
-    if (request.nativeSkill === 'bmad-build-auto' || skill === 'bmad-build-auto') {
+    if (!statusOnly && (request.nativeSkill === 'bmad-build-auto' || skill === 'bmad-build-auto')) {
       this.operationPhase('runCodexCli', '正在核對 Build Auto 的子代理與本機 Git 沙箱…');
       if (await workflowGit(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])) {
         throw new Error('Build Auto 需要乾淨的 Git 工作樹，請先處理現有修改，或使用一般 Build。');
@@ -4799,10 +4804,25 @@ export class WorkspacePanel implements vscode.Disposable {
       const render = path.join(root, '_bmad', 'render');
       await ownedStoragePath(root, render);
       extraRoots.push(render);
-      prompt = `${buildBmadCommand({ ...task.snapshot, root: projectChangesRoot }, request, task.runner)}\n\n原專案與 Skills 安裝根：${JSON.stringify(root)}。本次文件保存至 ${JSON.stringify(outputRoot)}。專案規則修改只寫入 ${JSON.stringify(projectChangesRoot)} 的 AGENTS.md 或 _bmad/custom，留供人工檢閱。`;
+      prompt += `\n\n原專案與 Skills 安裝根：${JSON.stringify(root)}。在 ${JSON.stringify(projectChangesRoot)} 建立專案規則提案，只寫入其 AGENTS.md 或 _bmad/custom，留供人工檢閱。讀取原專案以核對實際規則及程式；查找自訂目標時使用原專案的 .agents/skills。`;
     }
-    const continuation = prepareBmadContinuation({ snapshot: task.snapshot, request, outputRoot, prompt });
-    const run = await this.workflowCliSpec(request.command === 'task' ? 'BMAD 開發工作' : `BMAD · ${skill}`, root, skill, continuation.prompt, extraRoots);
+    const continuation = prepareBmadContinuation({ snapshot: task.snapshot,
+      request: statusOnly ? { ...request, operation: 'status' } : request, outputRoot, prompt });
+    const live = !statusOnly && !projectChangesRoot && !continuation.seed;
+    const launchPrompt = continuation.prompt + (live
+      ? `\n\n使用目前 BMAD 設定的產出目錄 ${JSON.stringify(nativeOutput)} 與原生 Ticket 樹。保存實作 Plan 或相關文件時沿用原生路徑；Host 會在本次結束後保存新增與更新的產物。` : '');
+    const run = await this.workflowCliSpec(request.command === 'task' ? 'BMAD 開發工作' : `BMAD · ${skill}`, root, skill, launchPrompt, extraRoots);
+    if (statusOnly) {
+      await ownedStoragePath(root, helperRuntime);
+      check();
+      await mkdir(helperRuntime, { recursive: true });
+      await ownedStoragePath(root, helperRuntime);
+      run.executionRoot = helperRuntime;
+      run.writableRoots = [helperRuntime];
+      run.prompt += `\n\n使用專案根 ${JSON.stringify(root)} 解讀 BMAD 設定，並傳給 helper 的 --project-root。執行目錄只供 helper 暫存。Ticket 和專案檔案保持唯讀。`;
+      return run;
+    }
+    const liveOutput = live ? await captureBmadLiveBaseline(run.root, nativeOutput) : undefined;
     await ownedStoragePath(storage, outputRoot);
     await ownedStoragePath(root, helperRuntime);
     check();
@@ -4813,17 +4833,18 @@ export class WorkspacePanel implements vscode.Disposable {
     if (continuation.seed) await seedBmadContinuation({ storage, sourceRoot: continuation.seed.sourceRoot, targetRoot: outputRoot });
     if (projectChangesRoot) {
       await mkdir(projectChangesRoot, { recursive: true });
-      for (const name of ['AGENTS.md', path.join('_bmad', 'custom')]) {
+      for (const name of ['AGENTS.md', path.join('_bmad', 'config.toml'), path.join('_bmad', 'custom')]) {
         const source = path.join(root, name), destination = path.join(projectChangesRoot, name);
         if (!await ownedStoragePath(root, source)) continue;
         await mkdir(path.dirname(destination), { recursive: true });
         await cp(source, destination, { recursive: true, errorOnExist: false, force: false, dereference: false });
       }
+      await mkdir(path.join(projectChangesRoot, '_bmad', 'custom'), { recursive: true });
       run.executionRoot = projectChangesRoot;
       run.writableRoots = extraRoots;
     }
     run.finish = async () => {
-      const capture = await new BmadArtifactStore(storage).capture({ sourceRoot: root, taskId: id, outputRoot, projectChangesRoot });
+      const capture = await new BmadArtifactStore(storage).capture({ sourceRoot: root, taskId: id, outputRoot, projectChangesRoot, liveOutput });
       if (this.disposed || !sameLocalPath(this.projectContext?.root ?? '', root)) return;
       if (capture?.projectChanges.length) void this.offerBmadProjectChanges(capture).catch(error => {
         if (this.disposed || !sameLocalPath(this.projectContext?.root ?? '', root)) return;

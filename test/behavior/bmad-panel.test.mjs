@@ -80,22 +80,22 @@ test('initial section follows artifacts, ready environment, and explicit saved s
   assert.equal(saved.document.querySelector('#bmad-tab-start').getAttribute('aria-selected'), 'true');
 });
 
-test('task guidance distinguishes direct Build, separate Spec, full planning, review and testing', async t => {
+test('task guidance uses native v7 agent routes for planning, review and testing', async t => {
   const view = await mount(t, { snapshot: withoutProgress(), controlled: true });
   await view.click('我想做什麼');
-  assert.match(view.document.querySelector('.bmad-task-note').textContent, /不必先跑完整 PRD 或 Sprint/);
+  assert.match(view.document.querySelector('.bmad-task-note').textContent, /已就緒的 Ticket/);
   const commands = () => [...view.document.querySelectorAll('.bmad-task-detail .bmad-command-line code')].map(item => item.textContent);
   assert.deepEqual(commands(), ['$bmad-build']);
-  await view.task('spec'); assert.deepEqual(commands(), ['$bmad-spec', '$bmad-build']);
-  assert.match(view.document.querySelector('.bmad-task-detail').textContent, /SPEC\.md/);
+  await view.task('spec'); assert.deepEqual(commands(), ['$bmad-agent-po', '$bmad-build']);
+  assert.match(view.document.querySelector('.bmad-task-detail').textContent, /Ticket 規格/);
   await view.task('product');
-  assert.deepEqual(commands(), ['$bmad-prd', '$bmad-architecture', '$bmad-create-epics-and-stories', '$bmad-sprint-planning', '$bmad-build']);
-  assert.match(view.document.querySelector('.bmad-task-note').textContent, /在架構前加入 UX/);
+  assert.deepEqual(commands(), ['$bmad-agent-pm', '$bmad-agent-ux-designer', '$bmad-agent-architect', '$bmad-agent-po', '$bmad-build']);
+  assert.match(view.document.querySelector('.bmad-task-note').textContent, /將設計連結到 Ticket/);
   await view.task('review'); assert.deepEqual(commands(), ['$bmad-code-review', '$bmad-review']);
-  assert.match(view.document.querySelector('.bmad-task-note').textContent, /選用檢查/);
+  assert.match(view.document.querySelector('.bmad-task-note').textContent, /文件與其他成果選 Review/);
   await view.task('tests'); assert.deepEqual(commands(), ['$bmad-qa-generate-e2e-tests']);
-  await view.task('continue'); await view.click('複製 $bmad-sprint-planning status');
-  assert.deepEqual(view.calls.at(-1), ['copy', { revision: bmadUiSnapshot().revision, command: 'skill', skill: 'bmad-sprint-planning', stepId: 'sprint-status' }]);
+  await view.task('continue'); await view.click('複製 $bmad-agent-po');
+  assert.deepEqual(view.calls.at(-1), ['copy', { revision: bmadUiSnapshot().revision, command: 'skill', skill: 'bmad-agent-po', stepId: 'tickets' }]);
   assert.equal(view.saved.selectedTaskId, 'continue');
 });
 
@@ -107,12 +107,12 @@ test('capability cards provide concrete next steps without prescribing installat
     assert.ok(fact?.querySelector('dd')?.textContent.trim(), 'each capability explains its next step');
     return fact.querySelector('dd').textContent;
   });
-  assert.match(nextSteps()[0], /Code Review 為選用/);
+  assert.match(nextSteps()[0], /\$bmad-code-review/);
   for (const task of ['product', 'spec', 'ux', 'research', 'review', 'tests', 'continue']) {
     await view.task(task); const steps = nextSteps(); assert.ok(steps.length);
-    if (task === 'ux') assert.match(steps[0], /\$bmad-architecture/);
-    if (task === 'research') assert.match(steps[0], /\$bmad-spec.*\$bmad-prd/);
-    if (task === 'tests') assert.match(steps[0], /執行測試.*驗收條件/);
+    if (task === 'ux') assert.match(steps[0], /Ticket 規劃/);
+    if (task === 'research') assert.match(steps[0], /規劃或實作依據/);
+    if (task === 'tests') assert.match(steps[0], /執行測試並核對結果/);
   }
   await view.click('開始使用');
   assert.doesNotMatch(view.document.querySelector('.bmad-panel').textContent, /npx\.ps1|npx\.cmd/);
@@ -143,6 +143,7 @@ test('environment checks display actual tool evidence and pinned documentation l
   assert.match(view.document.querySelector('.bmad-prerequisites').textContent, /不需要 Node\.js/);
   await view.click('開啟終端機'); assert.deepEqual(view.calls.at(-1), ['terminal']);
   await view.click('查看最新 Release ↗'); assert.equal(view.calls.at(-1)[1], 'https://github.com/bmad-code-org/BMAD-METHOD/releases/latest');
+  await view.click('版本依據 ↗'); assert.match(view.calls.at(-1)[1], /\/tag\/v7\.2\.0$/);
   await view.render({ environment: bmadEnvironmentSnapshot('C:/another-project') });
   assert.equal(view.document.querySelector('.bmad-tool-checks'), null, 'checks from a previous project cannot appear as current evidence');
 });
@@ -179,7 +180,7 @@ test('compact progress keeps parallel positions and exact native work identity w
   assert.match(view.document.querySelector('.bmad-artifact .bmad-status-badge').textContent, /進行中/);
 });
 
-test('artifact snapshots refresh native status and freshness while explicit guidance selection survives', async t => {
+test('artifact snapshots show built plans as awaiting acceptance while explicit guidance selection survives', async t => {
   const data = bmadUiSnapshot(); const view = await mount(t, { snapshot: data, controlled: true });
   await view.click('我想做什麼'); await view.task('research');
   const updated = copy(data); updated.revision = 'after-write'; updated.observation = { state: 'refreshing', lastSuccessfulAt: data.observedAt };
@@ -189,9 +190,10 @@ test('artifact snapshots refresh native status and freshness while explicit guid
   assert.match(view.document.querySelector('.bmad-observation').textContent, /正在更新/);
   updated.observation = { state: 'watching', lastSuccessfulAt: '2026-10-18T09:01:00Z' };
   const artifact = updated.steps.find(step => step.id === 'build').artifacts[0];
-  Object.assign(artifact, { status: 'complete', nativeStatus: 'done', stage: 'Build 已完成', marker: 'status: done', reason: '工作文件明確標示 done。' });
+  Object.assign(artifact, { status: 'review', nativeStatus: 'built', stage: '已建置，待驗收', marker: 'status: built', reason: '工作文件明確標示 built。' });
   await view.render({ snapshot: copy(updated) }); await view.click('目前進度');
-  assert.match(view.document.querySelector('.bmad-artifact').textContent, /原生狀態已完成/);
+  assert.match(view.document.querySelector('.bmad-artifact').textContent, /等待審查或驗收.*status: built/s);
+  assert.doesNotMatch(view.document.querySelector('.bmad-artifact').textContent, /原生狀態已完成/);
   assert.ok(view.document.querySelector('.bmad-observation time[datetime="2026-10-18T09:01:00Z"]'));
   assert.ok(view.document.querySelector('.bmad-artifact time[datetime="2026-10-18T08:55:00Z"]'));
   assert.equal(view.document.querySelectorAll('.bmad-current-card').length, 2);
@@ -199,12 +201,12 @@ test('artifact snapshots refresh native status and freshness while explicit guid
 });
 
 test('unknown versions, blocked evidence and observation failures remain visible without invented completion', async t => {
-  const data = bmadUiSnapshot(); data.version = '6.13.0'; data.compatibility = 'unverified';
+  const data = bmadUiSnapshot(); data.version = '7.3.0'; data.compatibility = 'unverified';
   data.observation = { state: 'error', lastSuccessfulAt: data.observedAt, error: '檔案正在寫入，請稍後重新偵測。' };
   data.steps.find(step => step.id === 'build').artifacts[0].status = 'blocked';
   data.diagnostics = [{ code: 'conflict', message: '兩個正式來源的狀態不同。', path: '_bmad-output/story.md' }];
   const view = await mount(t, { snapshot: data });
-  assert.match(view.document.querySelector('.bmad-version').textContent, /6\.13\.0.*6\.12\.4/);
+  assert.match(view.document.querySelector('.bmad-version').textContent, /7\.3\.0.*7\.2\.0/);
   assert.match(view.document.querySelector('.bmad-environment-notice').textContent, /尚未經本頁驗證/);
   assert.match(view.document.querySelector('.bmad-observation').textContent, /更新失敗/);
   assert.match(view.document.querySelector('.bmad-artifact').textContent, /受阻/);
@@ -227,7 +229,7 @@ test('catalog stays collapsed until requested, keeps custom entries readable and
   assert.match(view.document.querySelector('.bmad-related').textContent, /參考順序/);
   view.document.querySelector('[data-step-id="custom"]').click(); await view.tick();
   assert.equal(view.document.querySelector('.bmad-step-detail h3').textContent, '<script>custom()</script>');
-  assert.match(view.document.querySelector('.bmad-step-detail').textContent, /用 \$bmad-help 依目前產物判斷下一步/);
+  assert.match(view.document.querySelector('.bmad-step-detail').textContent, /用 \$bmad 依目前產物判斷下一步/);
   assert.equal(view.document.querySelector('.bmad-step-detail script'), null);
   const reopened = await mount(t, { snapshot: data, state: view.saved });
   assert.equal(reopened.document.querySelector('.bmad-catalog-toggle').getAttribute('aria-expanded'), 'true');

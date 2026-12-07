@@ -1,6 +1,6 @@
 {
   "schema": "workflowkit-bmad-entrypoints/v1",
-  "bmadVersion": "6.12.4",
+  "bmadVersion": "7.2.0",
   "entries": [
     {
       "id": "goal",
@@ -8,27 +8,23 @@
       "title": "描述目標，讓 BMAD 選流程",
       "description": "分類任務、核對目前階段並協調下一步。",
       "skills": [
-        "bmad-help"
+        "bmad"
       ]
     },
     {
       "id": "plan",
       "label": "/plan",
-      "title": "規劃需求與 Story",
-      "description": "從構想探索、研究、需求到架構與可執行 Story。",
+      "title": "規劃需求與工作項目",
+      "description": "從構想、研究和需求推進到設計、架構與可執行的 ticket。",
       "skills": [
         "bmad-brainstorming",
         "bmad-forge-idea",
         "bmad-deep-recon",
-        "bmad-product-brief",
-        "bmad-prfaq",
-        "bmad-prd",
-        "bmad-spec",
-        "bmad-ux",
-        "bmad-architecture",
-        "bmad-create-epics-and-stories",
-        "bmad-sprint-planning",
-        "bmad-correct-course",
+        "bmad-agent-analyst",
+        "bmad-agent-pm",
+        "bmad-agent-ux-designer",
+        "bmad-agent-architect",
+        "bmad-agent-po",
         "bmad-advanced-elicitation"
       ]
     },
@@ -36,7 +32,7 @@
       "id": "build",
       "label": "/build",
       "title": "實作與修改",
-      "description": "完成明確變更、Bug 或 Story，執行測試並展示成果。",
+      "description": "完成明確變更、Bug 或已選 ticket，執行測試並展示成果。",
       "skills": [
         "bmad-build",
         "bmad-build-auto"
@@ -64,8 +60,8 @@
         "bmad-project-context",
         "bmad-customize",
         "bmad-party-mode",
-        "bmad-help",
-        "bmad-sprint-planning"
+        "bmad",
+        "bmad-agent-po"
       ]
     }
   ],

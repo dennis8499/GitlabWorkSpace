@@ -1,44 +1,42 @@
 export function bmadUiSnapshot(root = 'C:/專案/服務 A') {
   const definitions = [
-    ['brief', 'bmad-product-brief', 'Create Brief', 'plan'],
-    ['prd', 'bmad-prd', 'Create Edit and Review PRD', 'planning'],
-    ['ux', 'bmad-ux', 'Create UX', 'planning'],
-    ['arch', 'bmad-architecture', 'Architecture', 'solutioning'],
-    ['epics', 'bmad-create-epics-and-stories', 'Create Epics and Stories', 'solutioning'],
-    ['sprint', 'bmad-sprint-planning', 'Sprint Planning', 'solutioning'],
+    ['brief', 'bmad-agent-analyst', 'Product Analysis', 'plan'],
+    ['prd', 'bmad-agent-pm', 'Product Management', 'planning'],
+    ['ux', 'bmad-agent-ux-designer', 'UX Design', 'planning'],
+    ['arch', 'bmad-agent-architect', 'Architecture', 'solutioning'],
+    ['tickets', 'bmad-agent-po', 'Ticket Planning', 'solutioning'],
     ['build', 'bmad-build', 'Build', 'ship'],
     ['review', 'bmad-code-review', 'Code Review', 'ship'],
     ['qa', 'bmad-qa-generate-e2e-tests', 'QA Automation Test', 'ship'],
-    ['help', 'bmad-help', 'BMad Help', 'anytime'],
+    ['help', 'bmad', 'BMad', 'anytime'],
     ['context', 'bmad-project-context', 'Project Context', 'anytime'],
-    ['spec', 'bmad-spec', 'Spec', 'anytime'],
     ['research', 'bmad-deep-recon', 'Deep Recon', 'anytime'],
     ['document-review', 'bmad-review', 'Review', 'anytime'],
-    ['sprint-status', 'bmad-sprint-planning', 'Sprint Status', 'anytime', 'status'],
-    ['correct-course', 'bmad-correct-course', 'Correct Course', 'anytime']
   ];
   const nodes = definitions.map(([id, skill, displayName, phase, action = '']) => ({ id, skill, displayName, phase, action,
-    required: ['prd', 'arch', 'epics', 'sprint', 'build'].includes(id), module: 'BMad Method', menuCode: id.toUpperCase(),
+    required: ['prd', 'arch', 'tickets', 'build'].includes(id), module: 'BMad Method', menuCode: id.toUpperCase(),
     description: `${displayName} 的官方工作說明`, args: '', precededBy: [], followedBy: [], outputLocation: '_bmad-output', outputs: [`${id}.md`] }));
-  const storyPath = `${root}/_bmad-output/specs/spec-checkout/stories/1-checkout.md`;
-  const inventoryPath = `${root}/_bmad-output/specs/spec-checkout/stories.yaml`;
+  const outputRoot = `${root}/_bmad-output`, activeInitiative = 'epic-checkout';
+  const ticketScope = `${outputRoot}/${activeInitiative}`;
+  const storyPath = `${ticketScope}/tickets/story-checkout-plan.md`;
+  const inventoryPath = `${ticketScope}/tickets/tickets.toml`;
   const storyId = `${inventoryPath}#1`;
-  return { root, revision: `${root}:revision-1`, version: '6.12.4', guidanceVersion: '6.12.4', compatibility: 'verified',
+  return { root, outputRoot, activeInitiative, revision: `${root}:revision-1`, version: '7.2.0', guidanceVersion: '7.2.0', compatibility: 'verified',
     installation: { state: 'ready', reason: '已偵測專案原生 BMAD 安裝。' },
     codex: { state: 'ready', skills: [...new Set(nodes.map(item => item.skill))], reason: '已偵測專案 Codex Skills。' },
     observation: { state: 'watching', lastSuccessfulAt: '2026-10-18T09:00:00Z' }, observedAt: '2026-10-18T09:00:00Z',
     catalogSource: 'installed', nodes,
     phases: [['plan', '探索'], ['planning', '需求規劃'], ['solutioning', '設計與拆分'], ['ship', '實作與交付'], ['anytime', '隨時可用']]
       .map(([id, label]) => ({ id, label, nodeIds: nodes.filter(node => node.phase === id).map(node => node.id) })),
-    edges: [{ from: 'brief', to: 'prd' }, { from: 'prd', to: 'arch' }, { from: 'arch', to: 'epics' },
-      { from: 'epics', to: 'sprint' }, { from: 'sprint', to: 'build' }, { from: 'build', to: 'review' }],
+    edges: [{ from: 'brief', to: 'prd' }, { from: 'prd', to: 'arch' }, { from: 'arch', to: 'tickets' },
+      { from: 'tickets', to: 'build' }, { from: 'build', to: 'review' }],
     steps: nodes.map(item => ({ id: item.id, status: item.id === 'brief' ? 'complete' : item.id === 'build' ? 'draft' : 'not-observed',
       summary: `${item.displayName} 狀態`, artifacts: item.id === 'build' ? [{ id: 'story-a', path: storyPath,
-        relativePath: '_bmad-output/specs/spec-checkout/stories/1-checkout.md', fingerprint: 'story-a-sha', status: 'draft',
+        relativePath: '_bmad-output/epic-checkout/tickets/story-checkout-plan.md', fingerprint: 'story-a-sha', status: 'draft',
         reason: '工作文件明確標示實作中。', nativeStatus: 'in-progress', stage: '實作中', marker: 'status: in-progress', observedAt: '2026-10-18T08:55:00Z' }] : [] })),
-    stories: [{ id: storyId, label: '購物車結帳', mode: 'spec', path: storyPath, inventoryPath, status: 'in-progress', reason: '正在實作。',
+    stories: [{ id: storyId, label: '購物車結帳', mode: 'ticket', path: storyPath, planPath: storyPath, ticketScope, ticketRef: '1', inventoryPath, status: 'in-progress', reason: '正在實作。',
       stage: '實作中', nativeStatus: 'in-progress', observedAt: '2026-10-18T08:55:00Z' },
-      { id: 'story-b', label: '收據寄送', mode: 'classic', path: `${root}/_bmad-output/implementation-artifacts/story-b.md`, status: 'review', reason: '等待審查。' }],
+      { id: 'story-b', label: '收據寄送', mode: 'ticket', path: `${ticketScope}/tickets/story-receipt-plan.md`, ticketScope, ticketRef: '2', status: 'built', reason: '等待驗收。' }],
     currentCandidates: [{ stepId: 'build', artifactId: 'story-a', storyId, label: '購物車結帳', reason: '開發進行中。' },
       { stepId: 'review', storyId: 'story-b', label: '收據寄送', reason: '等待程式碼審查。' }],
     recommendations: [{ stepId: 'arch', reason: '接續確認整體架構。' }], watchDirectories: [`${root}/_bmad-output`], diagnostics: [] };

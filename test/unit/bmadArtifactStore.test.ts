@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { BmadArtifactStore, BmadProjectApplyError } from '../../src/workspace/bmadArtifactStore';
+import { BmadArtifactStore, BmadProjectApplyError, captureBmadLiveBaseline } from '../../src/workspace/bmadArtifactStore';
 
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex');
 const driveCase = (value: string, upper: boolean): string => (upper ? value[0].toUpperCase() : value[0].toLowerCase()) + value.slice(1);
@@ -23,6 +23,28 @@ test('captured output remains available by original Group after its task folder 
   assert.ok(capture); await rm(f.task, { recursive: true });
   assert.deepEqual(await f.store.roots(f.source), [capture.root]);
   assert.match(await readFile(path.join(capture.root, '_bmad-output', 'spec-order.md'), 'utf8'), /# Work/);
+});
+
+test('a changed v7 plan retains its ticket inventory without capturing unrelated project files', async t => {
+  const f = await fixture(t);
+  const scope = 'epic-orders';
+  const plan = scope + '/tickets/story-pay-plan.md', inventory = scope + '/tickets/tickets.toml';
+  const envelope = scope + '/epic-orders.md', unrelated = 'docs/unrelated.md';
+  const write = async (relative: string, text: string) => {
+    const file = path.join(f.source, relative);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, text);
+  };
+  await write(plan, '---\nticket: 1\nstatus: in-progress\n---\n');
+  await write(inventory, '[[entry]]\nid = 1\ntype = "story"\ntitle = "Pay"\n');
+  await write(envelope, '---\ntype: epic\n---\n# Orders\n');
+  await write(unrelated, 'Original unrelated content');
+  const liveOutput = await captureBmadLiveBaseline(f.source, f.source);
+  await write(plan, '---\nticket: 1\nstatus: built\n---\n');
+  await write(unrelated, 'Unrelated content changed');
+  const capture = await f.store.capture({ sourceRoot: f.source, taskId: 'native_plan', liveOutput });
+  assert.deepEqual(capture?.files.map(file => file.path).sort(), [envelope, plan, inventory].map(file => '_bmad-output/' + file).sort());
+  assert.match(await readFile(path.join(capture!.root, '_bmad-output', plan), 'utf8'), /status: built/);
 });
 
 test('Windows artifact retrieval accepts storage drive case without changing persisted captures', { skip: process.platform !== 'win32' }, async t => {

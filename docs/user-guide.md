@@ -98,18 +98,18 @@ MR 詳情的 **一鍵 MergeReviewer** 與 **一鍵 ReleaseReviewer** 使用核�
 
 ### BMAD 教學、能力與進度
 
-先在原生 Settings 的 `gitlabWorkspace.projectRoot` 確認共用專案根目錄，再開啟 **BMAD 開發流程**。頁首顯示實際安裝版本、Codex Skills、監看狀態與最後更新時間；**重新偵測** 會重新核對本機環境。教學固定依 [BMAD v6.12.4](https://github.com/bmad-code-org/BMAD-METHOD/releases/tag/v6.12.4)，其他 v6 版本標示相容性未驗證。
+先在原生 Settings 的 `gitlabWorkspace.projectRoot` 確認共用專案根目錄，再開啟 **BMAD 開發流程**。頁首顯示實際安裝版本、Codex Skills、監看狀態與最後更新時間。按 **重新偵測** 重新核對本機環境。教學依 [BMAD v7.2.0](https://github.com/bmad-code-org/BMAD-METHOD/releases/tag/v7.2.0)，其他 v7 版本標示相容性未驗證。
 
-**開始使用** 顯示 Codex CLI 與 uv 的檢查結果。使用 BMAD 前請準備 [uv](https://docs.astral.sh/uv/getting-started/installation/)；WorkflowKit 安裝不需要 Node.js。WorkflowKit 1.3.5 會透過安裝根目錄 `.agents/gitlab-workspace-kit/run.py` 執行已安裝 Skills 的 helper，並把暫存檔與 uv 快取放入 `.gitlab-workspace/runtime/`。Windows 的 `.cmd` 啟動器僅確認存在，仍需在終端驗證可執行。
+**開始使用** 顯示 Codex CLI 與 uv 的檢查結果。工作台支援 BMAD 7.2.0，可由 WorkflowKit 1.14.0 安裝。使用 BMAD 前請準備 [uv](https://docs.astral.sh/uv/getting-started/installation/)。隨附技能透過安裝根目錄的 `.agents/gitlab-workspace-kit/run.py` 執行，暫存檔與 uv 快取放在 `.gitlab-workspace/runtime/`。
 
 1. 開啟 WorkflowKit 設定，檢查並安裝或更新整合包。根目錄已有外部 BMAD 時會保留原安裝，畫面顯示管理模式。
 2. 在 **開始使用** 選擇入口並輸入需求，按 **使用 Codex 執行**。
 3. 選模型與思考強度，在整合終端進行問答並檢閱成果。
 4. 在 **目前進度** 查看已保存產物。BMAD 的原生預設產出為根目錄下的 `_bmad-output/`。
 
-**我想做什麼** 依工作需求推薦能力，說明輸入、Codex 原生指令、預期產物與下一步。小功能或修錯可以直接使用 `$bmad-build`；需要跨多次實作時再使用 `$bmad-spec` 與 Story Breakdown，大型產品才視需要加入 PRD、UX、架構與 Sprint。完整能力目錄可展開參考。
+**我想做什麼** 依工作需求推薦能力，顯示 Codex 原生指令與下一步。小功能或修錯可以直接使用 `$bmad-build`。需要規格或多個交付項目時，可以用 `$bmad-agent-po` 建立或拆分 ticket，需要探索 PRD、UX 或架構時再選擇相應專家。
 
-**目前進度** 先顯示摘要，展開後查看個別 Spec、Sprint、Story、原生狀態與來源文件；支援 Spec 搭配 `stories.yaml`，也支援 PRD／Sprint 追蹤。Build 完成與 Story 待審查分別呈現。缺少正式完成標記時顯示狀態未明，無法讀取或訊號衝突時列出原因。
+**目前進度** 從 BMAD 設定的輸出目錄讀取 `tickets.toml`、ticket、計畫檔與其他產物。展開可查看原生狀態與來源。`built` 表示已實作、待審查，`done` 表示已驗收。`blocked` 會顯示原因。重複識別或資料無法讀取時會列出診斷。
 
 執行中的狀態可在終端查看。頁面依已儲存的原生文件與完成標記更新進度。
 

@@ -172,9 +172,10 @@ export class BmadWorkflowController implements Disposable {
     if (relative.toLowerCase() === 'agents.md') return true;
     const normalized = relative.split(path.sep).join('/').toLowerCase();
     if (normalized === '_bmad' || normalized.startsWith('_bmad/')) return true;
-    if (normalized === '.agents' || normalized === '.agents/skills' || /^\.agents\/skills\/(?:bmad|wk)-[a-z0-9-]+(?:\/|$)/.test(normalized)) return true;
+    if (normalized === '.agents' || normalized === '.agents/skills' || /^\.agents\/skills\/(?:bmad|(?:bmad|bmod|wk)-[a-z0-9-]+)(?:\/|$)/.test(normalized)) return true;
     if (normalized.startsWith('.agents/skills/')) return false;
-    if (this.value?.watchRootArtifacts && path.dirname(relative) === '.' && /\.(?:md|ya?ml)$/i.test(relative)) return true;
+    if (this.value?.watchRootArtifacts && path.dirname(relative) === '.'
+        && (/\.(?:md|toml|ya?ml)$/i.test(relative) || /^(?:program-|initiative-|epic-|brief-|prd-|prfaq-|opportunity-|arch-|ux-|research-|brainstorm-|forge-|walkthrough-|backlog$)/i.test(relative))) return true;
     return !!this.value?.watchDirectories.some(directory => path.relative(root, directory) !== '' &&
       (contains(directory, filename) || contains(filename, directory)));
   }

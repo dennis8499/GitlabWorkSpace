@@ -1,5 +1,5 @@
 /** Data-only BMAD protocol shared by the Extension Host and webview. */
-export type BmadProgressStatus = 'not-observed' | 'draft' | 'blocked' | 'complete' | 'needs-confirmation' | 'conflict' | 'error';
+export type BmadProgressStatus = 'not-observed' | 'draft' | 'review' | 'blocked' | 'complete' | 'dropped' | 'needs-confirmation' | 'conflict' | 'error';
 export interface BmadCatalogNode {
   id: string; module: string; skill: string; displayName: string; menuCode: string;
   description: string; action: string; args: string; phase: string; required: boolean;
@@ -18,16 +18,23 @@ export interface BmadStep {
   id: string; status: BmadProgressStatus; summary: string; artifacts: BmadArtifact[];
 }
 export interface BmadStoryProgress {
-  id: string; label: string; mode: 'classic' | 'spec'; path: string;
+  id: string; label: string; mode: 'classic' | 'spec' | 'ticket'; path: string;
   status: string; reason: string;
   nativeStatus?: string; stage?: string; observedAt?: string;
   inventoryPath?: string;
+  ticketRef?: string;
+  ticketScope?: string;
+  planPath?: string;
+  ticketKey?: string;
+  fingerprint?: string;
   association?: 'confirmed' | 'unconfirmed' | 'ambiguous' | 'not-observed';
 }
 export interface BmadCurrentCandidate { stepId: string; artifactId?: string; storyId?: string; blockedArtifactId?: string; label: string; reason: string }
 export interface BmadRecommendation { stepId: string; reason: string }
 export interface BmadWorkflowSnapshot {
   root?: string; revision: string; version?: string;
+  outputRoot?: string;
+  activeInitiative?: string;
   guidanceVersion: string;
   compatibility: 'verified' | 'unverified' | 'unsupported' | 'unknown';
   installation: { state: 'ready' | 'missing' | 'partial' | 'unsupported' | 'error'; reason: string };

@@ -5,10 +5,11 @@ import { TextDecoder } from 'node:util';
 import { setImmediate as yieldToHost } from 'node:timers/promises';
 import type {
   BmadArtifact, BmadCatalogNode, BmadDiagnostic,
-  BmadProgressStatus, BmadStoryProgress, BmadWorkflowSnapshot
+  BmadStep, BmadStoryProgress, BmadWorkflowSnapshot
 } from './bmadProtocol';
 import { BMAD_GUIDANCE_VERSION } from './bmadGuide';
 import { BMAD_ENTRIES } from './bmadEntrypoints';
+import { BMAD_OUTPUT_DOCUMENT, BMAD_OUTPUT_FOLDER } from './bmadOutputPaths';
 
 export interface ReadBmadWorkflowOptions {
   root?: string;
@@ -23,9 +24,15 @@ export interface ReadBmadWorkflowOptions {
   /** Saved captures use a fixed layout; proposed config changes are not active configuration. */
   fixedArtifactLayout?: boolean;
 }
-const CONFIG_PATHS = ['_bmad/config.toml', '_bmad/config.user.toml', '_bmad/custom/config.toml', '_bmad/custom/config.user.toml'];
+const CONFIG_PATHS = ['_bmad/config.toml', '_bmad/custom/config.toml', '_bmad/custom/config.user.toml'];
+const MODULE_CODES = ['core-tools', 'method'];
+const SKILLS_PATH = '.agents/skills';
+const REQUIRED_RUNTIME = [
+  '_bmad/config.toml', '_bmad/scripts/config_utils.py', '_bmad/scripts/resolve_config.py', '_bmad/scripts/render_skill.py',
+  '_bmad/method/scripts/tickets.py', '_bmad/method/scripts/spec_lint.py', '_bmad/method/scripts/frontmatter.py'
+];
 const MAX_FILES = 2000;
-const MAX_DEPTH = 5;
+const MAX_DEPTH = 12;
 const hash = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex');
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const inside = (root: string, target: string): boolean => { const relative = path.relative(root, target); return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`); };
@@ -34,14 +41,14 @@ const splitRefs = (value: string): string[] => value.split(/[,;|]/).map(part => 
 // The native navigation and Git views do not need these parsers. Keep their
 // dependency graphs out of activation; load when workflow observation starts.
 let yamlParser: typeof import('yaml') | undefined;
-let tomlParser: typeof import('@iarna/toml') | undefined;
+let parseToml: (text: string) => Record<string, unknown>;
 let parsers: Promise<void> | undefined;
 function loadParsers(): Promise<void> {
-  return parsers ??= Promise.all([import('yaml'), import('@iarna/toml')]).then(([yaml, toml]) => {
-    yamlParser = yaml; tomlParser = toml;
+  return parsers ??= Promise.all([import('yaml'), import('smol-toml')]).then(([yaml, toml]) => {
+    yamlParser = yaml;
+    parseToml = text => object(toml.parse(text, { integersAsBigInt: 'asNeeded' }));
   }).catch(error => { parsers = undefined; throw error; });
 }
-const parseToml = (text: string) => tomlParser!.parse(text);
 
 /** RFC 4180 quoting, including embedded commas, quotes, and newlines. */
 export function parseBmadCatalog(csv: string): BmadCatalogNode[] {
@@ -90,20 +97,6 @@ function yamlValue(text: string): unknown {
   return document.toJS({ maxAliasCount: 20 });
 }
 function yaml(text: string): Record<string, unknown> { return object(yamlValue(text)); }
-function merge(target: Record<string, unknown>, source: Record<string, unknown>): void {
-  for (const [key, value] of Object.entries(source)) {
-    if (['__proto__', 'prototype', 'constructor'].includes(key)) throw new Error('BMAD 設定包含不允許的欄位名稱。');
-    if (value && typeof value === 'object' && !Array.isArray(value)) { const nested = object(target[key]); target[key] = nested; merge(nested, object(value)); }
-    else target[key] = value;
-  }
-}
-function flatten(value: Record<string, unknown>, result: Map<string, string>, prefix = ''): void {
-  for (const [key, item] of Object.entries(value)) {
-    const name = prefix ? `${prefix}.${key}` : key;
-    if (typeof item === 'string') { result.set(name, item); if (!prefix || prefix === 'core' || prefix === 'modules.bmm') result.set(key, item); }
-    else if (item && typeof item === 'object' && !Array.isArray(item)) flatten(object(item), result, name);
-  }
-}
 function frontmatter(content: string): Record<string, unknown> {
   content = content.replace(/^\uFEFF/, '');
   if (!content.startsWith('---\n') && !content.startsWith('---\r\n')) return {};
@@ -149,6 +142,7 @@ export class BmadReadCache {
 interface Reader {
   read(file: string, optional?: boolean): Promise<ReadFile | undefined>;
   metadata(data: ReadFile): Record<string, unknown>;
+  toml(data: ReadFile): Record<string, unknown>;
   value(data: ReadFile): unknown;
   diagnostic(code: string, message: string, file?: string): void;
 }
@@ -156,6 +150,7 @@ function makeReader(root: string, diagnostics: BmadDiagnostic[], limit: number, 
   const diagnostic = (code: string, message: string, file?: string): void => { diagnostics.push({ code, message, path: file }); };
   return { diagnostic,
     metadata: data => cache.derive('frontmatter:' + data.fingerprint, Buffer.byteLength(data.content), () => frontmatter(data.content)),
+    toml: data => cache.derive('toml:' + data.fingerprint, Buffer.byteLength(data.content), () => parseToml(data.content)),
     value: data => cache.derive('yaml:' + data.fingerprint, Buffer.byteLength(data.content), () => yamlValue(data.content)),
     async read(file, optional = true) {
     signal?.throwIfAborted();
@@ -163,7 +158,7 @@ function makeReader(root: string, diagnostics: BmadDiagnostic[], limit: number, 
       if (!inside(root, file)) throw new Error('路徑超出目前專案根目錄。');
       const before = await fs.lstat(file);
       if (before.isSymbolicLink() || !before.isFile()) throw new Error('不讀取符號連結或非一般檔案。');
-      if (!inside(root, await fs.realpath(file))) throw new Error('實際路徑超出目前專案根目錄。');
+      if (path.relative(file, await fs.realpath(file)) !== '') throw new Error('不讀取經由符號連結解析的路徑。');
       if (before.size > limit) throw new Error(`檔案超過 ${limit} bytes，未讀取。`);
       signal?.throwIfAborted();
       const stamp = `${before.dev}:${before.ino}:${before.size}:${before.mtimeMs}:${before.ctimeMs}`;
@@ -186,491 +181,698 @@ function makeReader(root: string, diagnostics: BmadDiagnostic[], limit: number, 
   } };
 }
 
-const NAMES: Record<string, RegExp> = {
-  'bmad-project-context': /^AGENTS\.md$/i,
-  'bmad-brainstorming': /^(?:\.memlog|brainstorm.*)\.md$/i,
-  'bmad-product-brief': /^(?:product-brief(?:-.+)?|brief)\.md$/i,
-  'bmad-prfaq': /^prfaq(?!.*-distillate\.md$).*\.md$/i,
-  'bmad-prd': /^prd(?:-.+)?\.md$/i,
-  'bmad-ux': /^(?:DESIGN|EXPERIENCE)\.md$/i,
-  'bmad-architecture': /^ARCHITECTURE-SPINE\.md$/i,
-  'bmad-create-epics-and-stories': /^epics\.md$/i,
-  'bmad-sprint-planning': /^sprint-status\.ya?ml$/i,
-  'bmad-spec': /^SPEC\.md$/i,
-  'bmad-build': /^spec-.+\.md$/i,
-  'bmad-build-auto': /^spec-.+\.md$/i,
-  'bmad-retrospective': /retro(?:spective)?.*\.md$/i
+const PHASE_LABELS: Record<string, string> = {
+  analyze: '探索與分析', plan: '規劃與設計', implement: '實作', validate: '驗證與回顧', anytime: '隨時可用'
 };
-const FINAL_SKILLS = new Set(['bmad-prd', 'bmad-ux', 'bmad-architecture', 'bmad-create-epics-and-stories']);
-const STORY_STATUSES = new Set(['draft', 'backlog', 'ready-for-dev', 'in-progress', 'review', 'in-review', 'done']);
-const BUILD_RECORD_STATUSES = new Set([...STORY_STATUSES, 'blocked']);
-const PHASE_LABELS: Record<string, string> = { plan: '規劃與設計', '2-planning': '需求規劃', ship: '實作與交付', anytime: '隨時可用' };
-const WORK_STAGES: Record<string, string> = { draft: '草稿', backlog: '待開始', 'ready-for-dev': '待實作',
-  'in-progress': '進行中', review: '待審查', 'in-review': '審查中', done: '已完成', blocked: '受阻', final: '正式完成', incomplete: '未完成' };
-const BUILD_STAGES: Record<string, string> = { draft: '規劃草稿', 'ready-for-dev': '待實作', 'in-progress': '實作中', 'in-review': 'Build 內建審查中', done: 'Build 已完成', blocked: 'Build 受阻' };
-const PRFAQ_STAGES: Record<string, string> = { ignition: '構想釐清', 'press-release': '新聞稿', 'customer-faq': '客戶 FAQ', 'internal-faq': '內部 FAQ', complete: '結論完成' };
-const RETRO_VERDICTS: Record<string, string> = { accepted: '驗收通過', 'accepted-with-open-items': '驗收通過，仍有待辦', rejected: '驗收未通過' };
+const PHASE_ORDER = Object.keys(PHASE_LABELS);
+const PLAN_STAGES: Record<string, string> = {
+  draft: '規劃草稿', 'ready-for-dev': '待實作', 'in-progress': '實作中', 'in-review': '審查中',
+  built: '已實作，待審查', blocked: '受阻', done: '已完成', dropped: '已取消', planned: '已規劃'
+};
+const LEAF_TYPES = new Set(['story', 'bug', 'spike']);
+const CONTAINER_NAME = /^(?:program|initiative|epic)-[^/\\]+$/;
+const PLAN_NAME = /^(?:plan-.+|(?:story|bug|spike)-.+-plan|bmad-build-auto-result-.+)\.md$/i;
+const BUILD_TYPE = new Set(['feature', 'bugfix', 'refactor', 'chore']);
+const SKILL_NAME = /^[a-z][a-z0-9-]*$/;
 
-function buildStage(status: string, route?: unknown): string | undefined {
-  return status === 'in-progress' && route === 'oneshot' ? '實作與內建審查中' : BUILD_STAGES[status] ?? WORK_STAGES[status];
-}
-const isBuildSkill = (skill: string): boolean => skill === 'bmad-build' || skill === 'bmad-build-auto';
-
-function artifactState(node: BmadCatalogNode, content: string, fm = frontmatter(content)): Pick<BmadArtifact, 'status' | 'reason' | 'marker' | 'nativeStatus' | 'stage'> {
-  const raw = fm.status;
-  if (raw !== undefined && typeof raw !== 'string') return { status: 'error', reason: 'status 不是字串，無法判讀。' };
-  const status = typeof raw === 'string' ? raw.toLowerCase().trim() : undefined;
-  const native = { nativeStatus: status, stage: status ? isBuildSkill(node.skill) ? buildStage(status, fm.route) : WORK_STAGES[status] : undefined };
-  if (node.skill === 'bmad-prfaq' && status && PRFAQ_STAGES[status]) return { ...native, stage: PRFAQ_STAGES[status],
-    status: status === 'complete' ? 'complete' : 'draft', reason: `PRFAQ 正式狀態：${status}。`, marker: `status: ${status}` };
-  if (node.skill === 'bmad-brainstorming' && status === 'complete') return { ...native, stage: '腦力激盪完成', status: 'complete', reason: 'Brainstorm 記錄明確標示 complete。', marker: 'status: complete' };
-  if (node.skill === 'bmad-retrospective' && fm.verdict !== undefined) {
-    if (typeof fm.verdict !== 'string' || !RETRO_VERDICTS[fm.verdict]) return { ...native, status: 'error', reason: 'Retrospective verdict 無法判讀。' };
-    if (!status) return { status: 'needs-confirmation', nativeStatus: fm.verdict, stage: RETRO_VERDICTS[fm.verdict],
-      reason: `已記錄回顧結論「${RETRO_VERDICTS[fm.verdict]}」；verdict 不代表回顧流程已完成。`, marker: `verdict: ${fm.verdict}` };
+function planStatus(file: string, metadata: Record<string, unknown>, reader: Reader): Pick<BmadArtifact, 'status' | 'reason' | 'marker' | 'nativeStatus' | 'stage'> {
+  const nativeStatus = typeof metadata.status === 'string' ? metadata.status : undefined;
+  const stage = nativeStatus && Object.hasOwn(PLAN_STAGES, nativeStatus) ? PLAN_STAGES[nativeStatus] : undefined;
+  const base = { nativeStatus, stage, marker: nativeStatus ? `status: ${nativeStatus}` : undefined };
+  switch (nativeStatus) {
+    case 'draft':
+    case 'ready-for-dev':
+    case 'in-progress':
+      return { ...base, status: 'draft', reason: `工作計畫原生狀態：${nativeStatus}。` };
+    case 'in-review':
+    case 'built':
+      return { ...base, status: 'review', reason: nativeStatus === 'built' ? '實作已完成，等待審查或確認。' : '工作計畫正在審查中。' };
+    case 'blocked':
+      return { ...base, status: 'blocked', reason: typeof metadata.blocked_reason === 'string' && metadata.blocked_reason
+        ? `工作計畫受阻：${metadata.blocked_reason}` : '工作計畫受阻，請查看檔案內容。' };
+    case 'done':
+      return { ...base, status: 'complete', reason: '工作計畫標示 done。' };
+    case 'dropped':
+      return { ...base, status: 'dropped', reason: '工作項目已取消。' };
+    case undefined:
+      if (metadata.status === undefined) return { ...base, status: 'needs-confirmation', reason: '工作計畫缺少原生狀態。' };
+      break;
   }
-  if (isBuildSkill(node.skill) && status === 'blocked') return { ...native, status: 'blocked', reason: typeof fm.blocked_reason === 'string' ? `Build 受阻：${fm.blocked_reason}` : 'Build 正式記錄 blocked；請開啟文件查看原因並讓 BMAD 核對續作方式。', marker: 'status: blocked' };
-  if (isBuildSkill(node.skill) && status === 'done') return { ...native, status: 'complete', reason: node.skill === 'bmad-build-auto' ? 'Build Auto 已 done；再次派送是 follow-up review，不是一般續作。' : 'Build 產物明確標示 done；Story 審查狀態另依正式追蹤來源顯示。', marker: 'status: done' };
-  if (status === 'final' && FINAL_SKILLS.has(node.skill)) return { ...native, status: 'complete', reason: 'BMAD 正式完成標記。', marker: 'status: final' };
-  if (['draft', 'in-progress', 'incomplete', 'ready-for-dev', 'review', 'in-review', 'backlog'].includes(status ?? '')) return { ...native, status: 'draft', reason: `產物明確標示 ${status}。`, marker: `status: ${status}` };
-  if (status && !['final', 'done', 'complete', 'completed'].includes(status)) return { ...native, status: 'error', reason: `未支援的 status: ${status}；請由 BMAD 核對原生狀態。`, marker: `status: ${status}` };
-  return { ...native, status: 'needs-confirmation', reason: '已偵測產物，但沒有此流程可驗證的完成標記。', marker: status ? `status: ${status}` : undefined };
+  const reason = '工作計畫的原生狀態無法判讀。';
+  reader.diagnostic('ticket-status-invalid', reason, file);
+  return { ...base, status: 'error', reason };
 }
 
-function stepStatus(artifacts: BmadArtifact[], node: BmadCatalogNode): { status: BmadProgressStatus; summary: string } {
-  if (!artifacts.length) return { status: 'not-observed', summary: '未偵測到可歸屬的產物；不代表尚未執行。' };
-  if (artifacts.some(artifact => artifact.status === 'error')) return { status: 'error', summary: '部分產物無法安全判讀，請查看診斷。' };
-  if (node.skill === 'bmad-ux') {
-    const folders = new Map<string, BmadArtifact[]>();
-    for (const artifact of artifacts) { const directory = path.dirname(artifact.path); folders.set(directory, [...folders.get(directory) ?? [], artifact]); }
-    if ([...folders.values()].some(group => !['design.md', 'experience.md'].every(name => group.some(artifact => path.basename(artifact.path).toLowerCase() === name)))) return { status: 'draft', summary: 'UX 需同一輸出範圍的 DESIGN.md 與 EXPERIENCE.md 均完成。' };
+function stepStatus(artifacts: BmadArtifact[]): Pick<BmadStep, 'status' | 'summary'> {
+  if (!artifacts.length) return { status: 'not-observed', summary: '尚未觀察到此能力的產物。' };
+  if (artifacts.some(artifact => artifact.status === 'error')) return { status: 'error', summary: '部分產物無法判讀，請查看診斷。' };
+  if (artifacts.some(artifact => artifact.status === 'blocked')) return { status: 'blocked', summary: '有工作計畫受阻，請查看相關紀錄。' };
+  if (artifacts.some(artifact => artifact.status === 'draft')) return { status: 'draft', summary: '有工作正在規劃或實作中。' };
+  if (artifacts.some(artifact => artifact.status === 'review')) return { status: 'review', summary: '有工作正在審查或等待確認。' };
+  if (artifacts.some(artifact => artifact.status === 'needs-confirmation')) return { status: 'needs-confirmation', summary: '有產物缺少明確的原生狀態。' };
+  return artifacts.every(artifact => artifact.status === 'dropped')
+    ? { status: 'dropped', summary: '工作項目已取消。' }
+    : { status: 'complete', summary: '已觀察到完成的產物。' };
+}
+
+interface BmadModuleRecord { code: string; version: string; skills: string[] }
+
+async function readModules(root: string, reader: Reader): Promise<BmadModuleRecord[]> {
+  const result: BmadModuleRecord[] = [];
+  for (const code of MODULE_CODES) {
+    const file = path.join(root, SKILLS_PATH, 'bmod-' + code, 'bmod.toml');
+    const data = await reader.read(file);
+    if (!data) continue;
+    try {
+      const record = object(reader.toml(data).bmod);
+      const skills: unknown[] = Array.isArray(record.skills) ? record.skills : [];
+      if (record.code !== code || typeof record.version !== 'string' || !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(record.version)
+          || !skills.length || skills.some(skill => typeof skill !== 'string' || !SKILL_NAME.test(skill))
+          || new Set(skills).size !== skills.length) throw new Error('模組代碼、版本或能力清單無效。');
+      result.push({ code, version: record.version, skills: skills as string[] });
+    } catch (error) {
+      reader.diagnostic('module-invalid', (error as Error).message, file);
+    }
   }
-  if (artifacts.some(artifact => artifact.status === 'blocked')) return { status: 'blocked', summary: '部分 Build 正式記錄受阻；請查看個別文件。' };
-  const completed = artifacts.filter(artifact => artifact.status === 'complete').length;
-  if (artifacts.some(artifact => artifact.status === 'draft')) return { status: 'draft', summary: `已完成 ${completed}/${artifacts.length} 份產物；仍有草稿待續作。` };
-  if (artifacts.some(artifact => artifact.status === 'needs-confirmation')) return { status: 'needs-confirmation', summary: `已完成 ${completed}/${artifacts.length} 份產物；其餘完成狀態待確認。` };
-  return { status: 'complete', summary: `已確認 ${artifacts.length} 份產物完成。` };
+  return result;
 }
 
-/** Detect real Codex integration files without invoking or modifying any installed tool. */
-async function readCodexSkills(root: string, nodes: BmadCatalogNode[], reader: Reader, signal?: AbortSignal, watchDirectories?: string[]): Promise<BmadWorkflowSnapshot['codex']> {
-  const directory = path.join(root, '.agents', 'skills');
-  const expected = [...new Set(['bmad-help', ...nodes.map(node => node.skill)])].sort();
+async function readCodexSkills(root: string, records: BmadModuleRecord[], reader: Reader, snapshot: BmadWorkflowSnapshot): Promise<BmadWorkflowSnapshot['codex']> {
+  const directory = path.join(root, SKILLS_PATH);
+  const expected = new Set(['bmad', ...records.flatMap(record => record.skills)]);
   const candidates = new Set([...expected, ...BMAD_ENTRIES.map(entry => `wk-${entry.id}`)]);
-  let foundDirectory = false, integrationPresent = false, invalid = false;
-  try {
-    const stat = await fs.lstat(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !inside(root, await fs.realpath(directory))) throw new Error('Codex skills 不是專案內的一般資料夾。');
-    foundDirectory = true;
-    const entries = await fs.readdir(directory, { withFileTypes: true });
-    const bmadEntries = entries.filter(entry => /^(?:bmad|wk)-[a-z0-9-]+$/.test(entry.name));
-    integrationPresent = bmadEntries.length > 0;
-    if (bmadEntries.length > 256) { invalid = true; reader.diagnostic('codex-scan-limit', 'Codex BMAD skills 超過 256 個，僅檢查目錄能力。', directory); }
-    else for (const entry of bmadEntries) candidates.add(entry.name);
-  } catch (error) {
-    if (!missing(error)) { invalid = true; reader.diagnostic('codex-unreadable', (error as Error).message, directory); }
-  }
   const skills: string[] = [];
   for (const skill of candidates) {
-    signal?.throwIfAborted();
-    const skillDirectory = path.join(directory, skill);
-    if (inside(root, skillDirectory)) watchDirectories?.push(skillDirectory);
-    const before = skills.length;
-    const data = await reader.read(path.join(directory, skill, 'SKILL.md'));
+    const folder = path.join(directory, skill);
+    const data = await reader.read(path.join(folder, 'SKILL.md'));
+    snapshot.watchDirectories.push(folder);
     if (data?.content.trim()) skills.push(skill);
-    // A named but empty SKILL.md is an interrupted integration, not a usable command.
-    if (data && before === skills.length) invalid = true;
   }
-  skills.sort();
-  const absent = expected.filter(skill => !skills.includes(skill));
-  return !absent.length && !invalid
-    ? { state: 'ready', skills, reason: '已偵測此專案的 Codex BMAD skills。' }
-    : { state: skills.length || integrationPresent || invalid ? 'partial' : 'missing', skills,
-      reason: skills.length || integrationPresent || invalid ? `Codex 整合尚未完整${absent.length ? `，缺少 ${absent.join('、')}` : ''}；請檢查 WorkflowKit 或既有外部 BMAD。`
-        : foundDirectory ? '尚未在 .agents/skills 偵測到 BMAD；請在設定安裝 WorkflowKit。' : '尚未偵測到 Codex BMAD skills；請在設定安裝 WorkflowKit。' };
+  const absent = [...expected].filter(skill => !skills.includes(skill));
+  return absent.length
+    ? { state: skills.length || records.length ? 'partial' : 'missing', skills: skills.sort(),
+      reason: skills.length || records.length ? `Codex 整合缺少 ${absent.join('、')}。` : '尚未偵測到此專案的 Codex BMAD Skills。' }
+    : { state: 'ready', skills: skills.sort(), reason: '已偵測此專案的 Codex BMAD Skills。' };
+}
+
+async function readModuleCatalog(root: string, records: BmadModuleRecord[], snapshot: BmadWorkflowSnapshot, reader: Reader): Promise<BmadCatalogNode[]> {
+  const nodes: BmadCatalogNode[] = [];
+  for (const record of records) {
+    for (const skill of record.skills) {
+      if (!snapshot.codex.skills.includes(skill)) continue;
+      const file = path.join(root, SKILLS_PATH, skill, 'bmod.toml');
+      const data = await reader.read(file);
+      const guide = snapshot.nodes.find(node => node.skill === skill && !node.action);
+      let help: Record<string, unknown> = {};
+      if (data) {
+        try { help = object(object(reader.toml(data).skill).help); }
+        catch (error) { reader.diagnostic('catalog-invalid', (error as Error).message, file); }
+      }
+      const module = guide?.module ?? (record.code === 'core-tools' ? 'BMad Core Tools' : 'BMad Method');
+      const describe = (key: string, fallback = '') => typeof help[key] === 'string' ? help[key] as string : fallback;
+      const refs = (key: string) => Array.isArray(help[key]) ? (help[key] as unknown[]).filter((value): value is string => typeof value === 'string') : [];
+      nodes.push({
+        id: guide?.id ?? `${module}:${skill}:`, module, skill, action: '', args: '', menuCode: '',
+        displayName: describe('persona', guide?.displayName ?? skill), description: describe('when', guide?.description),
+        phase: describe('phase', guide?.phase ?? 'anytime'), required: guide?.required ?? false,
+        precededBy: refs('before'), followedBy: refs('after'), outputLocation: guide?.outputLocation ?? '',
+        outputs: splitRefs(describe('writes', guide?.outputs.join(', ')))
+      });
+    }
+  }
+  return nodes;
 }
 
 export async function readBmadWorkflow(options: ReadBmadWorkflowOptions): Promise<BmadWorkflowSnapshot> {
   options.signal?.throwIfAborted();
-  const diagnostics: BmadDiagnostic[] = []; let nodes: BmadCatalogNode[] = [];
-  try { nodes = parseBmadCatalog(options.bundledCatalog); } catch (error) { diagnostics.push({ code: 'guidance-catalog-invalid', message: (error as Error).message }); }
-  const snapshot: BmadWorkflowSnapshot = { root: options.root ? path.resolve(options.root) : undefined, revision: '',
-    guidanceVersion: BMAD_GUIDANCE_VERSION, compatibility: 'unknown',
-    installation: { state: 'missing', reason: options.root ? '此根目錄尚未偵測到 BMAD；請在設定安裝 WorkflowKit。' : '請先選擇專案根目錄。' },
-    codex: { state: 'unknown', skills: [], reason: options.root ? '正在核對專案中的 Codex skills。' : '選擇專案後偵測 Codex 整合。' },
+  const diagnostics: BmadDiagnostic[] = [];
+  const sources: string[] = [];
+  let nodes: BmadCatalogNode[] = [];
+  try { nodes = parseBmadCatalog(options.bundledCatalog); }
+  catch (error) { diagnostics.push({ code: 'guidance-catalog-invalid', message: (error as Error).message }); }
+  const snapshot: BmadWorkflowSnapshot = {
+    root: options.root ? path.resolve(options.root) : undefined, revision: '', guidanceVersion: BMAD_GUIDANCE_VERSION,
+    compatibility: 'unknown', installation: { state: 'missing', reason: options.root ? '此專案尚未安裝 BMAD。' : '請先選擇專案根目錄。' },
+    codex: { state: 'unknown', skills: [], reason: '選擇專案後核對 Codex 整合。' },
     observation: { state: 'paused' }, autoBuild: options.autoBuild,
-    catalogSource: 'guidance', nodes, phases: [], edges: [], steps: [], stories: [], currentCandidates: [], recommendations: [], watchDirectories: [], diagnostics };
-  let readableRoot = !!snapshot.root;
+    catalogSource: 'guidance', nodes, phases: [], edges: [], steps: [], stories: [], currentCandidates: [],
+    recommendations: [], watchDirectories: [], diagnostics, persistedArtifactRoots: []
+  };
   if (snapshot.root) {
-    try { snapshot.root = await fs.realpath(snapshot.root); const stat = await fs.stat(snapshot.root); if (!stat.isDirectory()) throw new Error('專案根目錄不是資料夾。'); }
-    catch (error) { readableRoot = false; diagnostics.push({ code: 'root-unavailable', message: (error as Error).message, path: snapshot.root }); snapshot.installation = { state: 'error', reason: '專案根目錄無法讀取。' }; snapshot.codex.reason = '專案根目錄無法讀取，尚無法核對 Codex 整合。'; }
-  }
-  if (snapshot.root && readableRoot) {
-    await loadParsers();
-    options.signal?.throwIfAborted();
-    const root = snapshot.root; const reader = makeReader(root, diagnostics, options.maxArtifactBytes ?? 1024 * 1024, options.signal, options.cache);
-    snapshot.watchDirectories = [root, path.join(root, '_bmad'), path.join(root, '_bmad', '_config'), path.join(root, '_bmad', 'custom'),
-      path.join(root, '_bmad', 'scripts'), path.join(root, '.agents'), path.join(root, '.agents', 'skills'),
-      ...CONFIG_PATHS.map(name => path.dirname(path.join(root, name)))];
-    const manifestFile = path.join(root, '_bmad', '_config', 'manifest.yaml');
-    const manifest = await reader.read(manifestFile);
-    let runtimePresent = false;
-    try { runtimePresent = (await fs.lstat(path.join(root, '_bmad'))).isDirectory(); } catch (error) { if (!missing(error)) reader.diagnostic('installation-unreadable', (error as Error).message, path.join(root, '_bmad')); }
-    if (manifest) {
-      try {
-        const data = object(reader.value(manifest)); const installation = object(data.installation);
-        const version = installation.version ?? data.version;
-        snapshot.version = typeof version === 'string' ? version.replace(/^v/, '') : undefined;
-        const semver = /^(\d+)\.(\d+)\.(\d+)(?:-[a-zA-Z0-9.-]+)?$/.exec(snapshot.version ?? '');
-        snapshot.compatibility = snapshot.version === BMAD_GUIDANCE_VERSION ? 'verified' : !semver ? 'unknown' : semver[1] === '6' ? 'unverified' : 'unsupported';
-        snapshot.installation = snapshot.compatibility === 'unsupported'
-          ? { state: 'unsupported', reason: `偵測 BMAD ${snapshot.version}；本頁教學與觀察器依 ${BMAD_GUIDANCE_VERSION}，此主要版本尚未支援。` }
-          : snapshot.compatibility === 'unknown'
-            ? { state: 'partial', reason: '已偵測 BMAD manifest，但缺少可識別的版本；請檢查安裝。' }
-            : { state: 'ready', reason: snapshot.compatibility === 'verified' ? `已偵測 BMAD ${snapshot.version}。` : `已偵測 BMAD ${snapshot.version}；依相容格式觀察，此版本尚未核實。` };
-      } catch (error) { snapshot.installation = { state: 'error', reason: 'BMAD 安裝 manifest 無法判讀。' }; reader.diagnostic('manifest-invalid', (error as Error).message, manifestFile); }
-    } else if (diagnostics.some(item => item.path === manifestFile)) snapshot.installation = { state: 'error', reason: 'BMAD 安裝 manifest 無法讀取。' };
-    else if (runtimePresent) snapshot.installation = { state: 'partial', reason: '已偵測 _bmad，但安裝 manifest 尚未完整；請檢查 WorkflowKit 或既有外部 BMAD。' };
-    if (snapshot.installation.state === 'ready') {
-      const catalogFile = path.join(root, '_bmad', '_config', 'bmad-help.csv');
-      const catalog = await reader.read(catalogFile);
-      if (catalog) {
-        try { const installed = parseBmadCatalog(catalog.content); if (!installed.length) throw new Error('已安裝 catalog 沒有能力。'); snapshot.nodes = installed; snapshot.catalogSource = 'installed'; }
-        catch (error) { snapshot.installation = { state: 'error', reason: '已安裝 catalog 無法判讀；目前顯示教學目錄。' }; reader.diagnostic('catalog-invalid', (error as Error).message, catalogFile); }
-      } else snapshot.installation = { state: 'partial', reason: 'BMAD 安裝缺少能力目錄；請檢查 WorkflowKit 或既有外部 BMAD。' };
-      const requiredRuntime = ['_bmad/config.toml', '_bmad/scripts/resolve_config.py', '_bmad/scripts/render_skill.py'];
-      const absent: string[] = [];
-      for (const name of requiredRuntime) if (!(await reader.read(path.join(root, name)))?.content.trim()) absent.push(name);
-      if (absent.length && snapshot.installation.state === 'ready') {
-        snapshot.installation = { state: 'partial', reason: `BMAD 安裝尚未完整，缺少 ${absent.join('、')}；請檢查 WorkflowKit 或既有外部 BMAD。` };
-        reader.diagnostic('installation-incomplete', snapshot.installation.reason);
-      }
-      if (snapshot.installation.state === 'ready') {
-        if (!snapshot.nodes.some(node => node.skill === 'bmad-build-auto') && (await reader.read(path.join(root, '.agents', 'skills', 'bmad-build-auto', 'SKILL.md')))?.content.trim()) {
-          const build = snapshot.nodes.find(node => node.skill === 'bmad-build');
-          if (build) snapshot.nodes.push({ ...build, id: `${build.module}:bmad-build-auto:`, skill: 'bmad-build-auto', displayName: 'Build Auto', menuCode: 'BA',
-            description: '明確選用的自動迭代；需要同步子代理與已驗證的 sandbox 本機 Git 提交能力。', required: false });
-        }
-        await readProgress(snapshot, options, reader);
-      }
-    }
-    snapshot.codex = await readCodexSkills(root, snapshot.catalogSource === 'installed' ? snapshot.nodes : [], reader, options.signal, snapshot.watchDirectories);
-  }
-  snapshot.persistedArtifactRoots = [];
-  for (const supplied of options.persistedArtifactRoots ?? []) {
-    options.signal?.throwIfAborted();
+    let readable = false;
     try {
-      const artifactRoot = await fs.realpath(supplied), info = await fs.lstat(supplied);
-      if (!path.isAbsolute(supplied) || !info.isDirectory() || info.isSymbolicLink() || snapshot.persistedArtifactRoots.includes(artifactRoot)) throw new Error('成果目錄無法驗證。');
-      const persisted: BmadWorkflowSnapshot = { ...snapshot, root: artifactRoot, steps: [], stories: [], watchDirectories: [], diagnostics: [], persistedArtifactRoots: [] };
-      const reader = makeReader(artifactRoot, persisted.diagnostics, options.maxArtifactBytes ?? 1024 * 1024, options.signal, options.cache);
-      await readProgress(persisted, { ...options, fixedArtifactLayout: true }, reader);
-      for (const step of persisted.steps) {
-        const existing = snapshot.steps.find(candidate => candidate.id === step.id);
-        const artifacts = step.artifacts.map(artifact => ({ ...artifact, id: hash(`${artifactRoot}\0${artifact.id}`), relativePath: `任務成果/${path.basename(artifactRoot)}/${artifact.relativePath}` }));
-        if (existing) { existing.artifacts.push(...artifacts); Object.assign(existing, stepStatus(existing.artifacts, snapshot.nodes.find(node => node.id === step.id)!)); }
-        else snapshot.steps.push({ ...step, artifacts });
+      snapshot.root = await fs.realpath(snapshot.root);
+      readable = (await fs.lstat(snapshot.root)).isDirectory();
+      if (!readable) throw new Error('專案根目錄不是資料夾。');
+    } catch (error) {
+      diagnostics.push({ code: 'root-unavailable', message: (error as Error).message, path: snapshot.root });
+      snapshot.installation = { state: 'error', reason: '專案根目錄無法讀取。' };
+    }
+    if (readable) {
+      await loadParsers();
+      options.signal?.throwIfAborted();
+      const root = snapshot.root;
+      const reader = makeReader(root, diagnostics, options.maxArtifactBytes ?? 1024 * 1024, options.signal, options.cache);
+      await readInstallation(snapshot, reader);
+      if (snapshot.installation.state === 'ready') {
+        await readProgress(snapshot, options, reader, sources);
+        await readCaptures(snapshot, options, sources);
       }
-      snapshot.stories.push(...persisted.stories);
-      snapshot.diagnostics.push(...persisted.diagnostics);
-      snapshot.persistedArtifactRoots.push(artifactRoot);
-    } catch (error) { if (options.signal?.aborted) throw error; diagnostics.push({ code: 'persisted-artifact-invalid', message: (error as Error).message, path: supplied }); }
-  }
-  const phaseOrder = ['plan', '2-planning', 'ship', 'anytime'];
-  const phaseIds = [...new Set(snapshot.nodes.map(node => node.phase))].sort((a, b) => { const ai = phaseOrder.indexOf(a), bi = phaseOrder.indexOf(b); return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi); });
-  snapshot.phases = phaseIds.map(id => ({ id, label: PHASE_LABELS[id] ?? id, nodeIds: snapshot.nodes.filter(node => node.phase === id).map(node => node.id) }));
-  const edgeKeys = new Set<string>();
-  const addEdge = (from: string, to: string): void => { if (from !== to && !edgeKeys.has(`${from}|${to}`)) { edgeKeys.add(`${from}|${to}`); snapshot.edges.push({ from, to }); } };
-  for (const node of snapshot.nodes) {
-    const resolve = (reference: string): BmadCatalogNode | undefined => snapshot.nodes.find(other => other.module === node.module && `${other.skill}${other.action ? `:${other.action}` : ''}` === reference);
-    for (const reference of node.precededBy) { const previous = resolve(reference); if (previous) addEdge(previous.id, node.id); }
-    for (const reference of node.followedBy) { const next = resolve(reference); if (next) addEdge(node.id, next.id); }
-  }
-  if (!snapshot.steps.length) snapshot.steps = snapshot.nodes.map(node => ({ id: node.id, artifacts: [], ...stepStatus([], node) }));
-  const pending = snapshot.steps.filter(step => ['draft', 'blocked', 'needs-confirmation', 'conflict'].includes(step.status));
-  snapshot.currentCandidates = pending.flatMap(step => step.artifacts.filter(artifact => artifact.status !== 'complete').map(artifact => ({ stepId: step.id, artifactId: artifact.id, label: artifact.relativePath, reason: artifact.reason })));
-  const build = snapshot.nodes.find(node => node.skill === 'bmad-build');
-  const review = snapshot.nodes.find(node => node.skill === 'bmad-code-review');
-  const help = snapshot.nodes.find(node => node.skill === 'bmad-help');
-  const auto = snapshot.nodes.find(node => node.skill === 'bmad-build-auto');
-  if (auto && help) for (const candidate of snapshot.currentCandidates) {
-    const artifact = snapshot.steps.find(step => step.id === auto.id)?.artifacts.find(item => item.id === candidate.artifactId);
-    if (candidate.stepId === auto.id && artifact?.nativeStatus === 'blocked') { candidate.blockedArtifactId = candidate.artifactId; candidate.stepId = help.id; candidate.artifactId = undefined; candidate.reason = 'Build Auto 已受阻；先核對阻擋原因，不直接重派。'; }
-  }
-  const storyNode = (story: BmadStoryProgress): BmadCatalogNode | undefined => story.status === 'conflict' || story.association === 'unconfirmed' || story.association === 'ambiguous' ? help ?? build
-    : story.mode === 'spec' ? build : ['review', 'in-review'].includes(story.status) ? review ?? build : build;
-  for (const story of snapshot.stories.filter(story => story.status !== 'done' && story.status !== 'backlog')) {
-    const node = storyNode(story); if (node) snapshot.currentCandidates.push({ stepId: node.id, storyId: story.id, label: story.label, reason: story.reason });
-  }
-  const storyRecommendations = snapshot.stories.filter(story => story.status !== 'done').map(storyNode).filter((node): node is BmadCatalogNode => !!node);
-  const suggestedIds = [...new Set(storyRecommendations.length ? storyRecommendations.map(node => node.id) : snapshot.currentCandidates.map(item => item.stepId))];
-  if (!suggestedIds.length) { const next = help ?? build; if (next) suggestedIds.push(next.id); }
-  snapshot.recommendations = suggestedIds.map(stepId => ({ stepId, reason: storyRecommendations.some(node => node.id === stepId)
-    ? '依 Story 正式記錄提供續作或審查候選；啟動後仍由 BMAD 核對適用輸入。'
-    : pending.some(step => step.id === stepId) ? '有待續作或待確認的產物；請先確認目前內容。' : '產物不足以確定路徑；請讓 BMAD 核對目前位置與適合的下一步。' }));
-  if (snapshot.root) {
-    const root = snapshot.root;
-    for (const directory of [...new Set(snapshot.watchDirectories)]) {
-      let ancestor = directory;
-      while (inside(root, ancestor)) {
-        try {
-          const stat = await fs.lstat(ancestor);
-          if (stat.isDirectory() && !stat.isSymbolicLink() && inside(root, await fs.realpath(ancestor))) { snapshot.watchDirectories.push(ancestor); break; }
-          if (stat.isSymbolicLink()) break;
-        } catch (error) { if (!missing(error)) break; }
-        if (ancestor === root) break;
-        ancestor = path.dirname(ancestor);
-      }
+      await watchAncestors(snapshot);
     }
   }
-  snapshot.watchDirectories = [...new Set(snapshot.watchDirectories)].sort();
+  finishSnapshot(snapshot);
   options.signal?.throwIfAborted();
-  // Observation time can change without any semantic workflow change. It must
-  // not invalidate a command or artifact request pinned to this evidence.
-  snapshot.revision = hash(JSON.stringify({ ...snapshot, revision: '' }, (key, value) => key === 'observedAt' || key === 'observation' ? undefined : value));
+  // Refresh timestamps alone cannot invalidate a previously verified request.
+  const revision = JSON.stringify([snapshot, sources], (key, value) => key === 'observedAt' || key === 'observation' ? undefined : value);
+  snapshot.revision = hash(revision);
   snapshot.observedAt = new Date().toISOString();
-  const failed = diagnostics.find(item => ['root-unavailable', 'read-failed', 'scan-failed', 'installation-unreadable', 'codex-unreadable',
-    'config-invalid', 'manifest-invalid', 'catalog-invalid', 'guidance-catalog-invalid'].includes(item.code));
+  const failed = diagnostics.find(item => [
+    'root-unavailable', 'read-failed', 'scan-failed', 'installation-unreadable', 'module-invalid', 'config-invalid',
+    'manifest-invalid', 'catalog-invalid', 'guidance-catalog-invalid', 'ticket-inventory-invalid', 'ticket-file-invalid',
+    'output-unresolved', 'output-outside-root', 'output-unsafe'
+  ].includes(item.code));
   snapshot.observation = failed ? { state: 'error', error: failed.message } : { state: 'paused', lastSuccessfulAt: snapshot.observedAt };
   return snapshot;
 }
 
-async function readProgress(snapshot: BmadWorkflowSnapshot, options: ReadBmadWorkflowOptions, reader: Reader): Promise<void> {
-  const root = snapshot.root!; const config: Record<string, unknown> = {};
-  for (const name of options.fixedArtifactLayout ? [] : CONFIG_PATHS) {
-    options.signal?.throwIfAborted();
-    const file = path.join(root, name); const diagnosticCount = snapshot.diagnostics.length; const value = await reader.read(file);
-    if (!value && snapshot.diagnostics.length > diagnosticCount) snapshot.installation = { state: 'error', reason: 'BMAD TOML 設定無法安全讀取。' };
-    if (value) { try { merge(config, object(options.cache?.derive('toml:' + value.fingerprint, Buffer.byteLength(value.content), () => parseToml(value.content)) ?? parseToml(value.content))); } catch (error) { reader.diagnostic('config-invalid', (error as Error).message, file); snapshot.installation = { state: 'error', reason: 'BMAD TOML 設定無法判讀。' }; } }
-  }
-  if (snapshot.installation.state !== 'ready') return;
-  const variables = new Map<string, string>([['project-root', root], ['output_folder', '_bmad-output'], ['planning_artifacts', '{output_folder}/planning-artifacts'], ['implementation_artifacts', '{output_folder}/implementation-artifacts']]);
-  flatten(config, variables);
-  const resolve = (location: string): string | undefined => {
-    let value = variables.get(location) ?? location;
-    for (let index = 0; index < 10; index++) { const next = value.replace(/\{([^}]+)\}/g, (original, key: string) => variables.get(key) ?? original); if (next === value) break; value = next; }
-    if (/\{[^}]+\}/.test(value)) { reader.diagnostic('output-unresolved', `無法解析輸出路徑：${location}`); return undefined; }
-    const target = path.resolve(root, value);
-    if (!inside(root, target)) { reader.diagnostic('output-outside-root', '輸出路徑超出目前專案，未掃描。', target); return undefined; }
-    if (target === root) snapshot.watchRootArtifacts = true;
-    return target;
-  };
-  const filesCache = new Map<string, Promise<string[]>>(); let scannedFiles = 0, scannedDirectories = 0;
-  const scan = (directory: string): Promise<string[]> => {
-    const cached = filesCache.get(directory); if (cached) return cached;
-    const task = (async (): Promise<string[]> => {
-      const results: string[] = [];
-      const visit = async (current: string, depth: number): Promise<void> => {
-        options.signal?.throwIfAborted();
-        try {
-          if (++scannedDirectories > 256) { reader.diagnostic('scan-limit', '輸出掃描達 256 個目錄上限。', current); return; }
-          const stat = await fs.lstat(current);
-          if (stat.isSymbolicLink() || !stat.isDirectory() || !inside(root, await fs.realpath(current))) { reader.diagnostic('unsafe-directory', '略過符號連結或專案外輸出目錄。', current); return; }
-          snapshot.watchDirectories.push(current);
-          const entries = await fs.readdir(current, { withFileTypes: true });
-          for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-            options.signal?.throwIfAborted();
-            if (scannedFiles % 64 === 0) await yieldToHost();
-            if (scannedFiles >= MAX_FILES) { reader.diagnostic('scan-limit', `輸出掃描達 ${MAX_FILES} 個檔案上限。`, current); return; }
-            const target = path.join(current, entry.name);
-            if (entry.isSymbolicLink()) { reader.diagnostic('unsafe-symlink', '略過符號連結。', target); continue; }
-            if (entry.isDirectory() && current !== root && !['.git', 'node_modules', '_bmad'].includes(entry.name)) {
-              if (depth < MAX_DEPTH) await visit(target, depth + 1);
-              else reader.diagnostic('scan-depth-limit', `輸出掃描達 ${MAX_DEPTH} 層目錄上限；較深的產物未讀取。`, target);
-            }
-            else if (entry.isFile()) { scannedFiles++; if (/\.(?:md|ya?ml)$/i.test(entry.name)) results.push(target); }
-          }
-        } catch (error) { if (options.signal?.aborted) throw error; if (!missing(error)) reader.diagnostic('scan-failed', (error as Error).message, current); }
-      };
-      await visit(directory, 0); return results;
-    })(); filesCache.set(directory, task); return task;
-  };
-  const implementation = resolve('implementation_artifacts'); const specRoot = resolve('{output_folder}/specs'); const planning = resolve('planning_artifacts');
-  const storyFiles = new Set<string>();
-  const sprintFiles = new Set<string>();
-  const specFolders = new Map<string, { inventory?: string; hasSpec: boolean; records: string[] }>();
-  const folderFor = (directory: string) => { let folder = specFolders.get(directory); if (!folder) { folder = { hasSpec: false, records: [] }; specFolders.set(directory, folder); } return folder; };
-  for (const directory of [...new Set([implementation, specRoot, planning].filter((value): value is string => !!value))]) {
-    snapshot.watchDirectories.push(directory);
-    for (const file of await scan(directory)) {
-      if (/^sprint-status\.ya?ml$/i.test(path.basename(file))) {
-        if (!sprintFiles.has(file)) { sprintFiles.add(file); await readClassicStories(file, reader, snapshot.stories); }
-      }
-      else if (path.basename(file) === 'stories.yaml') folderFor(path.dirname(file)).inventory = file;
-      else if (path.basename(file) === 'SPEC.md') folderFor(path.dirname(file)).hasSpec = true;
-      else if (path.basename(path.dirname(file)) === 'stories' && /\.md$/i.test(file)) folderFor(path.dirname(path.dirname(file))).records.push(file);
-    }
-  }
-  for (const folder of specFolders.values()) {
-    if (!folder.inventory && !folder.hasSpec) continue;
-    for (const file of await readSpecInventory(folder.inventory, [...new Set(folder.records)].sort(), reader, snapshot.stories)) storyFiles.add(file);
-  }
-  for (const node of snapshot.nodes) {
-    const artifacts: BmadArtifact[] = []; const pattern = NAMES[node.skill];
-    if (pattern && !node.action) {
-      const directories = node.skill === 'bmad-project-context' ? [root] : node.skill === 'bmad-spec' ? [specRoot]
-        : [resolve(node.outputLocation || 'planning_artifacts'), ...(['bmad-architecture', 'bmad-retrospective'].includes(node.skill) ? [specRoot, planning, implementation] : [])];
-      const outputDirectories = [...new Set(directories.filter((value): value is string => !!value))];
-      if (outputDirectories.length) {
-        snapshot.watchDirectories.push(...outputDirectories);
-        const matches = node.skill === 'bmad-project-context' ? [path.join(root, 'AGENTS.md')] : [...new Set([
-          ...(await Promise.all(outputDirectories.map(scan))).flat().filter(file => pattern.test(path.basename(file)) && (!isBuildSkill(node.skill) || path.basename(path.dirname(file)) !== 'stories')),
-          ...(isBuildSkill(node.skill) ? [...storyFiles] : [])
-        ])].sort();
-        for (const file of matches) {
-          const diagnosticCount = snapshot.diagnostics.length; const data = await reader.read(file);
-          if (!data) {
-            if (snapshot.diagnostics.length > diagnosticCount) artifacts.push({ id: hash(`${node.id}\0${path.relative(root, file)}`), path: file,
-              relativePath: path.relative(root, file).split(path.sep).join('/'), fingerprint: '', status: 'error', reason: '檔案無法安全讀取；請查看診斷。' });
-            continue;
-          }
-          let state: ReturnType<typeof artifactState>;
-          try {
-            if (isBuildSkill(node.skill)) {
-              const metadata = reader.metadata(data);
-              const isAuto = metadata.workflow === 'bmad-build-auto' || typeof metadata.followup_review_recommended === 'boolean' || data.content.includes('<intent-contract>');
-              if (isAuto !== (node.skill === 'bmad-build-auto')) continue;
-            }
-            if (node.skill === 'bmad-sprint-planning') {
-              const entries = object(object(reader.value(data)).development_status);
-              if (!Object.keys(entries).length || Object.values(entries).some(value => typeof value !== 'string' || !STORY_STATUSES.has(value) && value !== 'optional')) throw new Error('Sprint 追蹤檔缺少有效的 development_status 或含無效狀態。');
-              state = { status: 'needs-confirmation', reason: '已偵測有效的 Sprint 追蹤檔；檔案存在不代表規劃驗證完成。' };
-            } else state = artifactState(node, data.content, reader.metadata(data));
-            if (state.status === 'error') reader.diagnostic('artifact-status-invalid', state.reason, file);
-          }
-          catch (error) { state = { status: 'error', reason: (error as Error).message }; reader.diagnostic('artifact-invalid', state.reason, file); }
-          const id = hash(`${node.id}\0${path.relative(root, file)}`);
-          artifacts.push({ id, path: file, relativePath: path.relative(root, file).split(path.sep).join('/'), fingerprint: data.fingerprint, observedAt: data.observedAt, ...state });
-        }
-      }
-    }
-    const aggregate = stepStatus(artifacts, node);
-    if (isBuildSkill(node.skill) && aggregate.status !== 'error') {
-      const inventoryStories = snapshot.stories.filter(story => story.mode === 'spec');
-      const classicStories = snapshot.stories.filter(story => story.mode === 'classic');
-      const missingRecords = inventoryStories.filter(story => story.association === 'not-observed').length;
-      if (inventoryStories.some(story => story.association === 'ambiguous' || story.status === 'conflict')) {
-        aggregate.status = 'conflict'; aggregate.summary = 'Story 歸屬或同一記錄的狀態有衝突；已完成的個別 Build 證據仍保留。';
-      } else if (snapshot.stories.some(story => story.status === 'error') || snapshot.diagnostics.some(item => item.code === 'sprint-invalid' || item.code === 'read-failed' && sprintFiles.has(item.path ?? ''))) {
-        aggregate.status = 'error'; aggregate.summary = '部分 Story 的正式進度無法判讀；已完成的個別 Build 證據仍保留。';
-      } else if (missingRecords) {
-        aggregate.status = artifacts.length ? 'draft' : 'not-observed';
-        aggregate.summary = `已完成 ${artifacts.filter(artifact => artifact.status === 'complete').length} 份 Build 記錄；尚有 ${missingRecords} 個 inventory Story 沒有執行記錄，不能宣告整體完成。`;
-      } else if (inventoryStories.some(story => story.association === 'unconfirmed') && aggregate.status !== 'draft') {
-        aggregate.status = 'needs-confirmation'; aggregate.summary = '有可讀記錄，但部分 Story 的 inventory 歸屬未確認；不宣告整體完成。';
-      }
-      const pendingClassic = classicStories.filter(story => story.status !== 'done');
-      if (!['error', 'conflict'].includes(aggregate.status) && pendingClassic.length) {
-        if (!['needs-confirmation', 'blocked'].includes(aggregate.status)) aggregate.status = artifacts.length || pendingClassic.some(story => story.status !== 'backlog') ? 'draft' : 'not-observed';
-        aggregate.summary += ` Sprint 仍有 ${pendingClassic.length}/${classicStories.length} 個 Story 未完成；個別 Build 完成不代表整體交付完成。`;
-      } else if (aggregate.status === 'not-observed' && classicStories.length && !inventoryStories.length) {
-        aggregate.status = 'complete'; aggregate.summary = `Sprint 正式記錄的 ${classicStories.length} 個 Story 均為 done；未偵測到個別 Build 產物。`;
-      }
-      if (!['error', 'conflict'].includes(aggregate.status) && snapshot.stories.some(story => story.status === 'blocked')) {
-        aggregate.status = 'blocked'; aggregate.summary = '正式 Story 記錄含受阻工作；請開啟對應文件查看原因。';
-      }
-    }
-    snapshot.steps.push({ id: node.id, artifacts, ...aggregate });
-  }
-}
-
-async function readClassicStories(file: string, reader: Reader, stories: BmadStoryProgress[]): Promise<void> {
-  const data = await reader.read(file); if (!data) return;
-  try {
-    const entries = object(object(reader.value(data)).development_status);
-    if (!Object.keys(entries).length) throw new Error('Sprint 追蹤檔沒有 development_status。');
-    for (const [id, status] of Object.entries(entries)) {
-      if (/^epic-\d+(?:-retrospective)?$/.test(id)) {
-        if (typeof status !== 'string' || !STORY_STATUSES.has(status) && status !== 'optional') reader.diagnostic('sprint-invalid', `無效 Epic 或 Retrospective 狀態：${id}`, file);
-        continue;
-      }
-      if (typeof status !== 'string' || !STORY_STATUSES.has(status)) {
-        reader.diagnostic('story-status-invalid', `無效 Story 狀態：${id}`, file);
-        stories.push({ id: `${file}#${id}`, label: id, mode: 'classic', path: file, status: 'error', observedAt: data.observedAt,
-          nativeStatus: typeof status === 'string' ? status : undefined, reason: 'Sprint Story 的正式狀態無法判讀。' });
-        continue;
-      }
-      stories.push({ id: `${file}#${id}`, label: id, mode: 'classic', path: file, status, nativeStatus: status, stage: WORK_STAGES[status], observedAt: data.observedAt, reason: `Sprint 正式記錄：${status}。` });
-    }
-  } catch (error) { reader.diagnostic('sprint-invalid', (error as Error).message, file); }
-}
-
-interface StoryInventoryEntry { id: string; title: string; description: string }
-/** v6.12.4 stories-schema: ordered top-level list, string/prefix-free IDs, no progress field. */
-function parseStoryInventory(content: string, value = yamlValue(content)): StoryInventoryEntry[] {
-  if (!Array.isArray(value)) throw new Error('stories.yaml 必須是依執行順序排列的最上層 YAML list。');
-  const entries: StoryInventoryEntry[] = [];
-  for (const item of value) {
-    const entry = object(item);
-    if (typeof entry.id !== 'string' || !/^[A-Za-z0-9-]+$/.test(entry.id)) throw new Error('Story id 必須是引號包住的字串，且僅含英數字與連字號。');
-    const id = entry.id;
-    if (typeof entry.title !== 'string' || !entry.title.trim() || /[\r\n]/.test(entry.title) || typeof entry.description !== 'string') throw new Error('每個 Story 需要單行 title 與字串 description。');
-    if (Object.hasOwn(entry, 'status')) throw new Error('stories.yaml 不允許 status；進度只能來自個別 build record。');
-    for (const key of ['spec_checkpoint', 'done_checkpoint']) if (entry[key] !== undefined && typeof entry[key] !== 'boolean') throw new Error(`${key} 必須為 boolean。`);
-    if (entry.invoke_dev_with !== undefined && typeof entry.invoke_dev_with !== 'string') throw new Error('invoke_dev_with 必須為字串。');
-    if (entries.some(previous => previous.id === id || previous.id.startsWith(`${id}-`) || id.startsWith(`${previous.id}-`))) throw new Error('Story ids 必須唯一，且不可在 <id>- 檔名前綴規則下互相重疊。');
-    entries.push({ id, title: entry.title, description: entry.description });
-  }
-  return entries;
-}
-
-async function readSpecInventory(inventory: string | undefined, records: string[], reader: Reader, stories: BmadStoryProgress[]): Promise<string[]> {
-  let entries: StoryInventoryEntry[] | undefined;
-  let inventoryObservedAt: string | undefined;
-  if (inventory) {
-    const data = await reader.read(inventory);
-    if (data) { inventoryObservedAt = data.observedAt; try { entries = parseStoryInventory(data.content, reader.value(data)); } catch (error) { reader.diagnostic('story-inventory-invalid', (error as Error).message, inventory); } }
-  }
-  const parsed = new Map<string, BmadStoryProgress | undefined>();
-  const record = async (file: string): Promise<BmadStoryProgress | undefined> => {
-    if (!parsed.has(file)) { const rows: BmadStoryProgress[] = []; await readSpecStory(file, reader, rows); parsed.set(file, rows[0]); }
-    return parsed.get(file);
-  };
-  const confirmedRecords: string[] = [], consumed = new Set<string>();
-  if (entries) for (const entry of entries) {
-    const id = `${inventory}#${entry.id}`;
-    const matches = records.filter(file => path.basename(file).startsWith(`${entry.id}-`));
-    for (const file of matches) consumed.add(file);
-    if (!matches.length) {
-      stories.push({ id, label: entry.title, mode: 'spec', path: inventory!, inventoryPath: inventory,
-        association: 'not-observed', status: 'backlog', stage: '待開始', observedAt: inventoryObservedAt, reason: `Inventory 列出 Story ${entry.id}；尚未偵測到 stories/${entry.id}-*.md build record，inventory 本身沒有進度。` });
-    } else if (matches.length > 1) {
-      const markers: string[] = [];
-      for (const file of matches) { const row = await record(file); markers.push(`${path.basename(file)} (${row?.status ?? '無法判讀'})`); reader.diagnostic('story-record-ambiguous', `Story ${entry.id} 有多個匹配的 build record，未自動選取。`, file); }
-      stories.push({ id, label: entry.title, mode: 'spec', path: inventory!, inventoryPath: inventory,
-        association: 'ambiguous', status: 'conflict', reason: `同一 Story ${entry.id} 匹配多份記錄，請確認歸屬：${markers.join('、')}。` });
-    } else {
-      const file = matches[0], row = await record(file);
-      stories.push({ ...(row ?? { mode: 'spec' as const, path: file, status: 'error', reason: '已匹配 build record，但其正式狀態無法判讀。' }),
-        id, label: entry.title, inventoryPath: inventory, association: 'confirmed' });
-      confirmedRecords.push(file);
-    }
-  }
-  for (const file of records.filter(file => !consumed.has(file))) {
-    const row = await record(file);
-    if (!row) continue;
-    const reason = !inventory ? '未偵測到 stories.yaml inventory。' : !entries ? 'stories.yaml 無效或寫入中。' : '此檔案未匹配 inventory 內的任何 Story。';
-    reader.diagnostic('story-association-unconfirmed', `${reason}僅保留可讀 build record，Story 歸屬未確認。`, file);
-    stories.push({ ...row, status: row.status === 'conflict' ? 'conflict' : 'needs-confirmation', inventoryPath: inventory,
-      association: 'unconfirmed', reason: `${reason}歸屬未確認；檔案本身記錄 ${row.status}，不據此宣告 inventory Story 完成。` });
-  }
-  return confirmedRecords;
-}
-
-async function readSpecStory(file: string, reader: Reader, stories: BmadStoryProgress[]): Promise<void> {
-  const data = await reader.read(file); if (!data) return;
-  try {
-    const fm = reader.metadata(data); const status = fm.status;
-    const body = data.content.replace(/^\uFEFF/, '').replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
-    const section = /(?:^|\n)##\s+Status\s*\r?\n\s*`?([a-z-]+)`?\s*(?:\r?\n|$)/i.exec(body)
-      ?? /(?:^|\n)Status:\s*`?([a-z-]+)`?\s*(?:\r?\n|$)/i.exec(body);
-    const bodyStatus = section?.[1].toLowerCase();
-    if (bodyStatus && BUILD_RECORD_STATUSES.has(bodyStatus) && typeof status === 'string' && BUILD_RECORD_STATUSES.has(status) && bodyStatus !== status) {
-      reader.diagnostic('story-status-conflict', 'Story frontmatter 與 Status 區段不一致；請由 BMAD 核對。', file);
-      stories.push({ id: file, label: typeof fm.title === 'string' ? fm.title : path.basename(file, '.md'), mode: 'spec', path: file, status: 'conflict', nativeStatus: status, observedAt: data.observedAt, reason: `同一 Story 的狀態不同：frontmatter=${status}，Status=${bodyStatus}。` });
+async function readInstallation(snapshot: BmadWorkflowSnapshot, reader: Reader): Promise<void> {
+  const root = snapshot.root!;
+  const skillsRoot = path.join(root, SKILLS_PATH);
+  const legacyManifest = path.join(root, '_bmad/_config/manifest.yaml');
+  snapshot.watchDirectories.push(root, skillsRoot, path.join(root, '.agents'),
+    ...[...CONFIG_PATHS, ...REQUIRED_RUNTIME, '_bmad/_config/manifest.yaml'].map(file => path.dirname(path.join(root, file))),
+    ...MODULE_CODES.map(code => path.join(skillsRoot, 'bmod-' + code)));
+  const records = await readModules(root, reader);
+  snapshot.codex = await readCodexSkills(root, records, reader, snapshot);
+  const method = records.find(record => record.code === 'method');
+  const core = records.find(record => record.code === 'core-tools');
+  if (!records.length) {
+    if (snapshot.diagnostics.some(item => item.code === 'module-invalid' || item.code === 'read-failed')) {
+      snapshot.installation = { state: 'error', reason: 'BMAD 模組資料無法判讀。' };
       return;
     }
-    if (typeof status !== 'string' || !BUILD_RECORD_STATUSES.has(status)) { reader.diagnostic('story-status-invalid', 'Story frontmatter 沒有可識別的狀態。', file); return; }
-    stories.push({ id: file, label: typeof fm.title === 'string' ? fm.title : path.basename(file, '.md'), mode: 'spec', path: file, status, nativeStatus: status, stage: buildStage(status, fm.route), observedAt: data.observedAt, reason: `Story 正式記錄：${status}。` });
-  } catch (error) { reader.diagnostic('story-invalid', (error as Error).message, file); }
+    const legacy = await reader.read(legacyManifest);
+    if (legacy) {
+      try {
+        const manifest = object(reader.value(legacy));
+        const value = object(manifest.installation).version ?? manifest.version;
+        snapshot.version = typeof value === 'string' ? value.replace(/^v/, '') : undefined;
+        snapshot.compatibility = snapshot.version ? 'unsupported' : 'unknown';
+        snapshot.installation = snapshot.version
+          ? { state: 'unsupported', reason: `偵測到 BMAD ${snapshot.version} 舊版配置。此工作台使用 BMAD ${BMAD_GUIDANCE_VERSION}。` }
+          : { state: 'partial', reason: '偵測到舊版 BMAD 配置，版本未確認。' };
+      } catch (error) {
+        snapshot.installation = { state: 'error', reason: '舊版 BMAD 安裝資料無法判讀。' };
+        reader.diagnostic('manifest-invalid', (error as Error).message, legacyManifest);
+      }
+      return;
+    }
+    const runtime = await reader.read(path.join(root, '_bmad/config.toml'));
+    if (runtime || snapshot.codex.skills.length) snapshot.installation = { state: 'partial', reason: '缺少 BMAD Core Tools 或 Method 模組資料。' };
+    return;
+  }
+  snapshot.version = method?.version ?? core?.version;
+  if (records.some(record => !record.version.startsWith('7.'))) {
+    snapshot.compatibility = 'unsupported';
+    snapshot.installation = { state: 'unsupported', reason: `偵測到 BMAD ${snapshot.version}，此工作台需要 BMAD 7。` };
+    return;
+  }
+  snapshot.compatibility = records.length === MODULE_CODES.length && records.every(record => record.version === BMAD_GUIDANCE_VERSION)
+    ? 'verified' : 'unverified';
+  const installed = await readModuleCatalog(root, records, snapshot, reader);
+  if (installed.length) {
+    snapshot.nodes = installed;
+    snapshot.catalogSource = 'installed';
+  }
+  const absent: string[] = [];
+  for (const file of REQUIRED_RUNTIME) {
+    const data = await reader.read(path.join(root, file));
+    if (!data || !data.content.trim() && file !== '_bmad/config.toml') absent.push(file);
+  }
+  if (snapshot.diagnostics.some(item => ['module-invalid', 'catalog-invalid', 'read-failed'].includes(item.code))) {
+    snapshot.installation = { state: 'error', reason: 'BMAD 安裝資料無法判讀。' };
+  } else if (!method || !core || method.version !== core.version) {
+    snapshot.installation = { state: 'partial', reason: 'BMAD Core Tools 與 Method 模組須完整且版本一致。' };
+  } else if (absent.length) {
+    snapshot.installation = { state: 'partial', reason: `BMAD 尚未完成初始化，缺少 ${absent.join('、')}。` };
+  } else {
+    snapshot.installation = { state: 'ready', reason: snapshot.compatibility === 'verified'
+      ? `已偵測 BMAD ${snapshot.version}。` : `已偵測 BMAD ${snapshot.version}，此版本的相容性尚未核實。` };
+  }
+}
+
+async function watchAncestors(snapshot: BmadWorkflowSnapshot): Promise<void> {
+  const root = snapshot.root!;
+  for (const directory of new Set(snapshot.watchDirectories)) {
+    let ancestor = directory;
+    while (inside(root, ancestor)) {
+      try {
+        const stat = await fs.lstat(ancestor);
+        if (stat.isDirectory() && !stat.isSymbolicLink() && path.relative(ancestor, await fs.realpath(ancestor)) === '') {
+          snapshot.watchDirectories.push(ancestor);
+          break;
+        }
+        if (stat.isSymbolicLink()) break;
+      } catch (error) { if (!missing(error)) break; }
+      if (ancestor === root) break;
+      ancestor = path.dirname(ancestor);
+    }
+  }
+  snapshot.watchDirectories = [...new Set(snapshot.watchDirectories)].sort();
+}
+
+async function readCaptures(snapshot: BmadWorkflowSnapshot, options: ReadBmadWorkflowOptions, sources: string[]): Promise<void> {
+  const occupied = new Set(snapshot.steps.flatMap(step => step.artifacts.map(artifact => artifact.path))
+    .map(file => outputKey(snapshot.outputRoot, file)).filter(Boolean));
+  const occupiedStories = new Set(snapshot.stories.map(story => storyOutputKey(snapshot.outputRoot, story)).filter(Boolean));
+  const merged = new Map(snapshot.steps.map(step => [step.id, step]));
+  for (const supplied of options.persistedArtifactRoots ?? []) {
+    options.signal?.throwIfAborted();
+    try {
+      const root = await fs.realpath(supplied), info = await fs.lstat(supplied);
+      if (!path.isAbsolute(supplied) || !info.isDirectory() || info.isSymbolicLink() || snapshot.persistedArtifactRoots!.includes(root)) throw new Error('成果目錄無法驗證。');
+      const saved: BmadWorkflowSnapshot = { ...snapshot, root, outputRoot: undefined, activeInitiative: undefined, steps: [], stories: [], watchDirectories: [], diagnostics: [] };
+      const reader = makeReader(root, saved.diagnostics, options.maxArtifactBytes ?? 1024 * 1024, options.signal, options.cache);
+      await readProgress(saved, { ...options, fixedArtifactLayout: true }, reader, sources);
+      const included = new Set<string>();
+      for (const step of saved.steps) {
+        const artifacts = step.artifacts.flatMap(artifact => {
+          const key = outputKey(saved.outputRoot, artifact.path);
+          if (key && occupied.has(key)) return [];
+          if (key) included.add(key);
+          return [{ ...artifact, id: hash(`${root}\0${artifact.id}`), relativePath: `任務成果/${path.basename(root)}/${artifact.relativePath}` }];
+        });
+        if (!artifacts.length) continue;
+        const current = merged.get(step.id);
+        if (current) current.artifacts.push(...artifacts);
+        else merged.set(step.id, { ...step, artifacts });
+      }
+      for (const story of saved.stories) {
+        const key = storyOutputKey(saved.outputRoot, story);
+        if (key && occupiedStories.has(key)) continue;
+        if (key) occupiedStories.add(key);
+        snapshot.stories.push(story);
+      }
+      included.forEach(key => occupied.add(key));
+      snapshot.diagnostics.push(...saved.diagnostics.map(item => ({ ...item, code: 'capture-' + item.code })));
+      snapshot.persistedArtifactRoots!.push(root);
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      snapshot.diagnostics.push({ code: 'persisted-artifact-invalid', message: (error as Error).message, path: supplied });
+    }
+  }
+  snapshot.steps = [...merged.values()];
+}
+
+function outputKey(root: string | undefined, file: string): string {
+  if (!root || !inside(root, file)) return '';
+  const relative = path.relative(root, file);
+  return process.platform === 'win32' ? relative.toLowerCase() : relative;
+}
+
+function storyOutputKey(root: string | undefined, story: BmadStoryProgress): string {
+  const directory = outputKey(root, path.dirname(story.inventoryPath ?? story.path));
+  return directory && story.ticketKey ? `${directory}\0${story.ticketKey}` : '';
+}
+
+function finishSnapshot(snapshot: BmadWorkflowSnapshot): void {
+  const phaseIds = [...new Set(snapshot.nodes.map(node => node.phase))];
+  phaseIds.sort((a, b) => (PHASE_ORDER.includes(a) ? PHASE_ORDER.indexOf(a) : PHASE_ORDER.length)
+    - (PHASE_ORDER.includes(b) ? PHASE_ORDER.indexOf(b) : PHASE_ORDER.length));
+  snapshot.phases = phaseIds.map(id => ({
+    id, label: PHASE_LABELS[id] ?? id, nodeIds: snapshot.nodes.filter(node => node.phase === id).map(node => node.id)
+  }));
+  const steps = new Map(snapshot.steps.map(step => [step.id, step.artifacts]));
+  snapshot.steps = snapshot.nodes.map(node => {
+    const artifacts = steps.get(node.id) ?? [];
+    return { id: node.id, artifacts, ...stepStatus(artifacts) };
+  });
+  const edgeKeys = new Set<string>();
+  const addEdge = (from: string, to: string): void => {
+    if (from === to || edgeKeys.has(`${from}|${to}`)) return;
+    edgeKeys.add(`${from}|${to}`);
+    snapshot.edges.push({ from, to });
+  };
+  for (const node of snapshot.nodes) {
+    const find = (reference: string) => snapshot.nodes.find(other => `${other.skill}${other.action ? ':' + other.action : ''}` === reference);
+    for (const reference of node.precededBy) {
+      const previous = find(reference);
+      if (previous) addEdge(previous.id, node.id);
+    }
+    for (const reference of node.followedBy) {
+      const next = find(reference);
+      if (next) addEdge(node.id, next.id);
+    }
+  }
+  const bySkill = (skill: string) => snapshot.nodes.find(node => node.skill === skill && !node.action);
+  const help = bySkill('bmad'), owner = bySkill('bmad-agent-po'), build = bySkill('bmad-build'), review = bySkill('bmad-code-review');
+  const ticketPlans = new Set(snapshot.stories.map(story => story.planPath).filter(Boolean));
+  const recommended = new Map<string, string>();
+  for (const story of snapshot.stories) {
+    if (['done', 'dropped'].includes(story.status)) continue;
+    const pendingReview = ['in-review', 'built'].includes(story.status) && !!story.planPath;
+    const needsOwner = ['planned', 'conflict', 'error', 'blocked', 'needs-confirmation'].includes(story.status)
+      || story.association !== 'confirmed' || !story.planPath && !story.ticketRef;
+    const step = needsOwner ? owner ?? help : pendingReview ? review ?? help : build ?? help;
+    if (step) {
+      snapshot.currentCandidates.push({ stepId: step.id, storyId: story.id, label: story.label, reason: story.reason });
+      recommended.set(step.id, story.reason);
+    }
+  }
+  for (const step of snapshot.steps) {
+    for (const artifact of step.artifacts) {
+      const ticketArtifact = PLAN_NAME.test(path.basename(artifact.path))
+        && ['tickets', 'backlog'].includes(path.basename(path.dirname(artifact.path)));
+      if (ticketPlans.has(artifact.path) || ticketArtifact || ['complete', 'dropped', 'error'].includes(artifact.status)) continue;
+      if (artifact.status === 'review') {
+        if (review) recommended.set(review.id, artifact.reason);
+        continue;
+      }
+      if (artifact.status === 'blocked' && help) {
+        snapshot.currentCandidates.push({ stepId: help.id, blockedArtifactId: artifact.id, label: artifact.relativePath, reason: artifact.reason });
+        recommended.set(help.id, artifact.reason);
+        continue;
+      }
+      snapshot.currentCandidates.push({ stepId: step.id, artifactId: artifact.id, label: artifact.relativePath, reason: artifact.reason });
+      recommended.set(step.id, artifact.reason);
+    }
+  }
+  if (!recommended.size && help) recommended.set(help.id, '請用 BMAD 核對目前進度與適合的下一步。');
+  snapshot.recommendations = [...recommended].map(([stepId, reason]) => ({ stepId, reason }));
+}
+
+interface ObservedMarkdown { path: string; data: ReadFile; metadata: Record<string, unknown> }
+interface TicketFolder {
+  directory: string;
+  inventory?: ReadFile;
+  entries: Record<string, unknown>[];
+  epics: Map<string, string>;
+  documents: ObservedMarkdown[];
+}
+interface TicketRow {
+  key: string;
+  reference?: string;
+  title?: string;
+  leaves: ObservedMarkdown[];
+  plans: ObservedMarkdown[];
+}
+
+async function readProgress(snapshot: BmadWorkflowSnapshot, options: ReadBmadWorkflowOptions, reader: Reader, sources: string[]): Promise<void> {
+  const root = snapshot.root!;
+  const core: Record<string, unknown> = Object.create(null);
+  try {
+    if (!options.fixedArtifactLayout) for (const name of CONFIG_PATHS) {
+      const file = path.join(root, name);
+      const data = await reader.read(file);
+      if (!data) continue;
+      try {
+        const parsed = reader.toml(data);
+        const layer = object(parsed.core);
+        if (Object.hasOwn(parsed, 'core') && parsed.core !== layer) throw new Error('core 設定須為 TOML table。');
+        Object.assign(core, layer);
+        sources.push(data.fingerprint);
+      } catch (error) {
+        reader.diagnostic('config-invalid', (error as Error).message, file);
+        throw error;
+      }
+    }
+    if (snapshot.diagnostics.some(item => item.code === 'read-failed')) throw new Error('BMAD 設定無法安全讀取。');
+    if (core.output_folder !== undefined && typeof core.output_folder !== 'string' || core.active_initiative !== undefined && typeof core.active_initiative !== 'string') {
+      reader.diagnostic('config-invalid', 'core.output_folder 與 core.active_initiative 須為字串。');
+      throw new Error('BMAD 輸出設定無法判讀。');
+    }
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    snapshot.installation = { state: 'error', reason: 'BMAD TOML 設定無法判讀。' };
+    return;
+  }
+  const rawOutput = (core.output_folder as string | undefined) || '_bmad-output';
+  if (/(?:^|[\\/])\{[^}]+\}(?=[\\/]|$)/.test(rawOutput.replaceAll('{project-root}', ''))) {
+    reader.diagnostic('output-unresolved', 'BMAD 的輸出路徑含未解析的變數。');
+    return;
+  }
+  const output = path.resolve(root, rawOutput.replaceAll('{project-root}', root));
+  if (!inside(root, output)) {
+    reader.diagnostic('output-outside-root', 'BMAD 的輸出目錄超出目前專案。', output);
+    return;
+  }
+  if (!(await safeOutputPath(root, output))) {
+    reader.diagnostic('output-unsafe', 'BMAD 的輸出路徑不是可驗證的專案目錄。', output);
+    return;
+  }
+  snapshot.outputRoot = output;
+  snapshot.watchRootArtifacts = output === root;
+  snapshot.watchDirectories.push(output, path.join(output, 'backlog'));
+  const initiative = (core.active_initiative as string | undefined)?.replaceAll('\\', '/');
+  let active: string | undefined;
+  if (initiative) {
+    const parts = initiative.split('/');
+    const valid = parts.length % 2 === 1 && parts.every((part, index) => index % 2 ? part === 'tickets' : CONTAINER_NAME.test(part));
+    if (!valid || !(await safeOutputPath(root, path.join(output, ...parts)))) {
+      reader.diagnostic('config-invalid', 'active_initiative 須指向輸出目錄內的原生 program、initiative 或 epic。');
+      snapshot.installation = { state: 'error', reason: 'BMAD active_initiative 無法判讀。' };
+      return;
+    }
+    snapshot.activeInitiative = initiative;
+    active = path.join(output, ...parts);
+    snapshot.watchDirectories.push(active, path.join(active, 'tickets'));
+  }
+  const { folders, documents } = await scanOutput(root, output, snapshot, reader, options.signal);
+  for (const folder of folders.values()) if (folder.inventory) sources.push(folder.inventory.fingerprint);
+  for (const folder of folders.values()) {
+    const scope = path.basename(folder.directory) === 'tickets' ? path.dirname(folder.directory) : undefined;
+    if (active && scope && !inside(active, scope) && !inside(scope, active)) continue;
+    for (const ticket of readTickets(folder, folders, active, reader)) snapshot.stories.push(ticket);
+  }
+  const steps = new Map<string, BmadStep>();
+  const nodeBySkill = new Map(snapshot.nodes.filter(node => !node.action).map(node => [node.skill, node]));
+  for (const document of documents) {
+    const { path: file, data, metadata } = document;
+    const skill = documentSkill(file, root, metadata);
+    const node = skill && nodeBySkill.get(skill);
+    if (!node) continue;
+    const state = skill === 'bmad-build' || skill === 'bmad-build-auto'
+      ? planStatus(file, metadata, reader) : documentStatus(skill, metadata);
+    const step = steps.get(node.id) ?? { id: node.id, artifacts: [], status: 'not-observed', summary: '' };
+    step.artifacts.push({
+      id: hash(`${node.id}\0${path.relative(root, file)}`), path: file, relativePath: path.relative(root, file).split(path.sep).join('/'),
+      fingerprint: data.fingerprint, observedAt: data.observedAt, ...state
+    });
+    steps.set(node.id, step);
+  }
+  snapshot.steps = [...steps.values()];
+}
+
+async function safeOutputPath(root: string, directory: string): Promise<boolean> {
+  if (!inside(root, directory)) return false;
+  for (let current = directory; inside(root, current); current = path.dirname(current)) {
+    try {
+      const info = await fs.lstat(current);
+      return info.isDirectory() && !info.isSymbolicLink() && path.relative(current, await fs.realpath(current)) === '';
+    } catch (error) { if (!missing(error) || current === root) return false; }
+  }
+  return false;
+}
+
+function nativeTicketFolder(output: string, directory: string): boolean {
+  if (path.relative(output, directory) === 'backlog') return true;
+  const parts = path.relative(output, directory).split(path.sep);
+  return parts.length >= 2 && parts.length % 2 === 0
+    && parts.every((part, index) => index % 2 ? part === 'tickets' : CONTAINER_NAME.test(part));
+}
+
+async function scanOutput(root: string, output: string, snapshot: BmadWorkflowSnapshot, reader: Reader, signal?: AbortSignal): Promise<{
+  folders: Map<string, TicketFolder>; documents: ObservedMarkdown[];
+}> {
+  const folders = new Map<string, TicketFolder>();
+  const documents: ObservedMarkdown[] = [];
+  let scannedFiles = 0, scannedDirectories = 0;
+  async function readDocument(file: string): Promise<ObservedMarkdown | undefined> {
+    const data = await reader.read(file);
+    if (!data) return undefined;
+    try { return { path: file, data, metadata: reader.metadata(data) }; }
+    catch (error) { reader.diagnostic('ticket-file-invalid', (error as Error).message, file); return undefined; }
+  }
+  async function visit(directory: string, depth: number): Promise<void> {
+    signal?.throwIfAborted();
+    if (scannedDirectories >= 256 || depth > MAX_DEPTH) {
+      reader.diagnostic('scan-limit', 'BMAD 輸出目錄超過掃描上限。', directory);
+      return;
+    }
+    try {
+      if (!(await safeOutputPath(output, directory))) return;
+      const entries = (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+      scannedDirectories++;
+      snapshot.watchDirectories.push(directory);
+      const folder: TicketFolder | undefined = nativeTicketFolder(output, directory)
+        ? { directory, entries: [], epics: new Map(), documents: [] } : undefined;
+      if (folder) folders.set(directory, folder);
+      for (const entry of entries) {
+        signal?.throwIfAborted();
+        const target = path.join(directory, entry.name);
+        const rootFolder = directory === root;
+        if (entry.isSymbolicLink()) {
+          if (!rootFolder || BMAD_OUTPUT_FOLDER.test(entry.name)) reader.diagnostic('unsafe-symlink', '略過輸出中的符號連結。', target);
+          continue;
+        }
+        if (entry.isDirectory()) {
+          if (entry.name.startsWith('.') || ['_bmad', 'node_modules'].includes(entry.name) || rootFolder && !BMAD_OUTPUT_FOLDER.test(entry.name)) continue;
+          await visit(target, depth + 1);
+          continue;
+        }
+        if (!entry.isFile() || !/\.md$|^(?:brainstorm.*|party-.*)\.html$|^tickets\.toml$/i.test(entry.name)
+            || rootFolder && !BMAD_OUTPUT_DOCUMENT.test(entry.name)) continue;
+        if (++scannedFiles > MAX_FILES) { reader.diagnostic('scan-limit', 'BMAD 輸出檔案超過掃描上限。', target); return; }
+        if (scannedFiles % 64 === 0) await yieldToHost();
+        if (entry.name === 'tickets.toml') {
+          if (folder) await readTicketInventory(folder, target, reader);
+          continue;
+        }
+        const document = await readDocument(target);
+        if (document) { documents.push(document); folder?.documents.push(document); }
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (!missing(error)) reader.diagnostic('scan-failed', (error as Error).message, directory);
+    }
+  }
+  await visit(output, 0);
+  const agents = await readDocument(path.join(root, 'AGENTS.md'));
+  if (agents) documents.push(agents);
+  return { folders, documents };
+}
+
+function normalizedTicketId(value: unknown): string | undefined {
+  if (typeof value === 'number') return Number.isSafeInteger(value) ? String(value) : undefined;
+  if (typeof value === 'bigint') return String(value);
+  if (typeof value !== 'string' || !/^[0-9A-Za-z]+$/.test(value) || value === 'true' || value === 'false') return undefined;
+  return /^\d+$/.test(value) ? value.replace(/^0+(?=\d)/, '') : value;
+}
+
+async function readTicketInventory(folder: TicketFolder, file: string, reader: Reader): Promise<void> {
+  const data = await reader.read(file);
+  if (!data) return;
+  try {
+    const parsed = reader.toml(data);
+    const tables = ['entry', 'epic', 'initiative'].filter(key => Object.hasOwn(parsed, key));
+    if (tables.length > 1 || tables.some(key => !Array.isArray(parsed[key]))) throw new Error('tickets.toml 須使用單一類型的原生 ticket table。');
+    const rows = (parsed.entry ?? parsed.epic ?? parsed.initiative ?? []) as unknown[];
+    const ids = new Set<string>();
+    const entries: Record<string, unknown>[] = [];
+    const epics = new Map<string, string>();
+    for (const raw of rows) {
+      const row = object(raw);
+      const id = normalizedTicketId(row.id);
+      if (!id || ids.has(id)) throw new Error('tickets.toml 包含無效或重複的 ID。');
+      ids.add(id);
+      if (tables[0] === 'entry') {
+        if (!LEAF_TYPES.has(String(row.type)) || typeof row.title !== 'string' || !row.title.trim()) throw new Error('ticket 需要原生類型及標題。');
+        entries.push(row);
+      } else {
+        if (typeof row.slug !== 'string' || !CONTAINER_NAME.test(row.slug)) throw new Error('子容器的 slug 無效。');
+        if (tables[0] === 'epic') {
+          if (!row.slug.startsWith('epic-') || epics.has(row.slug)) throw new Error('epic slug 無效或重複。');
+          epics.set(row.slug, id);
+        } else if (!row.slug.startsWith('initiative-')) throw new Error('initiative slug 無效。');
+      }
+    }
+    folder.inventory = data;
+    folder.entries = entries;
+    folder.epics = epics;
+  } catch (error) {
+    reader.diagnostic('ticket-inventory-invalid', (error as Error).message, file);
+  }
+}
+
+function readTickets(folder: TicketFolder, folders: Map<string, TicketFolder>, active: string | undefined, reader: Reader): BmadStoryProgress[] {
+  const scope = path.basename(folder.directory) === 'tickets' ? path.dirname(folder.directory) : undefined;
+  const parent = scope && path.basename(path.dirname(scope)) === 'tickets' ? path.dirname(path.dirname(scope)) : undefined;
+  const parentInventory = parent ? folders.get(path.join(parent, 'tickets')) : undefined;
+  const epicId = scope && parentInventory?.epics.get(path.basename(scope));
+  const chooseParent = Boolean(epicId && parent && active === parent);
+  const rows = new Map<string, TicketRow>();
+  const rowFor = (key: string): TicketRow => {
+    const row = rows.get(key) ?? { key, leaves: [], plans: [] };
+    rows.set(key, row);
+    return row;
+  };
+  for (const entry of folder.entries) {
+    const id = normalizedTicketId(entry.id)!;
+    const row = rowFor(`id:${id}`);
+    row.title = entry.title as string;
+    row.reference = chooseParent ? `${epicId}.${id}` : id;
+  }
+  for (const document of folder.documents) {
+    if (!LEAF_TYPES.has(String(document.metadata.type))) continue;
+    const id = scope ? normalizedTicketId(document.metadata.id) : undefined;
+    const file = path.basename(document.path, '.md');
+    const row = rowFor(id ? `id:${id}` : `file:${file}`);
+    row.leaves.push(document);
+    if (typeof document.metadata.title === 'string' && document.metadata.title) row.title = document.metadata.title;
+    row.reference ??= id ? chooseParent ? `${epicId}.${id}` : id : file;
+  }
+  for (const document of folder.documents) {
+    const ticket = document.metadata.ticket;
+    if (ticket === undefined || ticket === '' || LEAF_TYPES.has(String(document.metadata.type))) continue;
+    const id = normalizedTicketId(ticket);
+    const row = (id ? rows.get(`id:${id}`) : undefined) ?? (typeof ticket === 'string' ? rows.get(`file:${ticket}`)
+      ?? [...rows.values()].find(candidate => candidate.leaves.some(leaf => path.basename(leaf.path, '.md') === ticket)) : undefined);
+    if (row) row.plans.push(document);
+    else reader.diagnostic('ticket-plan-unmatched', '工作計畫引用的 ticket 不在同一個原生 ticket 目錄。', document.path);
+  }
+  const inventoryPath = folder.inventory ? path.join(folder.directory, 'tickets.toml') : undefined;
+  return [...rows.values()].map(row => {
+    const source = row.plans[0] ?? row.leaves[0];
+    const file = source?.path ?? inventoryPath!;
+    const conflict = row.leaves.length > 1 || row.plans.length > 1;
+    const state = source && planStatus(file, source.metadata, reader);
+    if (conflict) reader.diagnostic('ticket-association-conflict', '多份文件宣告同一個 ticket ID。', file);
+    const nativeStatus = state && state.status !== 'error' ? state.nativeStatus : undefined;
+    const status = conflict ? 'conflict' : state?.status === 'error' ? 'error'
+      : nativeStatus ?? (row.plans.length ? 'needs-confirmation' : 'planned');
+    const reason = conflict ? '多份原生文件宣告同一個 ticket，請核對原始檔案。'
+      : status === 'planned' ? '已觀察到 ticket，尚未有明確的實作狀態。' : state!.reason;
+    return {
+      id: hash(`${folder.directory}\0${row.key}`), label: row.title ?? path.basename(file, '.md'), mode: 'ticket',
+      path: file, inventoryPath, ticketRef: conflict || status === 'error' ? undefined : row.reference,
+      ticketScope: chooseParent ? parent : scope, planPath: !conflict ? row.plans[0]?.path : undefined,
+      ticketKey: row.key, fingerprint: hash(JSON.stringify([
+        folder.inventory?.fingerprint, parentInventory?.inventory?.fingerprint,
+        row.leaves.map(leaf => leaf.data.fingerprint), row.plans.map(plan => plan.data.fingerprint)
+      ])),
+      status, nativeStatus, stage: PLAN_STAGES[status], reason, observedAt: source?.data.observedAt ?? folder.inventory?.observedAt,
+      association: conflict ? 'ambiguous' : status === 'error' ? 'unconfirmed' : 'confirmed'
+    };
+  });
+}
+
+function documentSkill(file: string, root: string, metadata: Record<string, unknown>): string | undefined {
+  const name = path.basename(file);
+  if (file === path.join(root, 'AGENTS.md')) return 'bmad-project-context';
+  if (/^bmad-build-auto-result-.*\.md$/i.test(name) || Object.hasOwn(metadata, 'followup_review_recommended')) return 'bmad-build-auto';
+  if (PLAN_NAME.test(name) && (BUILD_TYPE.has(String(metadata.type)) || Object.hasOwn(metadata, 'ticket'))) return 'bmad-build';
+  if (CONTAINER_NAME.test(path.basename(file, '.md')) && path.basename(file, '.md') === path.basename(path.dirname(file))) return 'bmad-agent-po';
+  if (/^epic-.+-retrospective\.md$/i.test(name)) return 'bmad-retrospective';
+  const template = typeof metadata.template === 'string' ? metadata.template : path.parse(file).name;
+  if (/^(?:brief|prfaq|opportunity)(?:-|$)|^(?:business-case|charter)$/.test(template)) return 'bmad-agent-analyst';
+  if (/^prd(?:-|$)|^(?:brd|srs)$/.test(template)) return 'bmad-agent-pm';
+  if (/^arch-|^(?:api-design|adr|decision-record|solution-design)$/.test(template)) return 'bmad-agent-architect';
+  if (/^ux-|^(?:DESIGN|EXPERIENCE|brand-identity|design-direction)$/.test(template)) return 'bmad-agent-ux-designer';
+  if (/^brainstorm/.test(template)) return 'bmad-brainstorming';
+  if (/^party-/.test(template)) return 'bmad-party-mode';
+  if (/^forge-/.test(template)) return 'bmad-forge-idea';
+  if (/^research-/.test(template)) return 'bmad-deep-recon';
+  if (/^walkthrough-/.test(template)) return 'bmad-walkthrough';
+  return undefined;
+}
+
+function documentStatus(skill: string, metadata: Record<string, unknown>): Pick<BmadArtifact, 'status' | 'reason' | 'marker' | 'nativeStatus'> {
+  const nativeStatus = typeof metadata.status === 'string' ? metadata.status : undefined;
+  const marker = nativeStatus ? `status: ${nativeStatus}` : skill === 'bmad-retrospective' && typeof metadata.verdict === 'string' ? `verdict: ${metadata.verdict}` : undefined;
+  if (nativeStatus === 'draft' || nativeStatus === 'in-progress') return { status: 'draft', nativeStatus, marker, reason: '原生文件仍在撰寫。' };
+  if (nativeStatus === 'final' || skill === 'bmad-brainstorming' && nativeStatus === 'complete'
+      || skill === 'bmad-agent-po' && nativeStatus === 'done') return { status: 'complete', nativeStatus, marker, reason: '原生文件已記錄完成。' };
+  if (nativeStatus === 'dropped') return { status: 'dropped', nativeStatus, marker, reason: '原生文件已取消。' };
+  return { status: 'needs-confirmation', nativeStatus, marker, reason: '原生文件缺少明確的完成狀態。' };
 }
