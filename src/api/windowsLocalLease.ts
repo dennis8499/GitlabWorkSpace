@@ -169,7 +169,7 @@ export async function tryWindowsLease(directory: string, kind: string, options: 
   }
 }
 
-export async function releaseWindowsLease(token: WindowsLeaseToken, deadline = Infinity, signal?: AbortSignal): Promise<void> {
+async function requestWithGuardRetry(token: WindowsLeaseToken, action: 'release' | 'status', deadline = Infinity, signal?: AbortSignal) {
   const end = Math.min(deadline, Date.now() + 2_000);
   for (;;) {
     signal?.throwIfAborted();
@@ -178,8 +178,7 @@ export async function releaseWindowsLease(token: WindowsLeaseToken, deadline = I
       const client = await currentBroker();
       signal?.throwIfAborted();
       if (Date.now() >= deadline) throw new WindowsLeaseError('queue-timeout');
-      await request({ ...token, action: 'release' }, client);
-      return;
+      return await request({ ...token, action }, client);
     }
     catch (error) {
       if (!(error instanceof WindowsLeaseError) || Date.now() >= end ||
@@ -189,8 +188,12 @@ export async function releaseWindowsLease(token: WindowsLeaseToken, deadline = I
   }
 }
 
+export async function releaseWindowsLease(token: WindowsLeaseToken, deadline = Infinity, signal?: AbortSignal): Promise<void> {
+  await requestWithGuardRetry(token, 'release', deadline, signal);
+}
+
 export async function windowsLeaseActive(token: WindowsLeaseToken): Promise<boolean> {
-  return (await request({ ...token, action: 'status' }, await currentBroker())).active !== 0;
+  return (await requestWithGuardRetry(token, 'status')).active !== 0;
 }
 
 const executionLeases = new AsyncLocalStorage<() => readonly WindowsLeaseToken[]>();

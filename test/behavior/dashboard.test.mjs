@@ -1928,9 +1928,20 @@ test('partial graphs expose escaped failure details, force both retry paths and 
   const context = { ...root, id: 'project:2:issue:4', projectId: 2, iid: '4', title: 'Linked context', assignedToMe: false, isRoot: false };
   const graph = { connectedScope: 'team-scope', status: 'partial', roots: [root.id], nodes: [root, context], edges: [{ id: 'relation', source: root.id, target: context.id, type: 'relates_to' }], boardIssueIds: {}, boardStatus: {}, errors: ['Issue #2: <b>Permission denied</b>', 'Delivery: connection failed'], updatedAt: Date.now() };
   const data = { ...snapshot(), issueGraph: graph, issueGraphVersion: 1, sections: { graph: { status: 'ready' } } };
-  const view = await mount({ mode: 'developer', scopeKey: 'team-scope', developerView: 'graph' }, data);
+  // Keep the graph's WASM compilation pending while the dashboard mounts.
+  const { promise: layoutCompilation, resolve: startLayoutCompilation } = Promise.withResolvers();
+  const view = await mount({ mode: 'developer', scopeKey: 'team-scope', developerView: 'graph' }, data, {}, window => {
+    const compile = window.WebAssembly.compile;
+    window.WebAssembly.compile = async bytes => {
+      await layoutCompilation;
+      return compile(bytes);
+    };
+  });
   t.after(() => view.dom.window.close());
   const document = view.dom.window.document;
+  assert.equal(document.querySelector('.lazy-feature[aria-label="Issue 圖譜"]')?.getAttribute('aria-busy'), 'true');
+  startLayoutCompilation();
+  await view.waitFor(() => document.querySelector('.graph-node'), 'the partial graph renders after the layout module loads');
   assert.equal(document.querySelectorAll('.graph-node').length, 2);
   assert.equal(document.querySelectorAll('.graph-edge').length, 1);
   assert.match(document.querySelector('.graph-load-message.warning').textContent, /2 項圖譜資料未能完整載入/);
@@ -2941,7 +2952,7 @@ test('opens the Issue graph on demand, applies shared filters with one-hop conte
     boardIssueIds: { 31: [101], 32: [102] }, boardStatus: { 31: { status: 'ready' }, 32: { status: 'ready' }, 33: { status: 'ready' } }, errors: [], updatedAt: Date.now()
   };
   view.sendSnapshot(graphSnapshot);
-  await view.tick();
+  await view.waitFor(() => document.querySelector('.graph-node'), 'the initial graph renders after the layout module loads');
   assert.equal(document.querySelectorAll('.graph-node').length, 3);
   assert.equal(document.querySelector('.graph-node').getAttribute('tabindex'), '0');
   assert.equal(document.querySelector('.graph-node-focus-ring')?.getAttribute('aria-hidden'), 'true');
@@ -3016,7 +3027,7 @@ test('graph relation forms use scoped requests, retry reads without repeating wr
     project: graphSnapshot.projects[0], links: [], tasks: [], parentWorkItemId: 'gid://gitlab/WorkItem/101', taskTypeId: 'gid://gitlab/WorkItems::Type/5', canLink: true, canManageChildren: true
   };
   view.send({ type: 'issueRelations', requestId: firstLoad.requestId, connectedScope: 'team-scope', projectId: 1, issueIid: 1, data: firstData });
-  await view.tick();
+  await view.waitFor(() => document.querySelector('input[aria-label="新子工作標題"]'), 'the graph opens the relation editor');
   assert.ok(document.querySelector('input[aria-label="新子工作標題"]'));
   assert.ok(document.querySelector('input[aria-label="關聯 Issue 編號"]'));
 
@@ -3254,7 +3265,7 @@ test('applies scoped timer and Issue graph deltas while rejecting stale versions
     edges: [], boardIssueIds: { 31: [101] }, boardStatus: { 31: { status: 'ready' } }, errors: [], updatedAt: Date.now()
   };
   send({ type: 'issueGraphChanged', connectedScope: 'team-scope', version: 2, graph });
-  await view.tick();
+  await view.waitFor(() => document.querySelector('.graph-node title'), 'the graph delta renders after the layout module loads');
   assert.equal(document.querySelector('.graph-node title')?.textContent, 'Graph title v2');
   send({ type: 'issueGraphChanged', connectedScope: 'team-scope', version: 1, graph: { ...graph, nodes: [{ ...graph.nodes[0], title: 'Stale title' }] } });
   send({ type: 'timersChanged', instanceUserScope: 'another-user', version: 2, timers: [] });

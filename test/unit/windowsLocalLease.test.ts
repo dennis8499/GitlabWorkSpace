@@ -202,6 +202,38 @@ test('Windows forwards stdin, exit status and timeout under the same lease', win
   } finally { await lease.release(); }
 });
 
+test('Windows lease status waits for an in-progress guard update', windows, async t => {
+  const f = await fixture(t);
+  const lease = await acquire(f.directory);
+  assert.ok(lease.recovery);
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $guard = [IO.File]::Open($env:GLW_TEST_LEASE_GUARD, 'Open', 'ReadWrite', 'ReadWrite')
+    try {
+      $guard.Lock(0, 1)
+      [Console]::WriteLine('locked')
+      [void][Console]::ReadLine()
+    } finally { $guard.Dispose() }
+  `;
+  const holder = spawn(windowsLeasePowerShell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+    Buffer.from(script, 'utf16le').toString('base64')], {
+    env: { ...process.env, GLW_TEST_LEASE_GUARD: f.directory + '.v2-guard' }, windowsHide: true
+  });
+  const ended = once(holder, 'exit');
+  const lines = createInterface({ input: holder.stdout });
+  try {
+    assert.equal(await Promise.race([once(lines, 'line').then(([line]) => line), ended.then(() => undefined)]), 'locked');
+    const active = windowsLeaseActive(lease.recovery);
+    assert.equal(await Promise.race([active, sleep(150, 'waiting')]), 'waiting');
+    holder.stdin.end('\n');
+    assert.deepEqual(await ended, [0, null]);
+    assert.equal(await active, false);
+  } finally {
+    await stopFixture(holder, ended);
+    await lease.release();
+  }
+});
+
 test('Windows API drops a reused PID reservation while honoring the saved cooldown and sending once', windows, async t => {
   const f = await fixture(t);
   const endpoint = new URL('https://gitlab.example.test/api/v4/test');
