@@ -4,7 +4,7 @@ import test from 'node:test';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 import { webviewBundle } from './webview-bundle.mjs';
-const { html, script } = await webviewBundle('dashboard');
+const { html, mount: mountBundle } = await webviewBundle('dashboard');
 const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
 
 for (const profile of ['group', 'repository']) test(`CommitReviewer ${profile} Skills copy and CLI launch use the selected Repo and Issue references`, async t => {
@@ -83,7 +83,7 @@ async function mount(t, profile, saved, features, initialSnapshot = snapshot(pro
     })));
   }, getState: () => state,
     setState: value => { state = JSON.parse(JSON.stringify(value)); } });
-  dom.window.eval(script);
+  await mountBundle(dom.window);
   const tick = async () => {
     await new Promise(resolve => dom.window.requestAnimationFrame(() => dom.window.requestAnimationFrame(resolve)));
     await new Promise(resolve => setTimeout(resolve, 0));

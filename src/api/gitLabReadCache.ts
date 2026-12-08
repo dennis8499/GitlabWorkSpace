@@ -1,11 +1,5 @@
 import { withReadObservation, type ReadObservation } from './readObservation';
-
-interface CachedValue {
-  fetchedAt: number;
-  expiresAt: number;
-  value: unknown;
-  bytes: number;
-}
+import { hostWorkspaceCore } from '../wasm/host';
 
 interface PendingRead<T> {
   transportListeners: Set<(event: ReadObservation) => void>;
@@ -46,21 +40,21 @@ export function isAbortedRead(error: unknown, signal?: AbortSignal): boolean {
 
 /** Short-lived, bounded cache for read-only GitLab data and shared in-flight reads. */
 export class GitLabReadCache {
-  private readonly values = new Map<string, CachedValue>();
+  private readonly values: InstanceType<ReturnType<typeof hostWorkspaceCore>['GitLabReadValues']>;
   private readonly inFlight = new Map<string, PendingRead<unknown>>();
   private readonly handoffs = new Set<object>();
   private readonly orphaned = new Set<PendingRead<unknown>>();
-  private cachedBytes = 0;
 
   constructor(
     private readonly lifetimeMs = 60_000,
-    private readonly capacity = 256,
+    capacity = 256,
     private readonly now: () => number = Date.now,
     private readonly maxBytes = 32 * 1024 * 1024
   ) {
     if (!Number.isSafeInteger(lifetimeMs) || lifetimeMs <= 0) throw new RangeError('Cache lifetime must be positive.');
     if (!Number.isSafeInteger(capacity) || capacity <= 0) throw new RangeError('Cache capacity must be positive.');
     if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError('Cache byte capacity must be positive.');
+    this.values = new (hostWorkspaceCore().GitLabReadValues)(capacity, maxBytes);
   }
 
   get<T>(
@@ -72,16 +66,14 @@ export class GitLabReadCache {
     const lifetimeMs = options.lifetimeMs ?? this.lifetimeMs;
     if (!Number.isSafeInteger(lifetimeMs) || lifetimeMs <= 0) throw new RangeError('Cache lifetime must be positive.');
     if (signal?.aborted) return Promise.reject(abortedReadError());
-    this.expire();
-
-    if (!force) {
-      const cached = this.values.get(key);
+    if (force) this.values.expire(this.now());
+    else {
+      const cached = this.values.get(key, this.now());
       if (cached) {
-        this.values.delete(key);
-        this.values.set(key, cached);
+        const [value, fetchedAt, expiresAt] = cached;
         options.onResult?.('hit');
-        options.onRead?.({ dataSource: 'cache', fetchedAt: cached.fetchedAt, expiresAt: cached.expiresAt });
-        return Promise.resolve(cached.value as T);
+        options.onRead?.({ dataSource: 'cache', fetchedAt, expiresAt });
+        return Promise.resolve(value as T);
       }
     }
 
@@ -126,8 +118,8 @@ export class GitLabReadCache {
   }
 
   invalidate(key?: string): void {
-    if (key !== undefined) this.deleteValue(key);
-    else { this.values.clear(); this.cachedBytes = 0; }
+    if (key !== undefined) this.values.delete(key);
+    else this.values.clear();
     for (const [pendingKey, pending] of this.inFlight) {
       if (key === undefined || pendingKey === key) pending.invalidated = true;
     }
@@ -136,7 +128,7 @@ export class GitLabReadCache {
   invalidateWhere(matches: (key: string) => boolean): number {
     let invalidated = 0;
     for (const key of this.values.keys()) {
-      if (matches(key)) { this.deleteValue(key); invalidated++; }
+      if (matches(key)) { this.values.delete(key); invalidated++; }
     }
     for (const [key, pending] of this.inFlight) {
       if (matches(key)) { pending.invalidated = true; invalidated++; }
@@ -147,7 +139,6 @@ export class GitLabReadCache {
   clear(): void {
     this.cancelHandoffs();
     this.values.clear();
-    this.cachedBytes = 0;
     for (const pending of this.inFlight.values()) pending.controller.abort();
     this.inFlight.clear();
   }
@@ -163,14 +154,12 @@ export class GitLabReadCache {
     }, () => load(pending.controller.signal))).then((value) => {
       pending.fetchedAt = this.now();
       if (storeValue && !pending.controller.signal.aborted && !pending.invalidated && this.inFlight.get(key) === pending) {
-        this.deleteValue(key);
+        this.values.delete(key);
         const bytes = estimateCacheBytes(value, this.maxBytes) + key.length * 2;
         // Oversized values still reach their subscribers, but cannot evict the entire
         // cache or turn a bounded entry count into unbounded retained memory.
         if (bytes <= this.maxBytes) {
-          this.values.set(key, { value, bytes, fetchedAt: pending.fetchedAt, expiresAt: pending.fetchedAt + lifetimeMs });
-          this.cachedBytes += bytes;
-          while (this.values.size > this.capacity || this.cachedBytes > this.maxBytes) this.deleteValue(this.values.keys().next().value!);
+          this.values.store(key, value, pending.fetchedAt, lifetimeMs, bytes);
         }
       }
       return value;
@@ -208,16 +197,6 @@ export class GitLabReadCache {
       signal?.addEventListener('abort', onAbort, { once: true });
       pending.promise.then((value) => { finish(false); resolve(value); }, (error: unknown) => { finish(false); reject(error); });
     });
-  }
-
-  private expire(): void {
-    const now = this.now();
-    for (const [key, entry] of this.values) if (entry.expiresAt <= now) this.deleteValue(key);
-  }
-
-  private deleteValue(key: string): void {
-    const entry = this.values.get(key);
-    if (entry) { this.cachedBytes -= entry.bytes; this.values.delete(key); }
   }
 }
 

@@ -15,11 +15,18 @@ import { disposeNativeDocuments } from './git/nativeDocuments';
 import { OperationTracker, operationLabels } from './workspace/operations';
 import { OperationReceiptFileStore } from './workspace/operationReceiptStore';
 import { cleanupLegacyLogs } from './storage/legacyLogs';
+import { hostWorkspaceCore } from './wasm/host';
 
 let activeOperations: OperationTracker | undefined;
 let shutdownCliTerminals: (() => Promise<void>) | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<unknown> {
+  try {
+    hostWorkspaceCore();
+  } catch (error) {
+    void vscode.window.showErrorMessage('無法載入 GitLab Workspace 的 WASM 模組。請重新安裝擴充套件。');
+    throw error;
+  }
   context.subscriptions.push({ dispose: disposeNativeDocuments });
   const testMode = context.extensionMode === vscode.ExtensionMode.Test;
   const notifications = new NotificationCenter();

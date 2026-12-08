@@ -47,6 +47,41 @@ test('duplicate request IDs execute once and resource conflicts do not launch a 
   assert.equal(calls, 1); assert.equal(messages.at(-1)?.status, 'succeeded');
 });
 
+test('confirming a receipt lookup failure cannot unlock a different running write', async () => {
+  const tracker = new OperationTracker(undefined, {
+    store: {
+      async get(id) {
+        if (id === 'unreadable') throw new Error('receipt bucket offline');
+        return undefined;
+      },
+      async save() {}
+    }
+  });
+  let finish!: () => void;
+  let entered!: () => void;
+  const running = new Promise<void>(resolve => { entered = resolve; });
+  const first = tracker.run({ ...state('first'), kind: 'write' }, () => new Promise<void>(resolve => {
+    finish = resolve;
+    entered();
+  }));
+  await running;
+  try {
+    await tracker.run({ ...state('unreadable'), kind: 'write' }, async () => assert.fail('unknown receipt must block execution'));
+    assert.equal(tracker.get('unreadable')?.effect, 'unknown');
+    tracker.resolveUnknown('unreadable', { effect: 'none', error: undefined });
+    assert.equal(tracker.get('unreadable')?.error, undefined);
+    await tracker.run({ ...state('conflict'), kind: 'write' }, async () => assert.fail('first write still owns the resource'));
+    assert.equal(tracker.get('conflict')?.effect, 'none');
+    assert.equal(tracker.get('first')?.status, 'running');
+  } finally {
+    finish();
+    await first;
+  }
+  let nextRan = false;
+  await tracker.run({ ...state('next'), kind: 'write' }, async () => { nextRan = true; });
+  assert.equal(nextRan, true);
+});
+
 test('failure permits an explicit retry, cancellation stays separate, and scopes isolate receipts', async () => {
   const messages: WorkspaceOperationState[] = [], tracker = new OperationTracker(value => messages.push(value));
   await assert.rejects(tracker.run(state('fail'), async () => { throw new Error('integrity changed'); }), /integrity/);

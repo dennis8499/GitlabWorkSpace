@@ -42,7 +42,7 @@ const instrumentation = String.raw`(() => {
       return { ...result, position: getComputedStyle(row).position, height: parseFloat(getComputedStyle(row.parentElement).height), rows: document.querySelectorAll('.work-row').length };
     }
     if (action === 'git') {
-      await wait(() => document.querySelector('.git-ref-dot'));
+      await wait(() => document.querySelector('.git-ref-dot') && document.querySelector('.git-commit-graph path'));
       const root = document.querySelector('.git-workbench'), handle = document.querySelector('.git-left-resizer');
       const width = () => parseFloat(getComputedStyle(root).getPropertyValue('--git-left-width'));
       const before = width();
@@ -51,6 +51,7 @@ const instrumentation = String.raw`(() => {
       window.dispatchEvent(new PointerEvent('pointerup', { clientX: 340, pointerId: 1 }));
       await wait(() => width() !== before);
       return { ...result, before, after: width(), color: getComputedStyle(document.querySelector('.git-ref-dot')).backgroundColor,
+        graphPath: document.querySelector('.git-commit-graph path').getAttribute('d'),
         spacerHeight: parseFloat(getComputedStyle(document.querySelector('.git-list-spacer')).height) };
     }
     if (action === 'graph') {
@@ -177,7 +178,7 @@ suite('Production Webview CSP without GitLab credentials', function () {
       const list = await inspect('list'); assert.equal(list.position, 'absolute'); assert.ok(list.height > 1000); assert.ok(list.rows < issues.length);
       snapshot.activeMode = 'git'; await post({ type: 'snapshot', snapshot });
       const layout = await inspect('git'); assert.equal(layout.after, layout.before + 40); assert.ok(layout.spacerHeight > 0);
-      assert.ok(layout.color !== 'rgba(0, 0, 0, 0)'); assert.deepEqual(layout.violations, []);
+      assert.ok(layout.color !== 'rgba(0, 0, 0, 0)'); assert.match(layout.graphPath, /^M \d+ \d+ C /); assert.deepEqual(layout.violations, []);
       snapshot.activeMode = 'developer'; await post({ type: 'snapshot', snapshot });
       const graph = await inspect('graph'); assert.ok(graph.workers > 0); assert.equal(graph.positions, 4000); assert.deepEqual(graph.violations, []);
       assert.ok(graph.color !== 'rgba(0, 0, 0, 0)');

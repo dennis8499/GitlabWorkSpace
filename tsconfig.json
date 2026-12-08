@@ -16,5 +16,6 @@
     "types": ["node", "mocha"]
   },
   "include": ["src/**/*.ts", "test/**/*.ts"],
-  "exclude": ["test/overlays/**"]
+  "exclude": ["test/overlays/**", "src/webview/workspaceCore.ts", "src/webview/gitCore.ts",
+    "src/webview/domainActions.ts", "src/webview/projectUiState.ts", "src/webview/issueGraphLayout.ts", "src/webview/issueGraphLayoutWorker.ts"]
 }

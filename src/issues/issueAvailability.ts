@@ -1,4 +1,4 @@
-import type { ActionAvailability } from '../api/actionAvailability';
+import type { ActionAvailability } from '../api/actionAvailabilityProtocol';
 import type { GitLabCapabilityDiagnostic } from '../api/graphqlCapabilities';
 import type { IssueCapability, IssueDetailData } from './protocol';
 

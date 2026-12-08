@@ -5,12 +5,14 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { GitLabApiError, GitLabAttachmentBrowserRequiredError, GitLabConflictError, type GitLabWorkItemScope, type IssueCreateInput, type IssueUpdateInput } from '../api/gitLabClient';
 import { resolveProjectAttachment, type GitLabAttachmentOptions } from '../api/attachments';
-import { checkPermissionAvailability, issueDeleteAvailability, type ActionAvailability } from '../api/actionAvailability';
+import { checkPermissionAvailability, issueDeleteAvailability } from '../api/actionAvailability';
+import type { ActionAvailability } from '../api/actionAvailabilityProtocol';
 import { issueFeatureAvailability, issueAvailabilityFlags } from './issueAvailability';
 import { sanitizeDiagnostic, sanitizeFeedbackDiagnostics } from '../logging/diagnosticText';
 import { timeEntryTimestamp } from '../api/timeEntry';
 import type { GitLabIssue, GitLabLabel, GitLabMember, GitLabMilestone, GitLabProject } from '../api/types';
 import { groupProjectsPageReadKey } from '../api/gitLabReadKeys';
+import { hostWorkspaceCore } from '../wasm/host';
 import { IssuePageStore, issueQueryDigest } from './issuePageStore';
 import type { GitLabSession } from '../connection/session';
 import type { IssueDetailData, IssueDetailSection, IssueDetailSectionStatus, IssueFormOptions, IssueFormOptionSection, IssueReadState, IssuePanelRequest, IssuePanelResponse, IssueRelationAction, IssueRelationsData, IssueTask, IssueTimelog } from './protocol';
@@ -615,7 +617,7 @@ export class IssuePanels implements vscode.Disposable {
     if (preferred && !projects.some(project => project.id === preferred.id)) {
       const project = await client.getProject(preferred.id);
       if (version !== this.navigationVersion || signal.aborted) return;
-      if (!project.path_with_namespace.startsWith(group.full_path + '/')) throw new IssueValidationError('Project is outside the selected group.');
+      if (!hostWorkspaceCore().gitLabNamespaceInGroup(project.path_with_namespace, group.full_path)) throw new IssueValidationError('Project is outside the selected group.');
       this.creationProjects.set(project.id, project);
       projects = [project, ...projects]; first = project;
     }
@@ -676,7 +678,7 @@ export class IssuePanels implements vscode.Disposable {
     if (signal?.aborted || scope !== JSON.stringify([this.session.connectionEpoch, this.session.baseUrl, this.session.selectedGroup?.id])) {
       throw Object.assign(new Error('The creation project changed.'), { name: 'AbortError' });
     }
-    if (project.id !== projectId || !group.full_path || !project.path_with_namespace.startsWith(group.full_path + '/')) {
+    if (project.id !== projectId || !hostWorkspaceCore().gitLabNamespaceInGroup(project.path_with_namespace, group.full_path)) {
       throw new IssueValidationError('Project is outside the selected group.');
     }
     this.creationProjects.set(projectId, project);
@@ -693,7 +695,7 @@ export class IssuePanels implements vscode.Disposable {
     const project = this.mode === 'detail' && this.lastSnapshot?.type === 'detailData' && this.lastSnapshot.data.issue.id === this.issue?.id
       ? this.lastSnapshot.data.project : await this.resolveCreationProject(projectId, signal);
     const group = this.session.selectedGroup;
-    if (project.id !== projectId || !group?.full_path || !project.path_with_namespace.startsWith(group.full_path + '/')) throw new IssueValidationError('Attachment is outside the selected group.');
+    if (project.id !== projectId || !hostWorkspaceCore().gitLabNamespaceInGroup(project.path_with_namespace, group?.full_path)) throw new IssueValidationError('Attachment is outside the selected group.');
     return { projectId, projectPath: project.path_with_namespace, serverVersion: this.session.metadata?.version };
   }
 

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHostOperationReplica } from '../../src/wasm/host';
 import { ActionController } from '../../src/workspace/actionController';
 import { describeAction, effectiveOperationScope, gitActionKinds, isLocalWorkspaceAction, issueActionKinds, issueInvokeKinds, workspaceActionKinds } from '../../src/workspace/actionPolicy';
 import { OperationTracker, type WorkspaceOperationState } from '../../src/workspace/operations';
 
 function setup() {
-  const sent: any[] = [], actions = new ActionController(request => sent.push(request));
+  const sent: any[] = [], actions = new ActionController(request => sent.push(request), createHostOperationReplica);
   actions.setContext({ scopeRevision: 'a', accountKey: 'account', rootKey: 'C:/repo' });
   return { actions, sent };
 }

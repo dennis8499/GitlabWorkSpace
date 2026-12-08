@@ -7,9 +7,9 @@ export const browserSharedModules = [
   'src/connection/connectionState.ts',
   'src/connection/accountProtocol.ts',
   'src/notifications/notificationProtocol.ts',
-  'src/git/gitDiffSelection.ts', 'src/git/gitGraphLayout.ts', 'src/git/gitProtocol.ts', 'src/issues/builtInIssueTemplates.ts',
+  'src/git/gitProtocol.ts', 'src/issues/builtInIssueTemplates.ts',
   'src/workspace/actionController.ts', 'src/workspace/actionPolicy.ts', 'src/workspace/bmadEntrypoints.ts',
-  'src/workspace/bmadGuide.ts', 'src/workspace/bmadKit.ts', 'src/workspace/issueGraph.ts', 'src/workspace/operations.ts',
+  'src/workspace/bmadGuide.ts', 'src/workspace/bmadKit.ts', 'src/workspace/issueGraph.ts', 'src/workspace/operationProtocol.ts',
   'src/workspace/outputStyle.ts', 'src/workspace/repositorySelection.ts', 'src/workspace/reviewLaunchProtocol.ts',
   'src/workspace/reviewSessionProtocol.ts', 'src/workspace/workflowKitCompatibility.ts', 'src/workspace/workflowKitVersion.ts',
   'src/workspace/workflowNavigation.ts', 'src/workspace/workspaceCapabilities.ts', 'src/workspace/workspaceProtocol.ts'

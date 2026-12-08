@@ -1,12 +1,10 @@
 /** Shared read keys keep loads and write invalidation in the same namespace. */
 import { createHash } from 'node:crypto';
+import { hostWorkspaceCore } from '../wasm/host';
 
 /** Low-churn inventories/options outlive the dynamic Issue and MR state. */
 export function gitLabReadLifetimeMs(key: string): number {
-  if (/^project\/\d+\/immutable-file\//.test(key)) return 300_000;
-  if (/^group\/\d+\/(?:project-search|verified-mr-diff)(?:\/|$)/.test(key)) return 300_000;
-  return /^group\/\d+\/(?:projects|milestones)(?:\/|$)/.test(key) ||
-    /^project\/\d+\/(?:members|labels|milestones|templates|template-names)(?:\/|$)/.test(key) ? 300_000 : 60_000;
+  return hostWorkspaceCore().gitLabReadLifetimeMs(key);
 }
 
 export function groupProjectsPageReadKey(groupId: number, cursor?: string): string {

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHostOperationReplica } from '../../src/wasm/host';
 import { ActionController } from '../../src/workspace/actionController';
 import { dispatchWithFeedback, reportLocalFeedback } from '../../src/webview/notificationFeedback';
 
 test('blocked feedback is published once and preserves inline text without sending another action', () => {
   const requests: any[] = [], inline: string[] = [];
-  const actions = new ActionController(request => requests.push(request));
+  const actions = new ActionController(request => requests.push(request), createHostOperationReplica);
   actions.setContext({ scopeRevision: 'accounts', scopeEpoch: 3 });
   dispatchWithFeedback(actions, { type: 'addAccount', accountId: 'first' });
   const result = dispatchWithFeedback(actions, { type: 'addAccount', accountId: 'second' },
@@ -21,7 +22,7 @@ test('blocked feedback is published once and preserves inline text without sendi
 
 test('successful and joined dispatches do not generate local feedback or republish Host results', () => {
   const requests: any[] = [];
-  const actions = new ActionController(request => requests.push(request));
+  const actions = new ActionController(request => requests.push(request), createHostOperationReplica);
   const request = { type: 'copy', text: 'content' };
   assert.equal(dispatchWithFeedback(actions, request).status, 'started');
   assert.equal(dispatchWithFeedback(actions, request).status, 'joined');

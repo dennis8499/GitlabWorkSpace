@@ -1,5 +1,6 @@
 node_modules/
 out/
+target/
 dist/
 .vscode-test/
 .gitlab-workspace-validation/

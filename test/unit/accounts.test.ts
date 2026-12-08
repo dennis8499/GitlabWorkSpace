@@ -119,6 +119,18 @@ test('active selections belong to a workspace while account metadata is shared',
   assert.equal(reopened.session.activeAccountId, original.session.activeAccountId);
 });
 
+test('keeps a verified legacy account when its stored Group metadata is malformed', async () => {
+  const { global, workspace, secrets } = fixture();
+  const baseUrl = 'https://gitlab.example.test';
+  const account = { id: accountId(baseUrl, 7), baseUrl, userId: 7, name: 'Saved', username: 'saved', needsLogin: false };
+  await global.update(ACCOUNTS_KEY, [
+    { ...account, group: { id: 'old-value', fullPath: 'team' } },
+    { ...account, id: accountId(baseUrl, 8) }
+  ]);
+  const store = new AccountStore(global, secrets as unknown as SecretStorage, workspace);
+  assert.deepEqual(store.list(), [account]);
+});
+
 test('migrates legacy data durably, retries interrupted migration and preserves credentials on failure', async () => {
   const global = new State(), workspace = new State(), secrets = new Secrets();
   await global.update('gitlabWorkspace.baseUrl', 'https://gitlab.example.test/');

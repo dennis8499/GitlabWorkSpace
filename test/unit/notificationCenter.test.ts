@@ -42,16 +42,22 @@ test('operation notifications retain their origin destination and snapshots do n
   assert.deepEqual(center.snapshot().items[0].target, { kind: 'issue', projectId: 3, iid: 4 });
 });
 
-test('quiet read receipts do not accumulate and state transition deduplication remains bounded', () => {
+test('quiet read receipts stay invisible and state deduplication retains the last 2000 transitions', () => {
   const center = new NotificationCenter();
   for (let index = 0; index < 2500; index++) {
     center.recordOperation({ requestId: String(index), scopeRevision: 'scope', resourceKey: 'read', action: 'read', label: 'Read',
       phase: 'Done', status: 'succeeded', startedAt: index, notify: false });
+  }
+  assert.equal(center.snapshot().items.length, 0);
+  for (let index = 0; index < 2500; index++) {
     center.publishState(String(index), { message: 'Warning ' + index });
   }
-  const data = center as unknown as { operationOutcomes: Map<string, unknown>; publishedStates: Map<string, unknown> };
-  assert.equal(data.operationOutcomes.size, 0);
-  assert.ok(data.publishedStates.size <= 2000);
+  const revision = center.snapshot().revision;
+  center.publishState('500', { message: 'Warning 500' });
+  assert.equal(center.snapshot().revision, revision, 'the oldest retained transition is still deduplicated');
+  center.publishState('499', { message: 'Warning 499' });
+  assert.equal(center.snapshot().revision, revision + 1, 'the preceding transition was evicted');
+  assert.deepEqual(center.snapshot().items[0].messages, ['Warning 499']);
 });
 
 test('a disposed notification consumer cannot turn a successful operation into a failure', () => {

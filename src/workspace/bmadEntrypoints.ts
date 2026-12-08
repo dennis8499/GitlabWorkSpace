@@ -95,23 +95,20 @@ export type BmadEntryId = typeof BMAD_ENTRIES[number]['id'];
 export type BmadQuickOperation = typeof BMAD_QUICK_OPERATIONS[number]['id'];
 
 export function bmadEntry(id: string) { return BMAD_ENTRIES.find(entry => entry.id === id); }
-export function bmadEntrySkills(snapshot: BmadWorkflowSnapshot, id: BmadEntryId): string[] {
-  return (bmadEntry(id)?.skills as readonly string[] ?? []).filter(skill => snapshot.codex.skills.includes(skill));
+
+type AutoBuildState = BmadWorkflowSnapshot['autoBuild'];
+
+export interface BmadEntrypointBindings {
+  bmadAutoBuildIssue(state: AutoBuildState): string | undefined;
+  bmadEntrySkills(installed: string[], candidates: readonly string[]): string[];
+  bmadRequestSkill(installed: string[], entry: ReturnType<typeof bmadEntry>, request: BmadCommandRequest, autoBuild: AutoBuildState): string;
 }
-export function bmadAutoBuildIssue(snapshot: BmadWorkflowSnapshot): string | undefined {
-  return snapshot.autoBuild?.state === 'ready' && snapshot.autoBuild.synchronousSubagents && snapshot.autoBuild.gitSandbox === 'verified'
-    ? undefined : snapshot.autoBuild?.reason?.trim() || 'Build Auto 需要已驗證的同步子代理與 sandbox 本機 Git 提交能力；目前請使用一般 Build。';
-}
-/** Resolve only the router; native candidates are loaded just in time by that entry. */
-export function bmadRequestSkill(snapshot: BmadWorkflowSnapshot, request: BmadCommandRequest): string {
-  if (request.command !== 'entry') return request.command === 'task' ? (snapshot.codex.skills.includes('wk-goal') ? 'wk-goal' : 'bmad') : request.skill ?? '';
-  const entry = bmadEntry(request.entry ?? '');
-  if (!entry) throw new Error('找不到此 BMAD 入口，請重新選擇。');
-  if (!snapshot.codex.skills.includes('wk-' + entry.id)) throw new Error('此專案尚未安裝 BMAD 簡化入口，請更新 WorkflowKit。');
-  const candidates = bmadEntrySkills(snapshot, entry.id);
-  if (!candidates.length) throw new Error('外部 BMAD 尚未提供此入口所需的能力。');
-  if (request.nativeSkill && (!candidates.includes(request.nativeSkill) || request.nativeSkill === 'bmad-build-auto' && bmadAutoBuildIssue(snapshot))) {
-    throw new Error(request.nativeSkill === 'bmad-build-auto' ? bmadAutoBuildIssue(snapshot) ?? 'Build Auto 尚未準備完成。' : '所選能力不屬於此入口或尚未安裝。');
-  }
-  return 'wk-' + entry.id;
+
+export function bmadEntrypointPolicy(bindings: BmadEntrypointBindings) {
+  return {
+    bmadAutoBuildIssue: (snapshot: BmadWorkflowSnapshot) => bindings.bmadAutoBuildIssue(snapshot.autoBuild),
+    bmadEntrySkills: (snapshot: BmadWorkflowSnapshot, id: BmadEntryId) => bindings.bmadEntrySkills(snapshot.codex.skills, bmadEntry(id)?.skills ?? []),
+    bmadRequestSkill: (snapshot: BmadWorkflowSnapshot, request: BmadCommandRequest) =>
+      bindings.bmadRequestSkill(snapshot.codex.skills, bmadEntry(request.entry ?? ''), request, snapshot.autoBuild)
+  };
 }

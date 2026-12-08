@@ -126,6 +126,18 @@ test('resource lifetimes expire independently and derived assemblies retain no d
   assert.equal(inventory, 2, 'derived assemblies reuse retained pages');
 });
 
+test('WASM retention preserves JavaScript string keys and keeps the original cached value', async () => {
+  const cache = new GitLabReadCache();
+  const first = { bytes: new Uint8Array([0, 255]) };
+  const second = { bytes: new Uint8Array([13, 10]) };
+  assert.equal(await cache.get('\ud800', async () => first), first);
+  assert.equal(await cache.get('\ud801', async () => second), second);
+  assert.equal(await cache.get('\ud800', async () => second), first);
+  assert.equal(cache.invalidateWhere(key => key === '\ud801'), 1);
+  assert.equal(await cache.get('\ud800', async () => second), first);
+  assert.equal(await cache.get('\ud801', async () => first), first);
+});
+
 test('navigation handoff joins a cancelled consumer and hide cancels unreplaced work immediately', async () => {
   const cache = new GitLabReadCache();
   let requests = 0, aborts = 0;

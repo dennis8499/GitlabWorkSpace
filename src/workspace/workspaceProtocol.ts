@@ -9,7 +9,7 @@ import type { WorkflowKitPolicy } from './workflowKitPolicy';
 import type { GroupWorkspaceMatch } from './workspaceEnvironmentProtocol';
 import type { WorkspaceCapabilities } from './workspaceCapabilities';
 import type { ProjectRootContext } from './projectRootProtocol';
-import type { OperationSnapshot, WorkspaceOperationState } from './operations';
+import type { OperationSnapshot, WorkspaceOperationState } from './operationProtocol';
 import type { NotificationRequest, NotificationSnapshot } from '../notifications/notificationProtocol';
 import type { RepositoryScanState, ScannedRepository } from '../git/repositoryScanProtocol';
 import type { BmadCommandRequest, BmadWorkflowSnapshot } from './bmadProtocol';
@@ -17,15 +17,6 @@ import type { BmadEnvironmentCheck } from './bmadEnvironmentProtocol';
 
 export type WorkspaceMode = 'dashboard' | 'clone' | 'sa' | 'bmad' | 'developer' | 'reviewer' | 'git';
 
-/** Older versions persisted modes that no longer have a workspace page. */
-export function normalizeWorkspaceMode(value: unknown): WorkspaceMode {
-  switch (value) {
-    case 'dashboard':
-    case 'clone': case 'sa': case 'bmad': case 'developer': case 'reviewer': case 'git': return value;
-    case 'admin': return 'developer';
-    default: return 'dashboard';
-  }
-}
 export type AnalysisIntent = 'requirements' | 'audit';
 export type TimerPhase = 'running' | 'paused' | 'ready' | 'sending' | 'posted' | 'uncertain' | 'needs-review';
 export type ToolSource = 'gitea' | 'github';
@@ -112,7 +103,7 @@ export type BranchFreshness =
 export interface MergeRequestDetail {
   diffVersionId?: number;
   request: GitLabMergeRequest;
-  mergeAvailability?: import('../api/actionAvailability').ActionAvailability;
+  mergeAvailability?: import('../api/actionAvailabilityProtocol').ActionAvailability;
   sourceProject?: GitLabProject;
   diffs: GitLabMergeRequestDiff[];
   discussions: GitLabIssueDiscussion[];

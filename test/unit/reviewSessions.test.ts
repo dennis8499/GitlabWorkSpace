@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readReviewSessions, readReviewJob, readVerifiedReviewPublication, cancelReviewSession, reviewSessionScript, invalidateReviewSync, withReviewSyncInvalidation, sharedReviewCacheRoot, sharedReviewCacheV2Root, resolveReviewRuntime, defaultReviewRuntime, invalidateReviewAuth } from '../../src/workspace/reviewSessions';
 import { workspaceActionKinds, describeAction } from '../../src/workspace/actionPolicy';
-import { reviewSessionActions } from '../../src/workspace/reviewSessionProtocol';
+import { reviewSessionActions } from '../../src/workspace/reviewSessionPolicy';
 import { reviewRunnerRuntime, reviewRunnerWritableRoots } from '../../src/workspace/reviewLaunch';
 
 async function fixture(t: test.TestContext) {

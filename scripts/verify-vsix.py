@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
 VSIX_PATH = ROOT / 'dist' / f"{MANIFEST['name']}-{MANIFEST['version']}.vsix"
 RUNTIME_RESOURCES = tuple(json.loads(Path(__file__).with_name('vsix-runtime-resources.json').read_text(encoding='utf-8')))
+HOST_WASM = ('out/wasm/workspace_core.js', 'out/wasm/workspace_core_bg.wasm')
+WASM_HEADER = b'\x00asm\x01\x00\x00\x00'
 
 
 def verify_webview_dependencies(archive: zipfile.ZipFile) -> None:
@@ -28,13 +30,19 @@ def verify_webview_dependencies(archive: zipfile.ZipFile) -> None:
     if len(entries) != 1:
         raise ValueError('Webview manifest requires one dashboard entry')
     visited = set()
+    wasm_assets = set()
 
     def asset(name):
         if not isinstance(name, str) or not name or any(char in name for char in '\\:?#\0') or any(part in ('', '.', '..') for part in name.split('/')):
             raise ValueError('Unsafe Webview asset path')
         relative = prefix + name
-        if archive.read('extension/' + relative) != (ROOT / relative).read_bytes():
+        packaged = archive.read('extension/' + relative)
+        if packaged != (ROOT / relative).read_bytes():
             raise ValueError('Missing or stale packaged Webview dependency: ' + name)
+        if name.endswith('.wasm'):
+            if not packaged.startswith(WASM_HEADER):
+                raise ValueError('Invalid packaged WebAssembly module: ' + name)
+            wasm_assets.add(name)
 
     def visit(key):
         if key in visited:
@@ -55,6 +63,32 @@ def verify_webview_dependencies(archive: zipfile.ZipFile) -> None:
                     asset(value)
 
     visit(entries[0])
+    if not {'workspace_core_bg.wasm', 'git_graph_view_bg.wasm', 'account_panel_view_bg.wasm',
+            'issue_panel_view_bg.wasm', 'issue_graph_layout_bg.wasm', 'codex_runs_view_bg.wasm'}.issubset(wasm_assets):
+        raise ValueError('The packaged dashboard is missing a required WebAssembly dependency')
+
+
+def verify_host_wasm(archive: zipfile.ZipFile) -> None:
+    with tempfile.TemporaryDirectory(prefix='gitlab-workspace-host-wasm-') as temporary:
+        root = Path(temporary)
+        for name in HOST_WASM:
+            data = archive.read('extension/' + name)
+            if data != (ROOT / name).read_bytes():
+                raise ValueError('Missing or stale packaged Host dependency: ' + name)
+            (root / Path(name).name).write_bytes(data)
+        script = """
+const assert = require('node:assert/strict');
+const core = require(process.argv[1]);
+assert.equal(core.abiVersion(), 1);
+assert.equal(core.normalizeWorkspaceMode('admin'), 'developer');
+assert.deepEqual(core.layoutGitGraph([]), { rows: [], lanes: 1 });
+assert.equal(core.parseTimeEntryDuration('1h30m'), 5400);
+assert.equal(new core.IssueTimerState().list().length, 0);
+"""
+        result = subprocess.run(['node', '-e', script, str(root / Path(HOST_WASM[0]).name)],
+                                cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        if result.returncode:
+            raise ValueError('Packaged Host WASM could not be loaded: ' + result.stderr[-4000:])
 
 def verify_bmad_parsers(archive: zipfile.ZipFile) -> None:
     """Resolve parsers from the delivered extension, independently of this checkout."""
@@ -138,6 +172,7 @@ def main():
             if archive.read('extension/' + name) != (ROOT / name).read_bytes():
                 raise ValueError('Missing or stale packaged resource: ' + name)
         verify_webview_dependencies(archive)
+        verify_host_wasm(archive)
         forbidden = ('extension/.agents/', 'extension/.codex/', 'extension/.aws/',
                      'extension/resources/sidebar-webview/', 'extension/resources/offline-tools/', 'extension/resources/workflow-kit/',
                      'extension/.github/', 'extension/scripts/', 'extension/test/', 'extension/.npm-cache/')

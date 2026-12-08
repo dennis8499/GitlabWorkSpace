@@ -5,7 +5,8 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { commitReviewRuntime, readInstalledCommitReviewer } from '../../src/workspace/commitReviewer';
-import { buildSkillGuidePrompt, canCopySkillPrompt, getSkillGuideCard, restoreSkillGuideState } from '../../src/webview/skillsGuideData';
+import { canCopySkillPrompt, getSkillGuideCard, restoreSkillGuideState } from '../../src/webview/skillsGuideData';
+import { buildSkillGuidePrompt } from '../../src/workspace/skillGuideCommands';
 import { isWorkspaceRequest } from '../../src/workspace/workspaceRequestValidation';
 
 const repo = 'C:/工作區 with spaces/service';

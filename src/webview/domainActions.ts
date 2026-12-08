@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ActionController } from '../workspace/actionController';
-import type { WorkspaceOperationState } from '../workspace/operations';
+import type { ActionController } from '../workspace/actionController';
+import { createActionController } from './workspaceCore';
+import type { WorkspaceOperationState } from '../workspace/operationProtocol';
 
 /** Each webview owns a controller; embedded panels use their workspace's controller. */
 export function useDomainActions(
@@ -15,7 +16,7 @@ export function useDomainActions(
   filter.current = matches;
   const local = useRef<ActionController>();
   if (!local.current) {
-    local.current = new ActionController(request => sender.current(request));
+    local.current = createActionController(request => sender.current(request));
     local.current.setContext({ scopeRevision });
   }
   const actions = shared ?? local.current;

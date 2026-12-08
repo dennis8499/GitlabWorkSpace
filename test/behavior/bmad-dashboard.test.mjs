@@ -5,7 +5,7 @@ import { describeAction } from '../../out/src/workspace/actionPolicy.js';
 import { bmadUiSnapshot, bmadWorkspaceSnapshot } from '../fixtures/bmad-ui.mjs';
 import { webviewBundle } from './webview-bundle.mjs';
 
-const { html, script } = await webviewBundle('dashboard');
+const { html, mount: mountBundle } = await webviewBundle('dashboard');
 const copy = value => JSON.parse(JSON.stringify(value));
 const requestShape = ({ operationId, operationScope, hostSessionId, scopeEpoch, projectRevision, ...request }) => copy(request);
 
@@ -27,7 +27,7 @@ async function mount(t, initial = bmadWorkspaceSnapshot(), saved = { mode: 'bmad
   } });
   const tick = async () => { await new Promise(resolve => dom.window.requestAnimationFrame(() => dom.window.requestAnimationFrame(resolve))); };
   const sendSnapshot = async snapshot => { dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'snapshot', snapshot } })); await tick(); };
-  dom.window.eval(script); await tick();
+  await mountBundle(dom.window); await tick();
   assert.equal(requests[0]?.type, 'ready');
   await sendSnapshot(initial); await tick();
   const document = dom.window.document;

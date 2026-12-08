@@ -41,7 +41,7 @@ try {
     mkdir(path.join(profile, 'User'), { recursive: true })]);
   // Install the prepared production tree as an ordinary extension. Development
   // hosts and @vscode/test-electron disable trust and cannot prove this contract.
-  for (const name of ['package.json', 'out/src', 'resources', 'node_modules/yaml', 'node_modules/@iarna/toml', 'node_modules/smol-toml']) {
+  for (const name of ['package.json', 'out/src', 'out/wasm', 'resources', 'node_modules/yaml', 'node_modules/@iarna/toml', 'node_modules/smol-toml']) {
     await cp(path.join(root, name), path.join(delivered, name), { recursive: true });
   }
   await writeFile(path.join(profile, 'User/settings.json'), JSON.stringify({

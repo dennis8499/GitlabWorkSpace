@@ -1,7 +1,6 @@
 import type { ReviewerCapabilities, ReviewerSessionCapabilities } from '../workspace/reviewSessionProtocol';
 import { buildCommitGuidePrompt, commitGuideCards, validCommitInputs, type CommitGuideContext } from './commitGuideData';
 import { withOutputStyle } from '../workspace/outputStyle';
-import { normalizeProjectRoot } from './projectUiState';
 import { installedReviewerIdentity, workflowKitRunnerIdentity, type InstalledReviewerBinding } from '../workspace/reviewSessionProtocol';
 import { reviewLaunchCommand, type ReviewLaunchBinding } from '../workspace/reviewLaunchProtocol';
 import {
@@ -106,15 +105,20 @@ export function legacyWikiInputs(inputs: SkillGuideInputValues): WikiGuideInputV
   return Object.fromEntries(Object.entries(inputs).filter(([key]) => ids.has(key.split('.')[0])));
 }
 
-/** Saved names are accepted only when they identify one current workspace Repo. */
-export function resolveReviewerRepository<T extends { name: string; path: string }>(input: string, repositories: readonly T[]): T | undefined {
-  const key = normalizeProjectRoot;
-  const requested = input.trim();
-  if (!requested) return undefined;
-  const paths = repositories.filter(repo => key(repo.path) === key(requested));
-  if (paths.length) return paths.length === 1 ? paths[0] : undefined;
-  const names = repositories.filter(repo => repo.name === requested);
-  return names.length === 1 ? names[0] : undefined;
+type ReviewRepository = { name: string; path: string };
+type ResolveRepository = <T extends ReviewRepository>(input: string, repositories: readonly T[]) => T | undefined;
+
+export function skillGuideCommands(select: (input: string, repositories: readonly ReviewRepository[]) => number | undefined) {
+  /** Saved names are accepted only when they identify one current workspace Repo. */
+  const resolveReviewerRepository: ResolveRepository = (input, repositories) => {
+    const index = select(input, repositories);
+    return index === undefined ? undefined : repositories[index];
+  };
+  return {
+    resolveReviewerRepository,
+    buildSkillGuidePrompt: (card: SkillGuideCard, inputs: SkillGuideInputValues, context: SkillGuideContext) =>
+      buildSkillGuidePrompt(card, inputs, context, resolveReviewerRepository)
+  };
 }
 
 export function buildSkillGuideContext(card: SkillGuideCard, context: SkillGuideContext): string {
@@ -160,13 +164,13 @@ export function isExplicitBranch(input: string): boolean {
     && !/^[/-]|[\s\x00-\x20\x7f~^:?*[\\]|\.\.|@\{|\/\/|\/$|\.lock$|\.$/.test(branch);
 }
 
-export function buildSkillGuidePrompt(card: SkillGuideCard, inputs: SkillGuideInputValues, context: SkillGuideContext): string {
+function buildSkillGuidePrompt(card: SkillGuideCard, inputs: SkillGuideInputValues, context: SkillGuideContext, resolveRepository: ResolveRepository): string {
   if (card.tool === 'codebase-wiki') return buildWikiGuidePrompt(card.id, inputs, context);
-  return withOutputStyle(buildSkillGuideTaskPrompt(card, inputs, context),
+  return withOutputStyle(buildSkillGuideTaskPrompt(card, inputs, context, resolveRepository),
     ['merge-reviewer', 'release-reviewer'].includes(card.tool) ? 'report' : undefined);
 }
 
-function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInputValues, context: SkillGuideContext): string {
+function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInputValues, context: SkillGuideContext, resolveRepository: ResolveRepository): string {
   if (card.tool === 'commit-reviewer') return buildCommitGuidePrompt(card, inputs, context);
   const releaseWorkspace = context.workspaceRoot ?? context.groupRoot ?? context.root;
   if (['release-reviewer', 'merge-reviewer'].includes(card.tool) && (context.workspaceRootAmbiguous || !releaseWorkspace)) {
@@ -174,7 +178,7 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
   }
   const input = (id: string) => value(card, id, inputs).trim();
   const quoted = (id: string) => JSON.stringify(input(id) || `〔請填寫${card.fields.find(item => item.id === id)?.label}〕`);
-  const selectedRepo = resolveReviewerRepository(input('repo'), context.repositories);
+  const selectedRepo = resolveRepository(input('repo'), context.repositories);
   const project = JSON.stringify(selectedRepo?.path ?? '〔請選擇目前工作區的 Repo〕');
   if (card.tool === 'release-reviewer' && Object.keys(inputs).some(key => key.startsWith('release-review.') && !['repo', 'base', 'head', 'effort'].includes(key.slice('release-review.'.length)))) throw new Error('ReleaseReviewer 只接受 Repo、基礎分支、比較分支及思考強度；請重新載入已保存的輸入。');
   const release = card.tool === 'release-reviewer';

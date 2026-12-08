@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Memento, SecretStorage } from 'vscode';
 import type { GitLabGroup, GitLabUser } from '../api/types';
 import { normalizeGitLabBaseUrl } from '../api/urlPolicy';
+import { hostWorkspaceCore } from '../wasm/host';
 
 import type { GitLabAccount } from './accountProtocol';
 export type { GitLabAccount } from './accountProtocol';
@@ -21,15 +22,7 @@ export class AccountStore {
   get activeId(): string | undefined { return this.initialized ? this.activeIdValue : this.workspace.get<string>(ACTIVE_ACCOUNT_KEY); }
   get active(): GitLabAccount | undefined { return this.list().find(account => account.id === this.activeId); }
   list(): GitLabAccount[] {
-    const stored = this.state.get<unknown>(ACCOUNTS_KEY);
-    if (!Array.isArray(stored)) return [];
-    return stored.filter((item): item is GitLabAccount => {
-      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^[a-f0-9]{32}$/.test(item.id) ||
-        typeof item.baseUrl !== 'string' || !Number.isSafeInteger(item.userId) || item.userId <= 0 ||
-        typeof item.name !== 'string' || typeof item.username !== 'string' || typeof item.needsLogin !== 'boolean') return false;
-      try { return item.id === accountId(item.baseUrl, item.userId); } catch { return false; }
-    }).map(account => ({ ...account, group: account.group && Number.isSafeInteger(account.group.id) && account.group.id > 0 &&
-      typeof account.group.fullPath === 'string' && account.group.fullPath ? { ...account.group } : undefined }));
+    return hostWorkspaceCore().readGitLabAccounts(this.state.get<unknown>(ACCOUNTS_KEY), accountId);
   }
 
   async initialize(resolveUser: (url: string, token: string) => Promise<GitLabUser>, options: { allowNetwork?: boolean } = {}): Promise<void> {
@@ -39,12 +32,10 @@ export class AccountStore {
     const legacyToken = await this.secrets.get(LEGACY_TOKEN_KEY);
     let migratedId = this.state.get<string>(MIGRATION_KEY);
     if (legacyUrl && legacyToken) {
-      const knownId = this.state.get<number>('gitlabWorkspace.currentUserId');
-      if ((!knownId || !Number.isSafeInteger(knownId) || knownId <= 0) && options.allowNetwork === false) return;
+      const identity = hostWorkspaceCore().legacyGitLabIdentity(this.state.get('gitlabWorkspace.currentUserId'), options.allowNetwork !== false);
+      if (identity.kind === 'defer') return;
       // Leave all legacy values intact when identity cannot be verified (including offline startup).
-      const user = knownId && Number.isSafeInteger(knownId) && knownId > 0
-        ? { id: knownId, username: '', name: 'GitLab 帳號 #' + knownId } as GitLabUser
-        : await resolveUser(legacyUrl, legacyToken);
+      const user = identity.kind === 'known' ? identity.user : await resolveUser(legacyUrl, legacyToken);
       const normalized = normalizeGitLabBaseUrl(legacyUrl);
       const id = accountId(normalized, user.id);
       const groupId = this.state.get<number>('gitlabWorkspace.selectedGroupId');
@@ -76,16 +67,16 @@ export class AccountStore {
   }
 
   async save(url: string, user: GitLabUser, token: string): Promise<GitLabAccount> {
-    if (!Number.isSafeInteger(user.id) || user.id <= 0 || typeof user.username !== 'string') throw new Error('GitLab 回傳的帳號身分無效。');
+    const core = hostWorkspaceCore();
+    core.validateGitLabAccountUser(user);
     const baseUrl = normalizeGitLabBaseUrl(url);
     const id = accountId(baseUrl, user.id);
     const previous = this.list();
     const priorToken = await this.secrets.get(accountTokenKey(id));
-    const account: GitLabAccount = { id, baseUrl, userId: user.id, username: user.username, name: user.name ?? user.username,
-      needsLogin: false, group: previous.find(item => item.id === id)?.group };
+    const { account, accounts } = core.saveGitLabAccount(previous, id, baseUrl, user);
     try {
       await this.secrets.store(accountTokenKey(id), token);
-      await this.state.update(ACCOUNTS_KEY, [...previous.filter(item => item.id !== id), account]);
+      await this.state.update(ACCOUNTS_KEY, accounts);
       await this.select(id);
       return account;
     } catch (error) {
@@ -102,27 +93,28 @@ export class AccountStore {
   }
   async token(id: string): Promise<string | undefined> { return this.secrets.get(accountTokenKey(id)); }
   async setGroup(group: GitLabGroup | undefined): Promise<void> {
-    const active = this.active;
-    if (!active) return;
-    await this.state.update(ACCOUNTS_KEY, this.list().map(account => account.id === active.id
-      ? { ...account, group: group ? { id: group.id, fullPath: group.full_path } : undefined } : account));
+    const id = this.activeId;
+    if (!id) return;
+    const accounts = hostWorkspaceCore().changeGitLabAccounts(this.list(), {
+      type: 'group', id, group: group ? { id: group.id, fullPath: group.full_path } : undefined
+    });
+    if (accounts) await this.state.update(ACCOUNTS_KEY, accounts);
   }
   async updateUser(user: GitLabUser): Promise<void> {
-    const active = this.active;
-    if (!active || active.userId !== user.id || (active.name === user.name && active.username === user.username)) return;
-    await this.state.update(ACCOUNTS_KEY, this.list().map(account => account.id === active.id
-      ? { ...account, name: user.name ?? user.username, username: user.username } : account));
+    const id = this.activeId;
+    if (!id) return;
+    const accounts = hostWorkspaceCore().changeGitLabAccounts(this.list(), { type: 'user', id, user });
+    if (accounts) await this.state.update(ACCOUNTS_KEY, accounts);
   }
   async markNeedsLogin(id: string): Promise<void> {
-    await this.state.update(ACCOUNTS_KEY, this.list().map(account => account.id === id ? { ...account, needsLogin: true } : account));
+    await this.state.update(ACCOUNTS_KEY, hostWorkspaceCore().changeGitLabAccounts(this.list(), { type: 'needsLogin', id }));
   }
   async logout(id: string, remove = false): Promise<void> {
     const previous = this.list();
     const previousToken = await this.token(id);
     try {
       await this.secrets.delete(accountTokenKey(id));
-      await this.state.update(ACCOUNTS_KEY, remove ? previous.filter(account => account.id !== id)
-        : previous.map(account => account.id === id ? { ...account, needsLogin: true } : account));
+      await this.state.update(ACCOUNTS_KEY, hostWorkspaceCore().changeGitLabAccounts(previous, { type: 'logout', id, remove }));
       if (this.activeId === id) await this.select(undefined);
     } catch (error) {
       await Promise.resolve(this.state.update(ACCOUNTS_KEY, previous)).catch(() => undefined);

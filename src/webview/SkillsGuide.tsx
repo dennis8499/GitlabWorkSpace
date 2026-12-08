@@ -6,15 +6,16 @@ import { OperationFeedback } from './OperationFeedback';
 import { FeatureNotices } from './FeatureNotice';
 import { availabilityProps, blockedWhen, firstBlocker } from './featureAvailability';
 
-import { ActionController } from '../workspace/actionController';
+import { createActionController, skillGuide } from './workspaceCore';
 import { ActionContext, useActionSelector } from './useActions';
 import { reportLocalFeedback } from './notificationFeedback';
 import { BranchInput, type BranchReadStatus, type PickSkillBranch } from './BranchInput';
 import { ReviewSessions } from './ReviewSessions';
 import { supportsPrivateRefCleanup, type ReviewerToolId, type ReviewSessionSummary } from '../workspace/reviewSessionProtocol';
-const fallbackActions = new ActionController(() => {});
-import { buildSkillGuideContext, buildSkillGuidePrompt, canCopySkillPrompt, getSkillGuideCard, skillGuideTools,
-  getSkillGuideCards, getSkillGuideFields, resolveReviewerRepository, type SkillGuideContext, type SkillGuideState, type SkillGuideToolId } from './skillsGuideData';
+const fallbackActions = createActionController(() => {});
+import { buildSkillGuideContext, canCopySkillPrompt, getSkillGuideCard, skillGuideTools,
+  getSkillGuideCards, getSkillGuideFields, type SkillGuideContext, type SkillGuideState, type SkillGuideToolId } from './skillsGuideData';
+const { buildSkillGuidePrompt, resolveReviewerRepository } = skillGuide;
 
 const wikiGroups = [
   { title: '閱讀與探索', ids: ['query', 'functional-exploration', 'audit', 'archaeology'] },

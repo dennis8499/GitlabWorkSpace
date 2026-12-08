@@ -1,4 +1,4 @@
-import type { ActionAvailability } from '../api/actionAvailability';
+import type { ActionAvailability } from '../api/actionAvailabilityProtocol';
 import type { WorkspaceCapabilities } from '../workspace/workspaceCapabilities';
 
 export function localProjectBlocker(capabilities?: WorkspaceCapabilities): FeatureBlocker | undefined {

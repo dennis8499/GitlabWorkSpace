@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { saveReviewLaunchRequest, reviewRunnerRuntime, reviewRunnerWritableRoots } from '../../src/workspace/reviewLaunch';
 import { reviewLaunchCommand, supportsReviewLaunch, type ReviewLaunchRequest } from '../../src/workspace/reviewLaunchProtocol';
-import { buildSkillGuideContext, buildSkillGuidePrompt, getSkillGuideCard } from '../../src/webview/skillsGuideData';
+import { buildSkillGuideContext, getSkillGuideCard } from '../../src/webview/skillsGuideData';
+import { buildSkillGuidePrompt } from '../../src/workspace/skillGuideCommands';
 import { readWorkflowKitRunnerBinding, workflowKitPythonCommand } from '../../src/workspace/workflowKitRunner';
 import type { NativeMergeReviewerCapabilities } from '../../src/workspace/reviewSessionProtocol';
 

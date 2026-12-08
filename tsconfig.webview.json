@@ -9,7 +9,15 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "paths": {
+      "gitlab-workspace-wasm": ["./.tmp/wasm/web/workspace_core.d.ts"],
+      "gitlab-workspace-accounts": ["./.tmp/wasm/web/account_panel_view.d.ts"],
+      "gitlab-workspace-codex-runs": ["./.tmp/wasm/web/codex_runs_view.d.ts"],
+      "gitlab-workspace-issues": ["./.tmp/wasm/web/issue_panel_view.d.ts"],
+      "gitlab-workspace-issue-layout": ["./.tmp/wasm/web/issue_graph_layout.d.ts"],
+      "gitlab-workspace-git-graph": ["./.tmp/wasm/web/git_graph_view.d.ts"]
+    }
   },
   "include": ["src/webview/**/*.tsx", "src/issues/protocol.ts", "src/api/types.ts", "src/api/requestTypes.ts"]
 }

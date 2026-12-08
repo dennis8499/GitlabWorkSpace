@@ -1,13 +1,10 @@
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { resolve } = require('node:path');
 const { JSDOM } = require('jsdom');
 const { After, Given, When, Then, setWorldConstructor } = require('@cucumber/cucumber');
 const { operationResource } = require('../../out/src/workspace/operations');
 
-const bundle = readFileSync(process.env.GITLAB_WORKSPACE_ISSUE_TEST_BUNDLE
-  ? resolve(process.env.GITLAB_WORKSPACE_ISSUE_TEST_BUNDLE)
-  : resolve(__dirname, '../../resources/issue-webview/issue-test.js'), 'utf8');
+const bundle = import('./webview-bundle.mjs')
+  .then(({ webviewBundle }) => webviewBundle('issue-test', process.env.GITLAB_WORKSPACE_ISSUE_TEST_BUNDLE));
 const project = { id: 42, name: 'Project', path: 'project', path_with_namespace: 'group/project', web_url: 'https://gitlab.example.test/group/project' };
 const target = { ...project, id: 43, name: 'Target', path: 'target', path_with_namespace: 'group/target' };
 const user = { id: 9, name: 'Test User', username: 'tester' };
@@ -23,7 +20,7 @@ class IssueWorld {
     this.dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { url: 'https://webview.example.test/', runScripts: 'outside-only', pretendToBeVisual: true });
     this.dom.window.addEventListener('workspaceIssueRequest', (event) => this.messages.push(event.detail));
     this.dom.window.addEventListener('workspaceAction', (event) => this.workspaceActions.push(event.detail));
-    this.dom.window.eval(bundle);
+    await (await bundle).mount(this.dom.window);
     await this.waitFor(() => this.messages.some(message => message.type === 'ready'), 'Issue readiness message');
     assert.equal(this.messages.filter(message => message.type === 'ready').length, 1, 'the standalone Issue view announces readiness by default');
   }

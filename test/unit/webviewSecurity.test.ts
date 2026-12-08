@@ -8,6 +8,7 @@ test('both production surfaces prohibit inline styles and nonce every entry scri
   for (const surface of ['dashboard', 'sidebar'] as const) {
     const csp = createWebviewCsp(webview.cspSource, 'known-nonce', surface);
     assert.ok(!csp.includes('unsafe-inline'));
+    assert.ok(!csp.includes("'unsafe-eval'"));
     assert.match(csp, /style-src-attr 'none'/);
     assert.match(csp, /style-src https:\/\/resources.test;/);
     const html = prepareWebviewHtml('<head><script src="one.js"></script><script src="two.js"></script></head>',
@@ -15,6 +16,8 @@ test('both production surfaces prohibit inline styles and nonce every entry scri
     assert.equal((html.match(/nonce="known-nonce"/g) ?? []).length, 2);
     assert.ok(html.indexOf('Content-Security-Policy') < html.indexOf('<script'));
     assert.equal(csp.includes('worker-src'), surface === 'dashboard');
+    assert.equal(csp.includes("'wasm-unsafe-eval'"), surface === 'dashboard');
+    assert.equal(csp.includes('connect-src https://resources.test;'), surface === 'dashboard');
     if (surface === 'dashboard') assert.match(csp, /worker-src https:\/\/resources.test blob:/);
   }
 });

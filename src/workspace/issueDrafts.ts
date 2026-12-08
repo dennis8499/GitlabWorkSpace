@@ -1,93 +1,22 @@
 import type { GitLabProject } from '../api/types';
+import { hostWorkspaceCore } from '../wasm/host';
 import type { IssueDraft, IssueDraftBundle } from './workspaceProtocol';
 
-const MAX_BUNDLE_BYTES = 256 * 1024;
-const ANALYSIS_MARKER = /<!-- gitlab-workspace:analysis=([A-Za-z0-9._:-]{1,128}):draft=([A-Za-z0-9._:-]{1,128}) -->/;
-
 export function parseIssueDraftBundle(input: string): IssueDraftBundle {
-  if (new TextEncoder().encode(input).byteLength > MAX_BUNDLE_BYTES) throw new Error('Issue 草稿超過 256 KB，請拆成較小的匯入批次。');
-  let raw: unknown;
-  try { raw = JSON.parse(input) as unknown; } catch { throw new Error('JSON 格式無效，請使用 IssueDraftBundle/v1。'); }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('草稿內容必須是一個 JSON 物件。');
-  const value = raw as Record<string, unknown>;
-  if (value.schema !== 'IssueDraftBundle/v1') throw new Error('不支援此 Issue 草稿版本；需要 IssueDraftBundle/v1。');
-  const analysisId = checkedText(value.analysisId, 'analysisId', 128);
-  safeMarker(analysisId);
-  if (!Array.isArray(value.drafts) || !value.drafts.length || value.drafts.length > 100) throw new Error('Issue 草稿需包含 1 到 100 筆。');
-    const seen = new Set<string>();
-  const drafts = value.drafts.map((item, index): IssueDraft => {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`第 ${index + 1} 筆 Issue 草稿格式無效。`);
-    const rawDraft = item as Record<string, unknown>;
-    const id = checkedText(rawDraft.id, `第 ${index + 1} 筆草稿 ID`, 128);
-    if (seen.has(id)) throw new Error(`草稿 ID 重複：${id}`);
-    safeMarker(id);
-    seen.add(id);
-    const projectPath = checkedText(rawDraft.projectPath, `第 ${index + 1} 筆專案路徑`, 500);
-    const title = checkedText(rawDraft.title, `第 ${index + 1} 筆標題`, 1024);
-    const description = typeof rawDraft.description === 'string' ? rawDraft.description.trim().slice(0, 20_000) : '';
-    const acceptanceCriteria = stringList(rawDraft.acceptanceCriteria, `第 ${index + 1} 筆驗收條件`, 50, 1000);
-    if (!acceptanceCriteria.length) throw new Error(`第 ${index + 1} 筆草稿至少要有一項驗收條件。`);
-    if (!Array.isArray(rawDraft.sourceEvidence) || rawDraft.sourceEvidence.length > 100) throw new Error(`第 ${index + 1} 筆程式證據格式無效。`);
-    const sourceEvidence = rawDraft.sourceEvidence.map((evidence, evidenceIndex) => {
-      if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) throw new Error(`第 ${index + 1} 筆程式證據 ${evidenceIndex + 1} 格式無效。`);
-      const item = evidence as Record<string, unknown>;
-      return { path: checkedText(item.path, `第 ${index + 1} 筆證據路徑`, 1200), claim: checkedText(item.claim, `第 ${index + 1} 筆證據說明`, 3000) };
-    });
-    const labels = rawDraft.labels === undefined ? undefined : stringList(rawDraft.labels, `第 ${index + 1} 筆 Labels`, 50, 100);
-    for (const evidence of sourceEvidence) {
-      const evidencePath = evidence.path.replace(/\\/g, '/');
-      if (evidencePath.startsWith('/') || /^[A-Za-z]:/.test(evidencePath) || evidencePath.split('/').some((part) => part === '..' || part === '.')) {
-        throw new Error(`Evidence path for draft ${id} must stay within the selected repository.`);
-      }
-      evidence.path = evidencePath;
-    }
-    return { id, projectPath, title, description, acceptanceCriteria, sourceEvidence, labels };
-  });
-  return { schema: 'IssueDraftBundle/v1', analysisId, drafts };
+  return hostWorkspaceCore().parseIssueDraftBundle(input);
 }
 
 export function matchDraftProject(path: string, projects: readonly GitLabProject[]): GitLabProject {
-  const matches = projects.filter((project) => project.path_with_namespace.toLocaleLowerCase('en-US') === path.trim().toLocaleLowerCase('en-US'));
+  const core = hostWorkspaceCore();
+  const matches = projects.filter(project => core.issueDraftPathMatches(path, project.path_with_namespace));
   if (matches.length !== 1) throw new Error(`找不到唯一的 Group 專案「${path}」。請在 Issue 草稿中使用 GitLab 完整專案路徑。`);
   return matches[0];
 }
 
 export function buildIssueDraftDescription(analysisId: string, draft: IssueDraft): string {
-  const sections: string[] = [];
-  if (draft.description.trim()) sections.push(draft.description.trim());
-  sections.push(`## 驗收條件\n${draft.acceptanceCriteria.map((criterion) => `- [ ] ${criterion}`).join('\n')}`);
-  if (draft.sourceEvidence.length) {
-    sections.push(`## 程式碼證據\n${draft.sourceEvidence.map((item) => `- \`${item.path.replace(/`/g, '\\`')}\`：${item.claim}`).join('\n')}`);
-  }
-  sections.push(`<!-- gitlab-workspace:analysis=${safeMarker(analysisId)}:draft=${safeMarker(draft.id)} -->`);
-  return sections.join('\n\n');
+  return hostWorkspaceCore().buildIssueDraftDescription(analysisId, draft);
 }
 
 export function containsIssueDraftMarker(description: string | null | undefined, analysisId: string, draftId: string): boolean {
-  const match = description?.match(ANALYSIS_MARKER);
-  return match?.[1] === analysisId && match[2] === draftId;
-}
-
-
-
-
-function checkedText(value: unknown, label: string, maxLength: number): string {
-  if (typeof value !== 'string' || !value.trim() || value.trim().length > maxLength || /[\0\r]/.test(value)) {
-    throw new Error(`${label} 必須是 1 到 ${maxLength} 個字元的文字。`);
-  }
-  return value.trim();
-}
-
-function stringList(value: unknown, label: string, maxCount: number, maxLength: number): string[] {
-  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string') || value.length > maxCount) {
-    throw new Error(`${label} 格式無效。`);
-  }
-  const normalized = value.map((item) => checkedText(item, label, maxLength));
-  if (new Set(normalized).size !== normalized.length) throw new Error(`${label} 不可包含重複項目。`);
-  return normalized;
-}
-
-function safeMarker(value: string): string {
-  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(value)) throw new Error('草稿識別碼只能包含英文字母、數字、句點、底線、冒號或連字號。');
-  return value;
+  return hostWorkspaceCore().containsIssueDraftMarker(description, analysisId, draftId);
 }

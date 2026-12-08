@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { actionUsesGitLab, gitActionRemote } from '../../src/workspace/gitLabDependency';
-import { connectionLabel, observeConnection } from '../../src/connection/connectionState';
+import { observeConnection } from '../../src/connection/connectionHealth';
+import { connectionLabel } from '../../src/connection/connectionState';
 
 test('GitLab authority is required only for the MR Codex CLI workflow', () => {
   const local = ['scanRepositories', 'installWorkflowKit', 'refreshBmad', 'gitAction', 'codexCliSettings'];

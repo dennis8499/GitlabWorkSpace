@@ -19,11 +19,12 @@ test('an evicted terminal receipt replays from storage without executing its ada
   const next = new Tracker(undefined, { store, historyLimit: 2 });
   await next.run(state('0'), async () => { writes++; });
   assert.equal(writes, 5, 'a new host must obtain the old terminal receipt from its store');
-  assert.ok((first as unknown as { states: Map<string, unknown> }).states.size <= 2);
+  assert.deepEqual(first.list().map(receipt => receipt.requestId), ['3', '4']);
+  assert.equal(first.get('0'), undefined, 'the old receipt has been evicted from the live ledger');
   const snapshot = await first.snapshotWithStored(undefined, ['0', 'missing']);
   assert.ok(snapshot.operations.some(receipt => receipt.requestId === '0'));
   assert.deepEqual(snapshot.missingIds, ['missing']);
-  assert.ok((first as unknown as { states: Map<string, unknown> }).states.size <= 2, 'disk reconciliation must not import unbounded history');
+  assert.deepEqual(first.list().map(receipt => receipt.requestId), ['3', '4'], 'disk reconciliation must not import unbounded history');
 });
 
 test('disk receipts reload exact IDs and correlations while the cache remains bounded', async () => {

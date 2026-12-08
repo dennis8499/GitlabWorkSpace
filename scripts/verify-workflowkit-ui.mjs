@@ -1,19 +1,18 @@
 // Render the built Webview with an isolated mock host. This does not exercise VS Code itself.
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { bmadWorkspaceSnapshot } from '../test/fixtures/bmad-ui.mjs';
+import { readWebviewAssets } from './webview-assets.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const output = path.resolve(process.argv[2] ?? path.join(root, '.verification/workflowkit-ui'));
 const assets = path.join(root, 'resources/issue-webview');
 const origin = 'https://workflowkit.test';
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf' };
-const manifest = JSON.parse(await readFile(path.join(assets, 'asset-manifest.json'), 'utf8'));
-const files = Object.fromEntries(await Promise.all(['dashboard.html', ...Object.values(manifest).map(entry => entry.file)]
-  .map(async name => [name, await readFile(path.join(assets, name))])));
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.wasm': 'application/wasm' };
+const files = await readWebviewAssets(assets);
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GLW_UI_BROWSER ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe' });
 const results = [];
@@ -28,8 +27,8 @@ async function render(mode, width, setup, name) {
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     const key = url.pathname === '/' ? 'dashboard.html' : url.pathname.slice(1);
-    if (url.origin !== origin || !Object.hasOwn(files, key)) { blocked.push(url.href); return route.abort(); }
-    return route.fulfill({ contentType: types[path.extname(key)], body: files[key] });
+    if (url.origin !== origin || !files.has(key)) { blocked.push(url.href); return route.abort(); }
+    return route.fulfill({ contentType: types[path.extname(key)], body: files.get(key) });
   });
   const project = 'C:/專案/服務 A';
   const snapshot = bmadWorkspaceSnapshot(project);

@@ -4,7 +4,7 @@ import globals from 'globals';
 import { browserModuleBoundary, browserSharedModules } from './scripts/browser-module-boundary.mjs';
 
 export default tseslint.config(
-  { ignores: ['node_modules/**', 'out/**', 'dist/**', '.*/**', 'docs/**', 'test/fixtures/**', 'test/overlays/**',
+  { ignores: ['node_modules/**', 'out/**', 'target/**', 'dist/**', '.*/**', 'docs/**', 'test/fixtures/**', 'test/overlays/**',
     'resources/issue-webview/**', 'resources/sidebar-webview/**', 'resources/offline-tools/**', 'resources/workflow-kit/**'] },
   { files: ['**/*.{js,cjs,mjs,ts,tsx}'], extends: [js.configs.recommended],
     languageOptions: { globals: globals.node }, rules: {

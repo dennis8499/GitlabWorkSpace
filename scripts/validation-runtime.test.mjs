@@ -8,7 +8,7 @@ import { assertPrepared, fingerprint, preparationInputs, runLogged, runPool, sav
 test('prepared execution rejects source drift, missing output, and an unprepared stage', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'glw-prepared-proof-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const directories = new Set(['.github', 'src', 'test', 'scripts', 'docs', 'resources/bmad', 'resources/codicons']);
+  const directories = new Set(['.github', 'src', 'test', 'scripts', 'docs', 'rust', 'resources/bmad', 'resources/codicons']);
   for (const name of preparationInputs()) {
     await mkdir(path.dirname(path.join(root, name)), { recursive: true });
     if (directories.has(name)) await mkdir(path.join(root, name), { recursive: true });

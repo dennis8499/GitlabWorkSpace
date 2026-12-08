@@ -478,7 +478,6 @@
   },
   "dependencies": {
     "@iarna/toml": "^2.2.5",
-    "d3-force": "^3.0.0",
     "dompurify": "^3.4.16",
     "preact": "^10.29.8",
     "smol-toml": "1.9.1",
@@ -488,13 +487,13 @@
   "devDependencies": {
     "@cucumber/cucumber": "^13.2.1",
     "@eslint/js": "^10.0.1",
-    "@types/d3-force": "^3.0.10",
     "@types/mocha": "^10.0.10",
     "@types/node": "^26.6.2",
     "@types/vscode": "^1.90.0",
     "@vscode/test-cli": "^0.0.15",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.0.0",
+    "d3-force": "^3.0.0",
     "eslint": "^10.14.0",
     "globals": "^17.14.0",
     "jsdom": "^30.1.1",
@@ -529,9 +528,10 @@
     "benchmark:live": "npm run package && node scripts/run-live-extension-tests.mjs --benchmark",
     "benchmark:performance": "npm run compile && node --expose-gc scripts/performance-benchmark.cjs",
     "build:dev": "npm run compile && npm run build:webview",
+    "build:wasm": "node scripts/build-wasm.mjs",
     "build:webview": "npm run typecheck:webview && vite build --config vite.dashboard.config.mjs",
     "check:release": "node scripts/check-release.mjs",
-    "compile": "node scripts/clean-compiled.mjs && tsc -p .",
+    "compile": "node scripts/clean-compiled.mjs && node scripts/build-wasm.mjs host && tsc -p .",
     "lint": "eslint . --max-warnings 0",
     "package": "node scripts/run-validation.mjs package",
     "package:prepared": "node scripts/run-validation.mjs package --prepared",
@@ -552,10 +552,10 @@
     "test:ui": "node scripts/run-validation.mjs ui",
     "test:unit": "node scripts/run-validation.mjs unit",
     "test:unit:prepared": "node scripts/run-validation.mjs unit --prepared",
-    "typecheck:webview": "tsc -p tsconfig.webview.json",
+    "typecheck:webview": "node scripts/build-wasm.mjs web && tsc -p tsconfig.webview.json",
     "verify:package": "node scripts/run-python.mjs scripts/verify-vsix.py",
     "vscode:prepublish": "node scripts/run-validation.mjs prepublish",
     "watch": "tsc -watch -p ."
   },
-  "version": "0.60.0"
+  "version": "0.61.0"
 }

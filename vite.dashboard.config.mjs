@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import postcss from 'postcss';
+import { fileURLToPath } from 'node:url';
 
 const scopeIssueStyles = {
   name: 'scope-issue-view-styles',
@@ -27,11 +28,20 @@ const scopeIssueStyles = {
 
 export default defineConfig({
   plugins: [scopeIssueStyles],
+  resolve: { alias: {
+    'gitlab-workspace-wasm': fileURLToPath(new URL('./.tmp/wasm/web/workspace_core.js', import.meta.url)),
+    'gitlab-workspace-accounts': fileURLToPath(new URL('./.tmp/wasm/web/account_panel_view.js', import.meta.url)),
+    'gitlab-workspace-codex-runs': fileURLToPath(new URL('./.tmp/wasm/web/codex_runs_view.js', import.meta.url)),
+    'gitlab-workspace-issues': fileURLToPath(new URL('./.tmp/wasm/web/issue_panel_view.js', import.meta.url)),
+    'gitlab-workspace-issue-layout': fileURLToPath(new URL('./.tmp/wasm/web/issue_graph_layout.js', import.meta.url)),
+    'gitlab-workspace-git-graph': fileURLToPath(new URL('./.tmp/wasm/web/git_graph_view.js', import.meta.url))
+  } },
   root: 'src/webview',
   base: './',
   build: {
     outDir: '../../resources/issue-webview',
     emptyOutDir: true,
+    assetsInlineLimit: name => name.endsWith('.wasm') ? false : undefined,
     cssCodeSplit: false,
     manifest: 'asset-manifest.json',
     modulePreload: { polyfill: false },

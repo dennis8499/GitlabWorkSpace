@@ -1,12 +1,13 @@
 /** @jsxImportSource preact */
 import { useContext, useEffect } from 'preact/hooks';
-import { ActionController } from '../workspace/actionController';
-import { isActiveOperation, type WorkspaceOperationState } from '../workspace/operations';
+import type { ActionController } from '../workspace/actionController';
+import { createActionController } from './workspaceCore';
+import { isActiveOperation, type WorkspaceOperationState } from '../workspace/operationProtocol';
 import { ActionContext, useActionSelector } from './useActions';
 import { TransportStatus } from './DataStatus';
 import { FeatureNotice } from './FeatureNotice';
 
-const fallback = new ActionController(() => {});
+const fallback = createActionController(() => {});
 const emptyOperations: WorkspaceOperationState[] = [];
 const feedbackPriority = (operation: WorkspaceOperationState): number => operation.effect === 'unknown' ? 2 : isActiveOperation(operation) ? 1 : 0;
 function recentFeedbackFirst(left: WorkspaceOperationState, right: WorkspaceOperationState): number {

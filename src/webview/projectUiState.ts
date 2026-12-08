@@ -1,40 +1,13 @@
-/** Browser-safe identity for canonical host roots; POSIX names remain case sensitive. */
-export function normalizeProjectRoot(value: string): string {
-  const root = value.trim();
-  if (/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(root)) {
-    const normalized = root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    return /^[a-z]:$/.test(normalized) ? normalized + '/' : normalized;
-  }
-  return root === '/' ? root : root.replace(/\/+$/, '');
-}
+import { savedProjectScope as savedScope, savedRootKey as savedRoot } from 'gitlab-workspace-wasm';
+export { normalizeProjectRoot, projectDraftScope, scopeProjectRoot, sameHydratingIdentity } from 'gitlab-workspace-wasm';
 
-export const projectDraftScope = (root: string): string => 'project-root:' + normalizeProjectRoot(root);
-
-export function scopeProjectRoot(scope?: string): string | undefined {
-  if (scope?.startsWith('project-root:')) return normalizeProjectRoot(scope.slice(13));
-  if (scope?.startsWith('repository:')) return normalizeProjectRoot(scope.slice(11));
-  const match = scope?.match(/^project:(.*):(group|repository|local)$/);
-  return match ? normalizeProjectRoot(match[1]) : undefined;
-}
-
-/** Canonical data wins; old aliases are copied, never deleted or re-imported over it. */
+/** Resolve a saved key while retaining the original JavaScript state values. */
 export function savedProjectScope(root: string, values: object, current?: string, profile?: string): string | undefined {
-  const entries = values as Record<string, unknown>, canonical = projectDraftScope(root), identity = normalizeProjectRoot(root);
-  if (Object.hasOwn(entries, canonical)) return canonical;
-  if (current && scopeProjectRoot(current) === identity && Object.hasOwn(entries, current)) return current;
-  const matching = Object.keys(entries).filter(key => scopeProjectRoot(key) === identity);
-  return matching.find(key => key.endsWith(':' + profile))
-    ?? matching.find(key => key.endsWith(':local'))
-    ?? matching.find(key => key.endsWith(':group'))
-    ?? matching.find(key => key.endsWith(':repository'))
-    ?? matching.find(key => key.startsWith('repository:')) ?? matching.sort()[0];
+  return savedScope(root, Object.keys(values), current, profile);
 }
 
 export function savedRootKey(root: string, values: object): string | undefined {
-  const entries = values as Record<string, unknown>, canonical = projectDraftScope(root);
-  return Object.hasOwn(entries, canonical) ? canonical
-    : Object.hasOwn(entries, root) ? root
-    : Object.keys(entries).find(key => !key.startsWith('project-root:') && normalizeProjectRoot(key) === normalizeProjectRoot(root));
+  return savedRoot(root, Object.keys(values));
 }
 
 export type ExplicitStateEdits = Record<string, unknown>;
@@ -61,11 +34,4 @@ export function applyStateEdits<T extends object>(state: T, edits: ExplicitState
     result[key] = merged;
   }
   return result as T;
-}
-
-export function sameHydratingIdentity(before: { activeAccountId?: string; baseUrl?: string; group?: { id: number } } | undefined,
-  after: { activeAccountId?: string; baseUrl?: string; group?: { id: number } }): boolean {
-  return !before || (!before.activeAccountId || !after.activeAccountId || before.activeAccountId === after.activeAccountId)
-    && (!before.baseUrl || !after.baseUrl || before.baseUrl === after.baseUrl)
-    && (!before.group || !after.group || before.group.id === after.group.id);
 }

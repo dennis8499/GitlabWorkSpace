@@ -4,6 +4,7 @@ export { GitLabAttachmentBrowserRequiredError } from './attachments';
 import { GitLabReadGate } from './gitLabReadGate';
 import { GitLabNetworkGate, parseRetryAfter } from './gitLabNetworkGate';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { hostWorkspaceCore } from '../wasm/host';
 import { GitLabRequestBudget, type GitLabRequestBudgetOptions } from './gitLabRequestBudget';
 import { buildCapabilityQuery, buildFollowupTypeNames, buildInitialTypeNames, detectIssueCapabilities, mergeCapabilityTypes, parseCapabilityTypes, type GraphQLSchemaType } from './graphqlCapabilities';
 import type {
@@ -584,17 +585,19 @@ export class GitLabClient {
   async findMergeRequestDiffVersion(projectId: number, iid: number, refs: { base_sha: string; start_sha: string; head_sha: string }): Promise<number | undefined> {
     const page = await this.getPage<{ id: number; base_commit_sha: string; start_commit_sha: string; head_commit_sha: string }>(
       `${this.projectPath(projectId)}/merge_requests/${iid}/versions?per_page=20`);
-    return page.items.find(item => Number.isSafeInteger(item.id) && item.id > 0 && item.base_commit_sha === refs.base_sha &&
-      item.start_commit_sha === refs.start_sha && item.head_commit_sha === refs.head_sha)?.id;
+    const core = hostWorkspaceCore();
+    return page.items.find(item => core.mergeRequestVersionMatches(item, refs))?.id;
   }
 
   async getMergeRequestDiffVersion(projectId: number, iid: number, versionId: number,
     refs: { base_sha: string; start_sha: string; head_sha: string }): Promise<GitLabMergeRequestDiffResult> {
     const value = await this.getJson<{ id: number; base_commit_sha: string; start_commit_sha: string; head_commit_sha: string;
       diffs: unknown[]; real_size?: string; state?: string }>(`${this.projectPath(projectId)}/merge_requests/${iid}/versions/${versionId}`);
-    if (!value || value.id !== versionId || value.base_commit_sha !== refs.base_sha || value.start_commit_sha !== refs.start_sha ||
-      value.head_commit_sha !== refs.head_sha || !Array.isArray(value.diffs)) throw new GitLabApiError('MR 差異版本與審查 SHA 不符，請重新載入。');
-    const complete = value.state === 'collected' && /^\d+$/.test(value.real_size ?? '') && Number(value.real_size) === value.diffs.length;
+    const core = hostWorkspaceCore();
+    if (!value || !core.mergeRequestVersionMatches(value, refs, versionId) || !Array.isArray(value.diffs)) {
+      throw new GitLabApiError('MR 差異版本與審查 SHA 不符，請重新載入。');
+    }
+    const complete = core.mergeRequestDiffComplete(value.state, value.real_size, value.diffs.length);
     const result = mergeRequestDiffResult(value.diffs, 'version', [], !complete);
     return { ...result, versionId, diffRefs: { ...refs } };
   }

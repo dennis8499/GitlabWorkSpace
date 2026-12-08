@@ -274,6 +274,7 @@ test('root changes during snapshot verification block copy and artifact actions'
 
 test('Codex guidance and the project terminal remain available after a config read error', async t => {
   const f = await fixture(t); await f.refresh();
+  await waitForBmadRegistration(f.host);
   await f.write(f.root, '_bmad/config.toml', '[unfinished');
   const snapshot = await f.refresh();
   assert.equal(snapshot.observation.state, 'error');

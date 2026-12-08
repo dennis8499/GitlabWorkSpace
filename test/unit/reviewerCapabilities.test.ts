@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { readReviewerCapabilities } from '../../src/workspace/reviewerCapabilities';
-import { canCopySkillPrompt, getSkillGuideCard, buildSkillGuidePrompt, restoreSkillGuideState } from '../../src/webview/skillsGuideData';
+import { canCopySkillPrompt, getSkillGuideCard, restoreSkillGuideState } from '../../src/webview/skillsGuideData';
+import { buildSkillGuidePrompt } from '../../src/workspace/skillGuideCommands';
 import { readWorkflowKitRunnerBinding, workflowKitPythonCommand } from '../../src/workspace/workflowKitRunner';
 
 test('WorkflowKit runner is discovered from the managed manifest and verified on every launch', async t => {

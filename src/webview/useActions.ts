@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { createContext } from 'preact';
 import type { ActionController } from '../workspace/actionController';
-import type { WorkspaceOperationState } from '../workspace/operations';
+import type { WorkspaceOperationState } from '../workspace/operationProtocol';
 export const ActionContext = createContext<ActionController | undefined>(undefined);
 
 /** Subscribe to a slice, so progress elsewhere never rerenders whole lists. */

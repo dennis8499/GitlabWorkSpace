@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { BmadCommandRequest, BmadStoryProgress, BmadWorkflowSnapshot } from './bmadProtocol';
 import type { WorkflowKitRunnerBinding } from './reviewSessionProtocol';
 import { BMAD_CAPABILITY_GUIDES } from './bmadGuide';
-import { bmadAutoBuildIssue, bmadRequestSkill } from './bmadEntrypoints';
+import { bmadAutoBuildIssue, bmadRequestSkill } from './bmadEntrypointPolicy';
 
 /** Constructs text for the clipboard. Commands are never sent to a shell. */
 export function buildBmadCommand(snapshot: BmadWorkflowSnapshot, request: BmadCommandRequest,

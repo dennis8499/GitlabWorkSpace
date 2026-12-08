@@ -39,7 +39,8 @@ export async function fingerprint(root, paths) {
 }
 
 export function preparationInputs() {
-  return ['package.json', 'package-lock.json', '.gitattributes', '.github', 'eslint.config.mjs', 'src', 'test', 'scripts', 'docs',
+  return ['package.json', 'package-lock.json', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'rust',
+    '.gitattributes', '.github', 'eslint.config.mjs', 'src', 'test', 'scripts', 'docs',
     'tsconfig.json', 'tsconfig.webview.json', 'vite.dashboard.config.mjs',
     'vite.issue-test.config.mjs', '.vscode-test.mjs',
     '.vscodeignore', 'README.md', 'CONTRIBUTING.md', ...runtimeResources, 'resources/bmad', 'resources/codicons'];

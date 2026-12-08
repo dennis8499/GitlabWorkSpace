@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { issueGraphNodeKey } from '../../src/workspace/issueGraph';
-import { normalizeWorkspaceMode } from '../../src/workspace/workspaceProtocol';
+import { hostWorkspaceCore } from '../../src/wasm/host';
 import { GitLabRequestBudget } from '../../src/api/gitLabRequestBudget';
 import { GitLabReadCache } from '../../src/api/gitLabReadCache';
 import type { Memento, SecretStorage } from 'vscode';
@@ -106,6 +106,7 @@ function fixture(mode: string, connected = true) {
 }
 
 test('Dashboard is the default mode and local status loads without a GitLab account', async () => {
+  const { normalizeWorkspaceMode } = hostWorkspaceCore();
   assert.equal(normalizeWorkspaceMode(undefined), 'dashboard');
   assert.equal(normalizeWorkspaceMode('reviewer'), 'reviewer', 'existing saved destinations remain valid');
   assert.equal(normalizeWorkspaceMode('admin'), 'developer', 'legacy saved My Work mode remains valid');

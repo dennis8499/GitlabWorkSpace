@@ -1,6 +1,6 @@
 import type { IssueCreateInput, IssueUpdateInput } from '../api/requestTypes';
-import type { OperationSnapshot } from '../workspace/operations';
-import type { ActionAvailability } from '../api/actionAvailability';
+import type { OperationSnapshot } from '../workspace/operationProtocol';
+import type { ActionAvailability } from '../api/actionAvailabilityProtocol';
 import type {
   GitLabEmojiReaction, GitLabIssue, GitLabIssueDiscussion, GitLabIssueTemplate,
   GitLabLabel, GitLabMember, GitLabMergeRequestSummary, GitLabMetadata,
@@ -90,7 +90,7 @@ export interface IssueDetailData extends IssueRelationsData {
   startDateSupported?: boolean;
   canEdit: boolean;
   canDelete: boolean;
-  deleteAvailability?: import('../api/actionAvailability').ActionAvailability;
+  deleteAvailability?: ActionAvailability;
   canMove: boolean;
   canClone: boolean;
   canComment: boolean;

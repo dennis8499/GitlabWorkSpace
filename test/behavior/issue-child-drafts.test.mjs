@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { JSDOM, VirtualConsole } from 'jsdom';
-import { build } from 'vite';
+import { webviewBundle } from './webview-bundle.mjs';
 
 // Exercise the production IssueView with durable drafts, without writing shared
 // extension bundles or depending on a previously generated test entry.
-const result = await build({ configFile: fileURLToPath(new URL('../../vite.issue-test.config.mjs', import.meta.url)), logLevel: 'silent',
+const bundle = await webviewBundle('issue-test', undefined, {
   plugins: [{ name: 'child-task-draft-test-entry', enforce: 'pre', load(id) {
     if (!id.replaceAll('\\', '/').endsWith('/src/webview/issue-test.tsx')) return;
     return `/** @jsxImportSource preact */
       import { render } from 'preact';
       import { useEffect, useRef, useState } from 'preact/hooks';
       import { IssueView } from './main';
+      import { initializeWorkspaceCore } from './workspaceCore';
       function TestApp() {
         const [snapshot, setSnapshot] = useState(window.initialSnapshot);
         const saved = useRef(window.initialDrafts || {});
@@ -30,9 +30,8 @@ const result = await build({ configFile: fileURLToPath(new URL('../../vite.issue
           onWorkspaceRequest={request => window.requests.push(request)}
           onWorkspaceAction={request => window.workspaceRequests.push(request)} />;
       }
-      render(<TestApp />, document.getElementById('app'));`;
-  } }], build: { write: false, emptyOutDir: false } });
-const script = result.output.find(item => item.type === 'chunk' && item.isEntry).code.replaceAll('import.meta.url', 'document.baseURI');
+      void initializeWorkspaceCore().then(() => render(<TestApp />, document.getElementById('app')));`;
+  } }] });
 
 const project = { id: 1, path_with_namespace: 'team/service', web_url: 'https://gitlab.test/team/service' };
 const user = { id: 7, name: 'Tester', username: 'tester' };
@@ -54,7 +53,7 @@ async function mount(t, initialDrafts = {}, account = 'account-a') {
   window.initialSnapshot = snapshot(account); window.initialDrafts = structuredClone(initialDrafts);
   window.requests = []; window.workspaceRequests = [];
   t.after(() => { dom.window.close(); assert.deepEqual(errors, []); });
-  window.eval(script);
+  await bundle.mount(window);
   const tick = async () => { await new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))); await new Promise(resolve => setTimeout(resolve, 0)); };
   const sendNow = data => window.dispatchEvent(new window.MessageEvent('message', { data }));
   const send = async data => { sendNow(data); await tick(); };

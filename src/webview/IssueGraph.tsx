@@ -1,6 +1,4 @@
 /** @jsxImportSource preact */
-import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation } from 'd3-force';
-import type { SimulationLinkDatum, SimulationNodeDatum } from 'd3-force';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { GitLabIssueBoard, GitLabProject } from '../api/types';
 import type { IssueRelationAction, IssueRelationsData } from '../issues/protocol';
@@ -8,22 +6,13 @@ import type { IssueGraphEdge, IssueGraphNode } from '../workspace/issueGraph';
 import type { IssueGraphSnapshot } from '../workspace/issueGraph';
 import { issueGraphBoardColor } from '../workspace/issueGraph';
 import { IssueRelationsEditor } from './issue-relations';
-import IssueGraphLayoutWorker from './issueGraphLayoutWorker.ts?worker&inline';
+import { initializeIssueGraphLayout, initialPositions, startIssueGraphLayout } from './issueGraphLayout';
 import { useReducedMotion } from './motion';
 
 export interface GraphPosition { x: number; y: number; }
 export interface GraphCamera { x: number; y: number; scale: number; }
 
-interface SimNode extends IssueGraphNode, SimulationNodeDatum {
-  x: number;
-  y: number;
-}
-interface SimLink extends SimulationLinkDatum<SimNode> {
-  id: string;
-  source: string | SimNode;
-  target: string | SimNode;
-  type: IssueGraphEdge['type'];
-}
+interface SimNode extends IssueGraphNode, GraphPosition {}
 
 interface IssueGraphProps {
   nodes: IssueGraphNode[];
@@ -56,6 +45,11 @@ const MIN_SCALE = 0.12;
 const MAX_SCALE = 3.5;
 const NODE_R = 10;
 
+export async function loadIssueGraphView() {
+  await initializeIssueGraphLayout();
+  return IssueGraphView;
+}
+
 export function IssueGraphView(props: IssueGraphProps) {
   const largeGraph = props.nodes.length > 500;
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -73,11 +67,9 @@ export function IssueGraphView(props: IssueGraphProps) {
   const cameraRef = useRef<GraphCamera>({ ...props.initialCamera, scale: clamp(props.initialCamera.scale, MIN_SCALE, MAX_SCALE) });
   const pointerRef = useRef<{ x: number; y: number; active: boolean }>({ x: 0, y: 0, active: false });
   const dragRef = useRef<{ pointerId: number; id: string; mode: 'node' | 'pan'; startX: number; startY: number; originX: number; originY: number }>();
-  const simulationRef = useRef<ReturnType<typeof forceSimulation<SimNode>> | null>(null);
-  const layoutWorker = useRef<Worker>();
-  const layoutEpoch = useRef(0);
+  const layoutRef = useRef<ReturnType<typeof startIssueGraphLayout>>();
   const simulatedNodesRef = useRef<SimNode[]>([]);
-  const linksRef = useRef<SimLink[]>([]);
+  const linksRef = useRef<IssueGraphEdge[]>([]);
   const dimensionsRef = useRef({ width: 960, height: 580 });
   const requestRef = useRef<number>();
   const saveTimerRef = useRef<number>();
@@ -185,8 +177,8 @@ export function IssueGraphView(props: IssueGraphProps) {
       nodeElementsRef.current.get(node.id)?.setAttribute('transform', `translate(${x} ${y})`);
     }
     for (const link of linksRef.current) {
-      const source = typeof link.source === 'string' ? centers.get(link.source) : centers.get(link.source.id);
-      const target = typeof link.target === 'string' ? centers.get(link.target) : centers.get(link.target.id);
+      const source = centers.get(link.source);
+      const target = centers.get(link.target);
       const line = edgeElementsRef.current.get(link.id);
       if (!line || !source || !target) continue;
       line.setAttribute('x1', String(source.x));
@@ -210,8 +202,8 @@ export function IssueGraphView(props: IssueGraphProps) {
     const left = -camera.x / camera.scale - 80, right = (width - camera.x) / camera.scale + 80;
     const top = -camera.y / camera.scale - 50, bottom = (height - camera.y) / camera.scale + 50;
     for (const edge of linksRef.current) {
-      const source = typeof edge.source === 'string' ? positions.get(edge.source) : edge.source;
-      const target = typeof edge.target === 'string' ? positions.get(edge.target) : edge.target;
+      const source = positions.get(edge.source);
+      const target = positions.get(edge.target);
       if (!source || !target || Math.max(source.x, target.x) < left || Math.min(source.x, target.x) > right || Math.max(source.y, target.y) < top || Math.min(source.y, target.y) > bottom) continue;
       const highlighted = state.selectedId === source.id || state.selectedId === target.id;
       context.globalAlpha = state.selectedId ? highlighted ? .9 : .12 : .35;
@@ -276,57 +268,36 @@ export function IssueGraphView(props: IssueGraphProps) {
 
   useEffect(() => {
     const previousPositions = positionsRef.current;
-    const width = dimensionsRef.current.width;
-    const height = dimensionsRef.current.height;
-    const centerX = width / 2;
-    const centerY = height / 2;
+    const { width, height } = dimensionsRef.current;
+    const seeds = initialPositions(width, height, props.nodes.length);
     const nodes: SimNode[] = props.nodes.map((node, index) => {
       const stored = previousPositions[node.id] ?? props.initialPositions[node.id];
-      const angle = index * 2.399963229728653;
-      const radius = 28 * Math.sqrt(index + 1);
       return {
         ...node,
-        index,
-        x: stored?.x ?? centerX + Math.cos(angle) * radius,
-        y: stored?.y ?? centerY + Math.sin(angle) * radius,
-        vx: 0,
-        vy: 0
+        x: stored && Number.isFinite(stored.x) ? stored.x : seeds[index * 2],
+        y: stored && Number.isFinite(stored.y) ? stored.y : seeds[index * 2 + 1]
       };
     });
-    const links: SimLink[] = props.edges.map((edge) => ({ ...edge, source: edge.source, target: edge.target }));
     simulatedNodesRef.current = nodes;
-    linksRef.current = links;
-    const startLocalSimulation = () => {
-      const simulation = forceSimulation<SimNode>(nodes)
-        .force('charge', forceManyBody<SimNode>().strength(-205).distanceMax(520))
-        .force('link', forceLink<SimNode, SimLink>(links).id((node) => node.id).distance(112).strength(0.34))
-        .force('center', forceCenter(centerX, centerY))
-        .force('collide', forceCollide<SimNode>((node) => (node.isRoot ? NODE_R : NODE_R - 1) + 11).iterations(2));
-      simulationRef.current = simulation;
-      simulation.on('tick', drawFrame).on('end', schedulePositionSave);
-      if (!runSimulation) simulation.stop();
-    };
-    const epoch = ++layoutEpoch.current;
-    if (largeGraph && typeof Worker !== 'undefined') {
-      try {
-        // VS Code Webviews allow Worker scripts through Blob/data URIs only.
-        const worker = new IssueGraphLayoutWorker();
-        layoutWorker.current = worker;
-        worker.onmessage = (event: MessageEvent<{ epoch: number; positions: Float32Array; settled: boolean }>) => {
-          if (layoutWorker.current !== worker || event.data.epoch !== layoutEpoch.current || event.data.positions.length !== nodes.length * 2) return;
-          nodes.forEach((node, index) => { if (dragRef.current?.id !== node.id) { node.x = event.data.positions[index * 2]; node.y = event.data.positions[index * 2 + 1]; } });
-          drawFrame(); if (event.data.settled) schedulePositionSave();
-        };
-        worker.onerror = () => { worker.terminate(); if (layoutWorker.current === worker) { layoutWorker.current = undefined; startLocalSimulation(); } };
-        worker.postMessage({ type: 'start', epoch, nodes: nodes.map(node => ({ id: node.id, x: node.x, y: node.y, isRoot: node.isRoot })),
-          links: props.edges.map(edge => ({ source: edge.source, target: edge.target })), width, height, active: runSimulation });
-      } catch { startLocalSimulation(); }
-    } else startLocalSimulation();
+    linksRef.current = props.edges;
+    const layout = startIssueGraphLayout({
+      nodes, links: props.edges, width, height, active: runSimulation, useWorker: largeGraph,
+      render(positions, settled) {
+        nodes.forEach((node, index) => {
+          if (dragRef.current?.id !== node.id) {
+            node.x = positions[index * 2]; node.y = positions[index * 2 + 1];
+          }
+        });
+        drawFrame();
+        if (settled) schedulePositionSave();
+      }
+    });
+    layoutRef.current = layout;
     drawFrame();
 
     return () => {
-      layoutWorker.current?.terminate(); layoutWorker.current = undefined;
-      simulationRef.current?.stop(); simulationRef.current?.on('tick', null).on('end', null); simulationRef.current = null;
+      layout.dispose();
+      layoutRef.current = undefined;
       if (requestRef.current !== undefined) window.cancelAnimationFrame(requestRef.current);
       requestRef.current = undefined;
       positionsRef.current = { ...positionsRef.current, ...Object.fromEntries(nodes.map((node) => [node.id, { x: node.x, y: node.y }])) };
@@ -334,22 +305,12 @@ export function IssueGraphView(props: IssueGraphProps) {
   }, [nodeLayoutKey, edgeKey, dimensions.width, dimensions.height]);
 
   useEffect(() => {
-    const simulation = simulationRef.current;
-    layoutWorker.current?.postMessage({ type: 'activity', epoch: layoutEpoch.current, active: runSimulation });
-    if (simulation) {
-      if (runSimulation) simulation.alpha(Math.max(simulation.alpha(), 0.16)).alphaTarget(0).restart();
-      else simulation.stop();
-    }
+    layoutRef.current?.setActive(runSimulation);
     drawFrame();
   }, [runSimulation]);
 
   useEffect(() => {
-    const onVisibilityChange = () => {
-      const simulation = simulationRef.current;
-      const active = document.visibilityState !== 'hidden' && props.active && effectiveAnimation;
-      layoutWorker.current?.postMessage({ type: 'activity', epoch: layoutEpoch.current, active });
-      if (simulation) { if (!active) simulation.stop(); else simulation.alpha(Math.max(simulation.alpha(), 0.16)).restart(); }
-    };
+    const onVisibilityChange = () => layoutRef.current?.setActive(document.visibilityState !== 'hidden' && props.active && effectiveAnimation);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [props.active, effectiveAnimation]);
@@ -381,12 +342,9 @@ export function IssueGraphView(props: IssueGraphProps) {
         if (!node) return;
         const x = (screenX - cameraRef.current.x) / cameraRef.current.scale;
         const y = (screenY - cameraRef.current.y) / cameraRef.current.scale;
-        node.fx = x;
-        node.fy = y;
         node.x = x;
         node.y = y;
-        layoutWorker.current?.postMessage({ type: 'pin', epoch: layoutEpoch.current, id: node.id, x, y });
-        if (!effectiveAnimation) { node.fx = null; node.fy = null; }
+        layoutRef.current?.pin(node.id, x, y);
         schedulePositionSave();
         drawFrame();
         return;
@@ -404,12 +362,7 @@ export function IssueGraphView(props: IssueGraphProps) {
       dragRef.current = undefined;
       if (drag.mode === 'node') {
         const node = simulatedNodesRef.current.find((item) => item.id === drag.id);
-        if (node) {
-          node.fx = null;
-          node.fy = null;
-          layoutWorker.current?.postMessage({ type: 'pin', epoch: layoutEpoch.current, id: node.id, x: node.x, y: node.y, release: true });
-        }
-        if (runSimulation) simulationRef.current?.alpha(0.22).alphaTarget(0).restart();
+        if (node) layoutRef.current?.pin(node.id, node.x, node.y, true);
         schedulePositionSave();
       }
       drawFrame();
@@ -475,23 +428,9 @@ export function IssueGraphView(props: IssueGraphProps) {
 
   const resetLayout = (): void => {
     positionsRef.current = {};
-    const simulation = simulationRef.current;
-    layoutWorker.current?.postMessage({ type: 'reset', epoch: layoutEpoch.current });
-    if (simulation) {
-      const { width, height } = dimensionsRef.current;
-      simulatedNodesRef.current.forEach((node, index) => {
-        const angle = index * 2.399963229728653;
-        const radius = 28 * Math.sqrt(index + 1);
-        node.x = width / 2 + Math.cos(angle) * radius;
-        node.y = height / 2 + Math.sin(angle) * radius;
-        node.vx = 0; node.vy = 0; node.fx = null; node.fy = null;
-      });
-      if (runSimulation) simulation.alpha(1).restart();
-      else simulation.stop();
-      drawFrame();
-    }
+    layoutRef.current?.reset();
     saveCamera({ x: 0, y: 0, scale: 1 });
-    savePositions();
+    schedulePositionSave();
   };
 
   const startNodeDrag = (event: PointerEvent, id: string): void => {
@@ -500,10 +439,7 @@ export function IssueGraphView(props: IssueGraphProps) {
     const node = simulatedNodesRef.current.find((item) => item.id === id);
     if (!node) return;
     dragRef.current = { pointerId: event.pointerId, id, mode: 'node', startX: event.clientX, startY: event.clientY, originX: node.x, originY: node.y };
-    node.fx = node.x;
-    node.fy = node.y;
-    if (effectiveAnimation) simulationRef.current?.alphaTarget(0.17).restart();
-    layoutWorker.current?.postMessage({ type: 'pin', epoch: layoutEpoch.current, id, x: node.x, y: node.y });
+    layoutRef.current?.pin(id, node.x, node.y);
   };
 
   const startPan = (event: PointerEvent): void => {

@@ -6,7 +6,7 @@ import test from 'node:test';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 import { webviewBundle } from './webview-bundle.mjs';
-const { html, script } = await webviewBundle('dashboard');
+const { html, mount: mountBundle } = await webviewBundle('dashboard');
 const dashboardCss = await readFile(new URL('../../src/webview/dashboard.css', import.meta.url), 'utf8');
 
 test('persistent navigation exposes the supported modes, follows host navigation and never reads on focus', async t => {
@@ -1822,7 +1822,7 @@ async function mount(initialState, initialSnapshot, storage = {}, beforeMount = 
     while (!condition() && performance.now() < deadline) await tick();
     assert.ok(condition(), description);
   };
-  dom.window.eval(script);
+  await mountBundle(dom.window);
   await waitFor(() => requests.some(request => request.type === 'ready'), 'the dashboard announces readiness before hydration');
   assert.equal(requests[0]?.type, 'ready');
   dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'snapshot', snapshot: initialSnapshot } }));

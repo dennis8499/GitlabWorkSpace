@@ -9,7 +9,7 @@ import { acquireValidationLock, preparationInputs } from './validation-runtime.m
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'glw-orchestration-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const directories = new Set(['.github', 'src', 'test', 'scripts', 'docs', 'resources/bmad', 'resources/codicons']);
+  const directories = new Set(['.github', 'src', 'test', 'scripts', 'docs', 'rust', 'resources/bmad', 'resources/codicons']);
   async function put(name, contents) {
     await mkdir(path.dirname(path.join(root, name)), { recursive: true });
     await writeFile(path.join(root, name), contents);
@@ -21,12 +21,16 @@ async function fixture(t) {
   await put('package.json', JSON.stringify({ version: '1.2.3' }));
   await put('node_modules/eslint/bin/eslint.js', "if(process.env.FAKE_LINT_FAILURE==='1')process.exit(8);");
   await put('test/network-test-environment.cjs', await readFile(new URL('../test/network-test-environment.cjs', import.meta.url), 'utf8'));
-  for (const name of ['run-validation.mjs', 'validation-runtime.mjs', 'vsix-runtime-resources.json']) {
+  for (const name of ['run-validation.mjs', 'validation-runtime.mjs', 'browser-module-boundary.mjs', 'vsix-runtime-resources.json']) {
     await put(`scripts/${name}`, await readFile(new URL(name, import.meta.url), 'utf8'));
   }
   const write = `const put=(name,data='built')=>{fs.mkdirSync(path.dirname(name),{recursive:true});fs.writeFileSync(name,data);};`;
   const header = `import fs from 'node:fs';import path from 'node:path';${write}`;
   await put('scripts/clean-compiled.mjs', `${header}fs.rmSync('out',{recursive:true,force:true});`);
+  await put('scripts/build-wasm.mjs', `${header}
+    const mode=process.argv.at(-1);
+    if(mode==='all'||mode==='host'){put('out/wasm/workspace_core.js');put('out/wasm/workspace_core_bg.wasm');}
+    if(mode==='all'||mode==='web')put('.tmp/wasm/web/workspace_core.js');`);
   await put('node_modules/typescript/bin/tsc', `${header}
     if(process.argv.at(-1)==='.'){
       put('out/src/extension.js');put('out/test/unit/unit.test.js',"require('node:test')('unit',()=>{});");
@@ -104,7 +108,7 @@ test('quick validates types and current unit/tooling without bundles, editor or 
   const child = run({}, 'quick');
   assert.equal(child.status, 0, child.stderr || child.stdout);
   const result = JSON.parse(await readFile(path.join(evidenceDir, 'timings.json'), 'utf8'));
-  assert.deepEqual(result.stages.map(stage => stage.id), ['lint', 'clean-compiled', 'compile', 'typecheck-webview', 'unit', 'release-tooling']);
+  assert.deepEqual(result.stages.map(stage => stage.id), ['lint', 'clean-compiled', 'build-wasm', 'compile', 'typecheck-webview', 'test-rust', 'unit', 'release-tooling']);
   assert.ok(result.stages[0].command.includes('--cache-strategy'));
 });
 
@@ -113,7 +117,7 @@ test('unit needs only lint and host compilation', async t => {
   const child = run({}, 'unit');
   assert.equal(child.status, 0, child.stderr || child.stdout);
   const result = JSON.parse(await readFile(path.join(evidenceDir, 'timings.json'), 'utf8'));
-  assert.deepEqual(result.stages.map(stage => stage.id), ['lint', 'clean-compiled', 'compile', 'unit']);
+  assert.deepEqual(result.stages.map(stage => stage.id), ['lint', 'clean-compiled', 'build-wasm', 'compile', 'test-rust', 'unit']);
 });
 
 test('UI validates current behavior and real host core once before packaging', async t => {

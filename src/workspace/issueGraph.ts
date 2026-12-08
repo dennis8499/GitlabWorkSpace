@@ -138,24 +138,20 @@ export function issueGraphEdge(source: string, target: string, type: IssueGraphE
 }
 
 /** Keep matching primary Issues and their immediate relations, including out-of-filter context. */
+export type SelectIssueGraphIndices = (nodes: IssueGraphNode[], edges: IssueGraphEdge[], matchingRootIds: string[], boardId?: number) =>
+  { nodeIndices: number[]; edgeIndices: number[]; rootCount: number };
+
 export function selectIssueGraph(
   graph: IssueGraphSnapshot,
   matchingRootIds: ReadonlySet<string>,
-  boardId: number | 'all'
+  boardId: number | 'all',
+  select: SelectIssueGraphIndices
 ): { nodes: IssueGraphNode[]; edges: IssueGraphEdge[]; rootCount: number } {
-  const rootIds = new Set(graph.nodes
-    .filter((node) => node.isRoot && matchingRootIds.has(node.id) && (boardId === 'all' || node.boardIds.includes(boardId)))
-    .map((node) => node.id));
-  const includedIds = new Set(rootIds);
-  for (const edge of graph.edges) {
-    if (rootIds.has(edge.source)) includedIds.add(edge.target);
-    if (rootIds.has(edge.target)) includedIds.add(edge.source);
-  }
+  const { nodeIndices, edgeIndices, rootCount } = select(graph.nodes, graph.edges, [...matchingRootIds], boardId === 'all' ? undefined : boardId);
   return {
-    nodes: graph.nodes.filter((node) => includedIds.has(node.id)),
-    edges: graph.edges.filter((edge) => includedIds.has(edge.source) && includedIds.has(edge.target) &&
-      (rootIds.has(edge.source) || rootIds.has(edge.target))),
-    rootCount: rootIds.size
+    nodes: nodeIndices.map(index => graph.nodes[index]),
+    edges: edgeIndices.map(index => graph.edges[index]),
+    rootCount
   };
 }
 

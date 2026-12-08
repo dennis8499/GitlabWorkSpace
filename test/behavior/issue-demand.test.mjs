@@ -3,7 +3,7 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { webviewBundle } from './webview-bundle.mjs';
 
-const { script } = await webviewBundle('issue-test');
+const { mount: mountBundle } = await webviewBundle('issue-test');
 const project = { id: 1, path_with_namespace: 'team/one', web_url: 'https://gitlab.test/team/one' };
 const second = { ...project, id: 2, path_with_namespace: 'team/two' };
 const user = { id: 9, name: 'Tester', username: 'tester' };
@@ -19,7 +19,7 @@ async function mount(t) {
   t.after(() => dom.window.close());
   const requests = [];
   dom.window.addEventListener('workspaceIssueRequest', event => requests.push(event.detail));
-  dom.window.eval(script);
+  await mountBundle(dom.window);
   const tick = () => new Promise(resolve => setTimeout(resolve, 100));
   const send = async data => { dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data })); await tick(); };
   const input = async (element, value, type = 'input') => { element.value = value; element.dispatchEvent(new dom.window.Event(type, { bubbles: true })); await tick(); };

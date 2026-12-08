@@ -3,27 +3,32 @@ import { workspaceSettingIds } from './workspaceProtocol';
 import type { IssueAction, IssuePanelRequest } from '../issues/protocol';
 import type { GitAction } from '../git/gitProtocol';
 import { isGitPanelRequest } from '../git/gitProtocol';
+import { hostWorkspaceCore } from '../wasm/host';
 
-type Check = (value: unknown) => boolean;
+type Check =
+  | { kind: 'string'; min: number; max: number }
+  | { kind: 'boolean' | 'integer' | 'id' | 'operationId' }
+  | { kind: 'optional' | 'nullable' | 'defaultObject'; rule: Check }
+  | { kind: 'one'; values: string[] }
+  | { kind: 'any'; rules: Check[] }
+  | { kind: 'array' | 'dictionary'; rule: Check; max: number }
+  | { kind: 'object'; fields: Shape }
+  | { kind: 'variant'; tag: string; schemas: Record<string, Shape>; common: Shape };
 type Shape = Record<string, Check>;
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
-  && [Object.prototype, null].includes(Object.getPrototypeOf(value));
-const string = (max = 2048, min = 0): Check => value => typeof value === 'string' && value.length >= min && value.length <= max && !value.includes('\0');
+const string = (max = 2048, min = 0): Check => ({ kind: 'string', min, max });
 const text = string(32000), key = string(2048, 1), identity = string(160, 1), path = string(32767, 1);
-const boolean: Check = value => typeof value === 'boolean';
-const integer: Check = value => Number.isSafeInteger(value) && Number(value) >= 0;
-const id: Check = value => Number.isSafeInteger(value) && Number(value) > 0;
-const optional = (check: Check): Check => value => value === undefined || check(value);
-const nullable = (check: Check): Check => value => value === null || check(value);
-const one = (...values: unknown[]): Check => value => values.includes(value);
-const array = (check: Check, max = 1000): Check => value => Array.isArray(value) && value.length <= max && value.every(check);
-const object = (shape: Shape): Check => value => record(value) && Object.keys(value).every(name => Object.hasOwn(shape, name))
-  && Object.entries(shape).every(([name, check]) => check(value[name]));
-const dictionary = (check: Check, max = 1000): Check => value => record(value) && Object.keys(value).length <= max
-  && Object.entries(value).every(([name, item]) => identity(name) && !['__proto__', 'constructor', 'prototype'].includes(name) && check(item));
+const boolean: Check = { kind: 'boolean' };
+const integer: Check = { kind: 'integer' };
+const id: Check = { kind: 'id' };
+const optional = (rule: Check): Check => ({ kind: 'optional', rule });
+const nullable = (rule: Check): Check => ({ kind: 'nullable', rule });
+const one = (...values: string[]): Check => ({ kind: 'one', values });
+const array = (rule: Check, max = 1000): Check => ({ kind: 'array', rule, max });
+const object = (fields: Shape): Check => ({ kind: 'object', fields });
+const dictionary = (rule: Check, max = 1000): Check => ({ kind: 'dictionary', rule, max });
 const strings = array(key), ids = array(id, 10000), tool = one('merge-reviewer', 'release-reviewer');
 const source = one('gitea', 'github'), mode = one('dashboard', 'clone', 'sa', 'bmad', 'developer', 'reviewer', 'git');
-const metadata: Shape = { operationId: optional(value => identity(value) && /^[a-z0-9-]{1,100}$/i.test(String(value))),
+const metadata: Shape = { operationId: optional({ kind: 'operationId' }),
   operationScope: optional(string(500)), hostSessionId: optional(identity), scopeEpoch: optional(integer), projectRevision: optional(key),
   uiIntentId: optional(object({ viewId: identity, sequence: integer })), hostNavigationGeneration: optional(integer) };
 const issueMetadata: Shape = { requestId: optional(identity), operationId: optional(identity), operationScope: optional(string(500)),
@@ -36,8 +41,7 @@ const relationSchemas = {
   createChild: { title: string(1024, 1) }, addChild: { taskIid: id },
   link: { targetProjectId: id, targetIssueIid: id, linkType: one('relates_to', 'blocks', 'is_blocked_by') }, unlink: { linkId: id }
 };
-const variant = (schemas: Record<string, Shape>, common: Shape = {}): Check => value => record(value) && typeof value.type === 'string'
-  && Object.hasOwn(schemas, value.type) && object({ ...common, ...schemas[value.type], type: one(value.type) })(value);
+const variant = (schemas: Record<string, Shape>, common: Shape = {}, tag = 'type'): Check => ({ kind: 'variant', tag, schemas, common });
 const relation = variant(relationSchemas);
 const invokeSchemas = {
   close: {}, reopen: {}, subscribe: {}, unsubscribe: {}, todo: {}, todoDone: { todoId: id },
@@ -51,9 +55,9 @@ const invokeSchemas = {
   createChild: { title: string(1024, 1), description: optional(text) }, addChild: { taskIid: id }, removeChild: { taskId: key },
   setChildState: { taskId: key, stateEvent: one('close', 'reopen') }, updateChild: { taskId: key, title: string(1024, 1), description: optional(text) }
 } satisfies Record<IssueAction, Shape>;
-const invoke: Check = value => record(value) && typeof value.action === 'string' && Object.hasOwn(invokeSchemas, value.action)
-  && object({ ...issueMetadata, type: one('invoke'), issueId: id, action: one(value.action),
-    payload: item => object(invokeSchemas[value.action as IssueAction])(item ?? {}) })(value);
+const invoke = variant(Object.fromEntries(Object.entries(invokeSchemas).map(([action, fields]) =>
+  [action, { payload: { kind: 'defaultObject', rule: object(fields) } }])),
+{ ...issueMetadata, type: one('invoke'), issueId: id }, 'action');
 const issueSchemas = {
   ready: {}, reconcileOperations: { pendingIds: optional(array(identity, 200)) }, confirmOperationResult: { targetOperationId: identity },
   cancelUpload: { targetRequestId: identity }, refresh: {},
@@ -70,7 +74,8 @@ const issueSchemas = {
   invoke: {}, openIssueInGitLab: { issueId: id }, openLink: { url: string(8192, 1) },
   openAttachmentInBrowser: { url: string(8192, 1), projectId: id }
 } satisfies Record<IssuePanelRequest['type'], Shape>;
-const issueRequest: Check = value => record(value) && value.type === 'invoke' ? invoke(value) : variant(issueSchemas, issueMetadata)(value);
+const { invoke: _invoke, ...otherIssueSchemas } = issueSchemas;
+const issueRequest: Check = { kind: 'any', rules: [invoke, variant(otherIssueSchemas, issueMetadata)] };
 
 const pullSource = object({ remote: string(500, 1), branch: string(240, 1) });
 const gitSchemas = {
@@ -104,9 +109,7 @@ const codexSourceSchemas: Record<string, Shape> = {
   review: { ...review, action: one('resume', 'refresh') },
   'merge-request': { ...projectMr, reviewerTool: tool, expectedScope: optional(key) }
 };
-const codexCliSource: Check = value => record(value) && typeof value.kind === 'string'
-  && Object.hasOwn(codexSourceSchemas, value.kind)
-  && object({ ...codexSourceSchemas[value.kind], kind: one(value.kind) })(value);
+const codexCliSource = variant(codexSourceSchemas, {}, 'kind');
 export const workspaceRequestSchemas = {
   runCodexCli: { source: codexCliSource },
   resetCodexCliRun: { runId: identity }, showCodexCliTerminal: { runId: identity },
@@ -158,8 +161,12 @@ export const workspaceRequestSchemas = {
 export class WorkspaceProtocolError extends Error {
   constructor() { super('此操作已移除或工作台訊息格式無效，請重新開啟工作台。'); }
 }
+const schema = variant(workspaceRequestSchemas, metadata);
+let validator: InstanceType<ReturnType<typeof hostWorkspaceCore>['WorkspaceRequestValidator']> | undefined;
+
 export function isWorkspaceRequest(value: unknown): value is WorkspaceRequest {
-  if (!variant(workspaceRequestSchemas, metadata)(value)) return false;
+  if (!validator) validator = new (hostWorkspaceCore().WorkspaceRequestValidator)(schema);
+  if (!validator.isValid(value)) return false;
   const request = value as WorkspaceRequest;
   if (!request.type.startsWith('git')) return true;
   const payload = Object.fromEntries(Object.entries(request).filter(([name]) => !Object.hasOwn(metadata, name)));

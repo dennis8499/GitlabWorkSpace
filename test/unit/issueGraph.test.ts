@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { hostWorkspaceCore } from '../../src/wasm/host';
 import {
   applyIssueGraphPatch, createIssueGraphPatch, issueGraphBoardColor, issueGraphEdge, issueGraphNodeKey, mapWithConcurrency, selectIssueGraph,
   type IssueGraphNode, type IssueGraphSnapshot
@@ -59,11 +60,12 @@ test('filters primary Issues but retains only their directly connected context',
     ],
     boardIssueIds: {}, boardStatus: {}, errors: [], updatedAt: 0
   };
-  const result = selectIssueGraph(graph, new Set(['a']), 'all');
+  const select = hostWorkspaceCore().selectIssueGraphIndices;
+  const result = selectIssueGraph(graph, new Set(['a']), 'all', select);
   assert.equal(result.rootCount, 1);
   assert.deepEqual(result.nodes.map((node) => node.id), ['a', 'c']);
   assert.deepEqual(result.edges.map((edge) => edge.id), ['parent:a-c']);
-  assert.deepEqual(selectIssueGraph(graph, new Set(['a', 'b']), 32).nodes.map((node) => node.id), ['b']);
+  assert.deepEqual(selectIssueGraph(graph, new Set(['a', 'b']), 32, select).nodes.map((node) => node.id), ['b']);
 });
 
 test('limits concurrent API work and keeps results in their original order', async () => {

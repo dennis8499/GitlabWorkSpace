@@ -4,7 +4,7 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 import { webviewBundle } from './webview-bundle.mjs';
 import { bmadUiSnapshot } from '../fixtures/bmad-ui.mjs';
 
-const { html, script } = await webviewBundle('dashboard');
+const { html, mount: mountBundle } = await webviewBundle('dashboard');
 const clone = value => structuredClone(value);
 const root = 'C:/team';
 const scope = value => 'project-root:' + value.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
@@ -46,7 +46,7 @@ async function mount(t, data = snapshot(), saved = { mode: data.activeMode }) {
     if (request.type === 'loadReviewSessions') queueMicrotask(() => send({ ...request, type: 'reviewSessions', sessions: [] }));
   } });
   const tick = async () => { await new Promise(resolve => dom.window.requestAnimationFrame(() => dom.window.requestAnimationFrame(resolve))); await new Promise(resolve => setTimeout(resolve, 0)); };
-  dom.window.eval(script); await tick(); send({ type: 'snapshot', snapshot: data }); await tick();
+  await mountBundle(dom.window); await tick(); send({ type: 'snapshot', snapshot: data }); await tick();
   t.after(() => { dom.window.close(); assert.deepEqual(errors, []); });
   return { dom, document: dom.window.document, requests, tick, send,
     async snapshot(value) { send({ type: 'snapshot', snapshot: value }); await tick(); },

@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { CloneOperationState, WorkspaceRequest } from '../workspace/workspaceProtocol';
 import type { ActionController } from '../workspace/actionController';
-import { isActiveOperation, type WorkspaceOperationState } from '../workspace/operations';
+import { isActiveOperation, type WorkspaceOperationState } from '../workspace/operationProtocol';
 import { useActionSelector } from './useActions';
 import { NativeDialog } from './NativeDialog';
 import { OperationFeedback } from './OperationFeedback';

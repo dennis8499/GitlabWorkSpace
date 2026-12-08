@@ -8,25 +8,38 @@ import { createHash } from 'node:crypto';
 
 // Isolated real Renderer measurements; no GitLab, user browser or shared build assets.
 const graph = fileURLToPath(new URL('../../src/webview/IssueGraph.tsx', import.meta.url)).replaceAll('\\', '/');
+const worker = fileURLToPath(new URL('../../src/webview/issueGraphLayoutWorker.ts', import.meta.url)).replaceAll('\\', '/');
 const baseline = process.argv.includes('--baseline');
 const workerSmoke = process.argv.includes('--worker-smoke');
-const baselineSource = baseline ? execFileSync('git', ['show', 'HEAD:src/webview/IssueGraph.tsx'], { encoding: 'utf8' }) : undefined;
+const readBaseline = file => execFileSync('git', ['-c', 'core.fsmonitor=false', 'show', 'HEAD:' + file], { encoding: 'utf8' });
+const baselineSource = baseline ? readBaseline('src/webview/IssueGraph.tsx') : undefined;
+const hasLoader = !baselineSource || baselineSource.includes('function loadIssueGraphView');
 const result = await build({ configFile: false, publicDir: false, logLevel: 'silent',
+  resolve: { alias: {
+    'gitlab-workspace-issues': fileURLToPath(new URL('../../.tmp/wasm/web/issue_panel_view.js', import.meta.url)),
+    'gitlab-workspace-issue-layout': fileURLToPath(new URL('../../.tmp/wasm/web/issue_graph_layout.js', import.meta.url))
+  } },
+  worker: { plugins: () => baseline ? [{ name: 'baseline-worker', load: id => id.replaceAll('\\', '/') === worker
+    ? readBaseline('src/webview/issueGraphLayoutWorker.ts') : undefined }] : [] },
   plugins: [{ name: 'graph-benchmark', resolveId: id => id === 'graph-benchmark' ? '\0graph-benchmark' : undefined,
-    load: id => id.replaceAll('\\', '/') === graph && baseline ? baselineSource : id === '\0graph-benchmark' ? `import {h,render} from 'preact'; import {useState} from 'preact/hooks'; import {IssueGraphView} from ${JSON.stringify(graph)};
+    load: id => id.replaceAll('\\', '/') === graph && baseline ? baselineSource : id === '\0graph-benchmark' ? `import {h,render} from 'preact'; import {useState} from 'preact/hooks';
+      import {${hasLoader ? 'loadIssueGraphView' : 'IssueGraphView'}} from ${JSON.stringify(graph)};
+      ${hasLoader ? 'const IssueGraphView = await loadIssueGraphView();' : ''}
       const noop=()=>{}; const nodes=count=>Array.from({length:count},(_,i)=>({id:'n'+i,sourceIds:[],kind:'issue',projectId:1,namespacePath:'team/repo',iid:String(i+1),title:'Issue '+(i+1)+' renderer benchmark',state:'opened',labels:[{name:'feature',color:'#336699'}],assignees:[],boardIds:[1],assignedToMe:true,isRoot:true}));
       function App({count,animate}){const [selectedId,select]=useState();const [active,setActive]=useState(true);window.setGraphActive=setActive;const fixture=window.fixture??=new Map();if(!fixture.has(count)){const list=nodes(count);fixture.set(count,{nodes:list,edges:list.slice(1).map((node,i)=>({id:'e'+i,source:'n'+i,target:node.id,type:'relates_to'}))});}return h(IssueGraphView,{...fixture.get(count),boards:[{id:1,name:'Board'}],boardStatuses:{1:{status:'ready'}},projects:[],matchingRoots:new Set(fixture.get(count).nodes.map(n=>n.id)),selectedId,initialPositions:{},initialCamera:{x:0,y:0,scale:1},animationEnabled:animate,active,onAnimationEnabledChange:noop,onPositionsChange:positions=>window.latestPositions=positions,onCameraChange:noop,onSelect:select,onOpenIssue:noop});}
       window.mountGraph=(count,animate)=>render(h(App,{count,animate,key:count+':'+animate}),document.getElementById('root'));` : undefined }],
-  build: { write: false, emptyOutDir: false, rollupOptions: { input: 'graph-benchmark', output: { format: 'es' } } } });
+  build: { write: false, emptyOutDir: false, assetsInlineLimit: name => name.endsWith('.wasm') ? false : undefined,
+    rollupOptions: { input: 'graph-benchmark', output: { format: 'es' } } } });
 const script = result.output.find(item => item.type === 'chunk' && item.isEntry).code;
 const css = await readFile(new URL('../../src/webview/dashboard.css', import.meta.url), 'utf8');
-const html = `<!doctype html>${workerSmoke ? '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\' \'unsafe-inline\'; style-src \'unsafe-inline\'; worker-src blob:;">' : ''}<style>${css}html,body{margin:0;width:1400px;height:900px}#root{height:820px;padding:20px}.issue-graph-workspace{height:780px}</style><div id="root"></div>`;
+const html = `<!doctype html>${workerSmoke ? '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\' \'unsafe-inline\' \'wasm-unsafe-eval\'; connect-src \'self\'; style-src \'unsafe-inline\'; worker-src blob:;">' : ''}<style>${css}html,body{margin:0;width:1400px;height:900px}#root{height:820px;padding:20px}.issue-graph-workspace{height:780px}</style><div id="root"></div>`;
 const files = new Map(result.output.map(item => [item.fileName, item.type === 'chunk' ? item.code : item.source]));
 if (process.env.GRAPH_DEBUG) process.stderr.write(JSON.stringify([...files.keys()]) + '\n');
 if (process.env.GRAPH_DEBUG) process.stderr.write(script.slice(script.indexOf('new Worker') - 80, script.indexOf('new Worker') + 400) + '\n');
 const server = createServer((request, response) => {
   const asset = files.get(request.url.slice(1));
-  response.setHeader('Content-Type', asset ? 'application/javascript' : 'text/html'); response.end(asset ?? html);
+  response.setHeader('Content-Type', request.url.endsWith('.wasm') ? 'application/wasm' : asset ? 'application/javascript' : 'text/html');
+  response.end(asset ?? html);
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe',

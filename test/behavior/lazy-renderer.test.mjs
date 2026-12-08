@@ -46,7 +46,8 @@ test('lazy feature chunks preserve navigation, retry and native modal behavior',
     if (name === delayed) { delayed = undefined; await delay; }
     let body = assets.get(name);
     if (name === 'dashboard.html') body = body.toString().replace('<head>', `<head><meta http-equiv="Content-Security-Policy" content="${createWebviewCsp("'self'", 'lazy-test', 'dashboard')}">`).replace(/<script\b/g, '<script nonce="lazy-test"');
-    await route.fulfill({ body, contentType: name.endsWith('.js') ? 'application/javascript' : name.endsWith('.css') ? 'text/css' : name.endsWith('.ttf') ? 'font/ttf' : name.endsWith('.json') ? 'application/json' : 'text/html' });
+    const types = { '.js': 'application/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.json': 'application/json', '.wasm': 'application/wasm' };
+    await route.fulfill({ body, contentType: types[path.extname(name)] ?? 'text/html' });
   });
   await page.addInitScript(initial => {
     window.lazyRequests = []; window.lazyCsp = []; window.lazySaved = {};
@@ -60,11 +61,69 @@ test('lazy feature chunks preserve navigation, retry and native modal behavior',
   }, initial);
   await page.goto('http://127.0.0.1:7878/dashboard.html');
   await page.locator('.home-dashboard').waitFor();
-  const featureNames = ['IssueGraph', 'GitControlPanel', 'SkillsGuide', 'BmadPanel'];
+  assert.ok(requested.some(name => name.endsWith('.wasm')), 'the packaged dashboard initialized its WASM core');
+  const gitWasm = [...assets.keys()].find(name => name.endsWith('git_graph_view_bg.wasm'));
+  const accountWasm = [...assets.keys()].find(name => name.endsWith('account_panel_view_bg.wasm'));
+  const graphWasm = 'issue_graph_layout_bg.wasm';
+  const relationsWasm = 'issue_panel_view_bg.wasm';
+  const codexWasm = 'codex_runs_view_bg.wasm';
+  assert.ok(gitWasm);
+  assert.ok(accountWasm);
+  assert.ok(!requested.includes(gitWasm), 'home does not load the Git renderer');
+  assert.ok(!requested.includes(accountWasm), 'home does not load the account renderer');
+  for (const asset of [graphWasm, relationsWasm, codexWasm]) {
+    assert.ok(assets.has(asset));
+    assert.ok(!requested.includes(asset), `home does not load ${asset}`);
+  }
+  const featureNames = ['IssueGraph', 'IssueRelationsView', 'GitControlPanel', 'SkillsGuide', 'BmadPanel', 'AccountPanel', 'CodexCliRunView'];
   for (const name of featureNames) assert.equal(requested.includes(featureFile(name)), false, `Home must not load ${name}`);
   let generation = 0;
   const send = data => page.evaluate(data => window.dispatchEvent(new MessageEvent('message', { data })), data);
   const navigate = mode => send({ type: 'hostNavigation', generation: ++generation, values: { mode } });
+
+  await t.test('opening account settings loads its Rust renderer without issuing an account mutation', async () => {
+    await send({ type: 'openAccountManager', intent: { id: 'lazy-account-settings', startLogin: false } });
+    const dialog = page.getByRole('dialog', { name: '帳號與連線' });
+    await dialog.locator('.accounts-panel').waitFor();
+    assert.equal(requested.filter(name => name === accountWasm).length, 1);
+    assert.ok(!requested.includes(gitWasm));
+    const mutations = await page.evaluate(() => window.lazyRequests.filter(request =>
+      ['addAccount', 'switchAccount', 'disconnect', 'removeAccount'].includes(request.type)));
+    assert.deepEqual(mutations, []);
+    await dialog.getByRole('button', { name: '關閉', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  });
+
+  await t.test('opening Git loads its Rust renderer on demand', async () => {
+    await navigate('git');
+    await page.locator('.git-workbench').waitFor();
+    assert.equal(requested.filter(name => name === gitWasm).length, 1);
+    await navigate('dashboard');
+    await page.locator('.home-dashboard').waitFor();
+  });
+
+  await t.test('the Issue graph and relation editor load their own WASM modules on demand', async () => {
+    await navigate('developer');
+    await page.getByRole('button', { name: '圖譜', exact: true }).click();
+    const issue = initial.issues[0], id = `project:${issue.project_id}:issue:${issue.iid}`;
+    await send({ type: 'snapshot', snapshot: { ...initial, activeMode: 'developer', issueGraph: {
+      connectedScope: initial.connectedScope, status: 'ready', roots: [id],
+      nodes: [{ id, kind: 'issue', title: issue.title, state: issue.state, iid: String(issue.iid),
+        namespacePath: initial.projects[0].path_with_namespace, projectId: issue.project_id, isRoot: true,
+        sourceIds: [], labels: [], assignees: [], boardIds: [], assignedToMe: true, relationsStatus: 'ready' }],
+      edges: [], boardIssueIds: {}, boardStatus: {}, errors: [], updatedAt: Date.now()
+    } } });
+    const node = page.locator('.graph-node');
+    await node.waitFor();
+    assert.equal(requested.filter(name => name === graphWasm).length, 1);
+    assert.ok(!requested.includes(relationsWasm));
+    await node.focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.issue-relation-editor').waitFor();
+    assert.equal(requested.filter(name => name === relationsWasm).length, 1);
+    await navigate('dashboard');
+    await page.locator('.home-dashboard').waitFor();
+  });
 
   await t.test('a delayed feature never restores an obsolete page', async () => {
     await navigate('sa'); await page.locator('.lazy-feature').waitFor();
@@ -79,6 +138,16 @@ test('lazy feature chunks preserve navigation, retry and native modal behavior',
     await page.getByRole('button', { name: '重試載入BMAD' }).click();
     await page.locator('.bmad-panel').waitFor({ timeout: 5000 });
     assert.equal(await page.evaluate(() => window.lazyRequests.length), before);
+  });
+  await t.test('the Codex run renderer loads when there is a run and forwards its identity', async () => {
+    assert.ok(!requested.includes(codexWasm));
+    await send({ type: 'snapshot', snapshot: { ...initial, activeMode: 'bmad', codexCliRuns: [{
+      runId: 'lazy-codex-run', title: '本機工作', state: 'running', source: 'bmad', terminalAvailable: true
+    }] } });
+    await page.getByRole('button', { name: '查看 本機工作 終端' }).click();
+    assert.equal(requested.filter(name => name === codexWasm).length, 1);
+    const request = await page.evaluate(() => window.lazyRequests.findLast(request => request.type === 'showCodexCliTerminal'));
+    assert.equal(request?.runId, 'lazy-codex-run');
   });
   await t.test('HTML dialog uses the top layer and follows the VS Code reduce-motion class', async () => {
     await navigate('dashboard');

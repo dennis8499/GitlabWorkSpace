@@ -3,7 +3,7 @@ import test from 'node:test';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { webviewBundle } from './webview-bundle.mjs';
 
-const { html, script } = await webviewBundle('dashboard');
+const { html, mount: mountBundle } = await webviewBundle('dashboard');
 
 function repository(id) {
   return { id, name: id, path: `C:/workspace/${id}`, branch: 'main', headCommit: 'a'.repeat(40),
@@ -37,7 +37,7 @@ async function mount(t, saved, navigationState) {
     for (let attempt = 0; attempt < 50 && !condition(); attempt++) await tick();
     assert.ok(condition(), description);
   };
-  dom.window.eval(script);
+  await mountBundle(dom.window);
   await until(() => requests.some(request => request.type === 'ready'), 'dashboard announces readiness');
   send({ type: 'snapshot', snapshot: workspace('git', navigationState) });
   await until(() => requests.some(request => request.type === 'gitReady'), 'Git subscribes before requesting its inventory');

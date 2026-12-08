@@ -5,7 +5,8 @@ import path from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { atomicNetworkJson, networkRuntimeRoot } from '../api/localNetworkLease';
 import type { PythonRuntime } from './pythonRuntime';
-import { isReviewerTool, reviewSessionActions, type ReviewerToolId, type ReviewOutcomeSummary, type ReviewSessionSummary, type ReviewBudgetSummary,
+import { reviewSessionActions } from './reviewSessionPolicy';
+import { isReviewerTool, type ReviewerToolId, type ReviewOutcomeSummary, type ReviewSessionSummary, type ReviewBudgetSummary,
   type ReviewProgressSummary,
   type WorkflowKitRunnerBinding } from './reviewSessionProtocol';
 import { workflowKitPythonCommand } from './workflowKitRunner';

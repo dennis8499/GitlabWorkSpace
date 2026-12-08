@@ -6,7 +6,8 @@ import type { BmadEnvironmentCheck } from '../workspace/bmadEnvironmentProtocol'
 import type { InstalledWorkflowKitState } from '../workspace/workspaceProtocol';
 import { bmadKitTaskIssue } from '../workspace/bmadKit';
 import { BMAD_CAPABILITY_GUIDES, BMAD_CODEX_COMMAND, BMAD_DOCUMENTATION_LINKS, BMAD_GUIDANCE_VERSION, BMAD_TASK_GUIDES } from '../workspace/bmadGuide';
-import { BMAD_ENTRIES, bmadAutoBuildIssue, bmadEntry, bmadEntrySkills } from '../workspace/bmadEntrypoints';
+import { BMAD_ENTRIES, bmadEntry } from '../workspace/bmadEntrypoints';
+import { bmadPolicy } from './workspaceCore';
 import './bmad-panel.css';
 
 export interface BmadPanelProps {
@@ -27,6 +28,7 @@ export interface BmadPanelProps {
 }
 
 type Section = 'start' | 'capabilities' | 'progress';
+const { bmadAutoBuildIssue, bmadEntrySkills } = bmadPolicy;
 const sections: Array<{ id: Section; label: string }> = [
   { id: 'start', label: '開始使用' }, { id: 'capabilities', label: '我想做什麼' }, { id: 'progress', label: '目前進度' }
 ];

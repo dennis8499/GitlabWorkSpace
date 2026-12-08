@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
 import test from 'node:test';
+import { createHostOperationReplica } from '../../src/wasm/host';
 import { ActionController } from '../../src/workspace/actionController';
 import { OperationTracker } from '../../src/workspace/operations';
 import { NotificationCenter } from '../../src/notifications/notificationCenter';
@@ -25,13 +26,13 @@ test('virtual capabilities block local dispatch while preserving remote writes, 
   const local = ['scanRepositories', 'clone', 'syncRepos', 'installWorkflowKit', 'refreshBmad', 'runCodexCli',
     'loadReviewSessions', 'gitAction', 'gitOpenDiff'];
   for (const type of local) {
-    const sent: unknown[] = [], controller = new ActionController(request => sent.push(request));
+    const sent: unknown[] = [], controller = new ActionController(request => sent.push(request), createHostOperationReplica);
     controller.setContext({ scopeRevision: 'remote', localOperationScope: 'local', workspaceCapabilities: virtual });
     assert.equal(controller.dispatch({ type }).reason, VIRTUAL_WORKSPACE_REASON);
     assert.equal(sent.length, 0); controller.dispose();
   }
   for (const type of ['addAccount', 'selectGroup', 'postMergeRequestNote', 'approveMergeRequest', 'copy', 'openLogs']) {
-    const sent: unknown[] = [], controller = new ActionController(request => sent.push(request));
+    const sent: unknown[] = [], controller = new ActionController(request => sent.push(request), createHostOperationReplica);
     controller.setContext({ scopeRevision: 'remote', workspaceCapabilities: virtual });
     assert.equal(controller.dispatch({ type, projectId: 1, iid: 2, text: 'sample' }).status, 'started');
     assert.equal(sent.length, 1); controller.dispose();

@@ -5,11 +5,19 @@
 ## 開發環境
 
 - Node.js 24 與 npm；開發編譯器使用 typescript-eslint 支援的 TypeScript 6.0 系列。
+- Rustup、Rust 1.100.1 與 `wasm-bindgen-cli` 0.2.130。Windows 建置需要 MSVC C++ 工具與 Windows SDK。專案的 `rust-toolchain.toml` 會指定工具鏈和 `wasm32-unknown-unknown` 目標。
 - Python 3（VSIX 打包驗證會呼叫 `python`）。
 - Git。
 - VS Code 1.90.0 或更新版本。
 
 ## 安裝與啟動
+
+從專案根目錄安裝與 Cargo 鎖定版本相同的 CLI，再安裝 Node 依賴。
+
+```powershell
+rustup show
+cargo install wasm-bindgen-cli --locked --version 0.2.130
+```
 
 ```sh
 git clone https://github.com/dennis8499/GitlabWorkSpace.git
@@ -33,7 +41,9 @@ npm test
 
 以上命令是按需要選用的入口，不必全部依序執行。`test:quick` 執行零警告 lint、Host 編譯、Webview 型別、現行單元與 Node 發行工具測試，不建置 Webview、不啟動 VS Code 或安裝器。`test:ui` 再加入正式 Dashboard、行為／Cucumber、原生 Host 核心及 Trust，全部成功後才打包與驗證。`test:compatibility` 執行五個固定版本的真實 Host 安裝與全部 Python 整合案例，適合 WorkflowKit、Python 或 reviewer 橋接變更。
 
-`npm test` 先檢查 Host 的安裝與版本，再編譯 TypeScript、檢查前端型別，各建置一次 Dashboard 與 Issue 測試入口。接著執行真實 Extension Host、Trust、單元、行為及發行流程測試。原生側欄由 Extension Host 測試驗收。全部成功後，產生並驗證一份 VSIX 與校驗檔，供 CI 上傳。
+`npm test` 會檢查 Host 版本、編譯 Rust/WASM 與 TypeScript，並各建置一次 Dashboard 和 Issue 測試入口。接著跑 Rust 與 TypeScript 單元測試、Extension Host、Trust、行為及發行流程驗證。成功後產生 VSIX 與校驗檔，並從封裝中驗證 WASM。
+
+Rust 核心在 `rust/core`，Host 與工作台的 WASM 綁定在 `rust/wasm`，Yew 介面在 `rust/webview`。開啟版控頁時才載入 Git 提交圖與 Diff 模組，開啟帳號設定時才載入帳號管理模組。VSIX 內含執行時需要的 WASM 和綁定檔。
 
 各獨立測試與 `npm run package` 仍會自動準備必要建置；單獨 `test:unit` 只準備 lint 與 Host 編譯。要在同一份來源重複檢查，可先執行 `npm run prepare:validation`，再使用 `test:unit:prepared`、`test:behavior:prepared`、`test:release:prepared`、`test:extension:prepared` 或 `package:prepared`。這些命令先取得工作目錄鎖，再核對成功的階段、來源與產物 SHA-256；舊版收據、來源、設定、測試、腳本或產物改變後，都須重新準備。快檢查的 ESLint 使用內容快取並按 lockfile 隔離；完整驗證仍跑不使用快取的 lint。多個命令不可共用目錄同時建置。
 

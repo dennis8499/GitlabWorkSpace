@@ -8,8 +8,9 @@ import { dispatchWithFeedback, reportLocalFeedback } from './notificationFeedbac
 import type { WorkspaceRequest } from '../workspace/workspaceProtocol';
 import type { HostNavigation } from '../workspace/uiIntentProtocol';
 import { isGitWriteAction, type GitAction, type GitChange, type GitPanelMessage, type GitRebasePlan, type GitRebaseTodoEntry, type GitRepositorySnapshot, type GitRepositorySummary, type GitSelectionCursor, type GitStashSummary } from '../git/gitProtocol';
-import { layoutGitGraph, type GitGraphRow } from '../git/gitGraphLayout';
-import { makeDiffLines, makeSelectedPatch, type GitDiffLine } from '../git/gitDiffSelection';
+import { GraphCell } from './GitGraphCell';
+import { gitGraphColor, initializeGitCore, layoutGitGraph, makeDiffLines, makeSelectedPatch } from './gitCore';
+import type { GitDiffLine } from '../git/gitDiffProtocol';
 import { EMPTY_GIT_UI, GIT_UI_STORAGE_KEY, LEGACY_GIT_UI_STORAGE_KEY, restoreGitManualSelectionBaseline, restoreGitSelectionCursor, restoreGitUi, type GitManualSelectionBaseline, type GitNavigationState, type RepoGitUi } from './gitUiState';
 import { VirtualRows } from './VirtualRows';
 import { usePresence, useVisualTransition } from './motion';
@@ -42,7 +43,6 @@ const changeKey = (change: GitChange) => change.section + ':' + change.path;
 const fileKey = (file: string) => file;
 const diffLineKey = (line: { index: number }) => line.index;
 const emptyChanges: GitChange[] = [];
-const COLORS = ['#43c6a0', '#69a8ff', '#c18bfa', '#efbd68', '#ec849f', '#5fd5db', '#bdcd70'];
 const LAYOUT_KEY = 'gitlab-workspace.git-layout.v1';
 
 function loadUi(): Record<string, RepoGitUi> {
@@ -755,7 +755,7 @@ export function GitControlPanel({ active = true, post, actions: sharedActions, i
           {(['local', 'remote', 'tag'] as const).map((kind) => {
             const branches = branchesByKind[kind];
             return <details class="git-nav-group" open key={kind}><summary><GitIcon name={kind === 'tag' ? 'tag' : kind === 'remote' ? 'remote' : 'branch'} /><span>{kind === 'local' ? '本機分支' : kind === 'remote' ? '遠端分支' : '標籤'}</span><small>{branches.length}</small></summary><VirtualRows active={active} resetKey={selectedId} className="git-nav-items git-virtual-refs" items={branches} itemKey={branchKey} estimateHeight={30} renderItem={(branch) => <div class={'git-ref-row ' + (branch.current ? 'current' : '')} key={branch.name}>
-              <button class="git-ref-name" title={branch.name} onClick={() => branch.commit && selectCommit(branch.commit)}><span class="git-ref-dot" style={{ background: COLORS[(graph.rows.get(branch.commit ?? '')?.color ?? 0) % COLORS.length] }} /><span>{branch.name}</span>{branch.current && <small>HEAD</small>}</button>
+              <button class="git-ref-name" title={branch.name} onClick={() => branch.commit && selectCommit(branch.commit)}><span class="git-ref-dot" style={{ background: gitGraphColor(graph.rows.get(branch.commit ?? '')?.color ?? 0) }} /><span>{branch.name}</span>{branch.current && <small>HEAD</small>}</button>
               <details class="git-ref-menu"><summary aria-label={'操作分支 ' + branch.name}>···</summary><div class="git-actions-popup">{kind === 'local' && !branch.current && <><button disabled={!!pending} onClick={() => send({ type: 'checkout', name: branch.name })}>切換至此分支</button><button disabled={!!pending} onClick={() => send({ type: 'deleteBranch', name: branch.name })}>刪除分支…</button></>}<button disabled={!!pending || branch.current} onClick={() => startDialog('merge', branch.name)}>合併至目前分支…</button><button disabled={!!pending || branch.current} onClick={() => startDialog('rebase', branch.name)}>Rebase 至此…</button></div></details>
             </div>} />{!branches.length && <p class="git-nav-empty">沒有{kind === 'local' ? '本機分支' : kind === 'remote' ? '遠端分支' : '標籤'}</p>}</details>;
           })}
@@ -775,7 +775,7 @@ export function GitControlPanel({ active = true, post, actions: sharedActions, i
                   const selected = working ? ui.selection === 'worktree' : ui.selection === 'commit' && ui.selectedCommit === commit.hash;
                   return <button key={commit.hash} class={'git-commit-row ' + (working ? 'git-wip-row ' : '') + (selected ? 'selected ' : '') + (searchHitIndices.has(historyStart + visibleCommits.indexOf(commit)) ? 'search-hit' : '')} title={working ? '工作中變更' : commit.subject + '\n' + commit.hash} onClick={() => working ? setUi({ selection: 'worktree', view: 'graph', selectedPath: undefined, selectedSection: undefined }) : selectCommit(commit.hash)}>
                     <GraphCell row={graph.rows.get(commit.hash)!} width={graphWidth} head={commit.hash === headHash} working={working} />
-                    <span class="git-commit-summary">{working ? <><strong>工作中變更</strong><small>{snapshot.changes.length ? snapshot.stagedCount + ' 已暫存 · ' + snapshot.unstagedCount + ' 未暫存' : '工作目錄乾淨'}</small></> : <><span class="git-commit-refs">{refsByCommit.get(commit.hash)?.map((label) => <span key={label} style={{ '--git-ref-color': COLORS[graph.rows.get(commit.hash)!.color % COLORS.length] }}>{label}</span>)}</span><strong>{commit.subject}</strong></>}</span>
+                    <span class="git-commit-summary">{working ? <><strong>工作中變更</strong><small>{snapshot.changes.length ? snapshot.stagedCount + ' 已暫存 · ' + snapshot.unstagedCount + ' 未暫存' : '工作目錄乾淨'}</small></> : <><span class="git-commit-refs">{refsByCommit.get(commit.hash)?.map((label) => <span key={label} style={{ '--git-ref-color': gitGraphColor(graph.rows.get(commit.hash)!.color) }}>{label}</span>)}</span><strong>{commit.subject}</strong></>}</span>
                     <span class="git-commit-author">{working ? <span class="git-count">{snapshot.changes.length}</span> : <><i>{commit.author.slice(0, 1).toUpperCase()}</i><span>{commit.author}</span></>}</span>
                     <code class="git-commit-hash">{working ? 'WIP' : commit.hash.slice(0, 8)}</code>
                   </button>;
@@ -896,16 +896,9 @@ function parseRebaseDialog(value?: string): { ref: string; pullSource?: { remote
 function dialogTitle(dialog: DialogState): string { const titles: Record<DialogState['kind'], string> = { branch: '建立並切換分支', fetch: 'Fetch 遠端分支', pull: 'Pull 遠端變更', push: 'Push 本機提交', stash: '建立 Stash', stashAction: 'Stash 操作', rebase: 'Rebase 至目標', rebaseEditor: '互動式 Rebase 預覽', merge: '合併分支或提交', reset: '重設 Repo', commit: dialog.value === 'amend' ? 'Amend 最近一次提交' : 'Commit 已暫存變更', pick: '套用或還原提交' }; return titles[dialog.kind]; }
 function replaceItem(items: GitRebaseTodoEntry[], index: number, value: GitRebaseTodoEntry): GitRebaseTodoEntry[] { const next = items.slice(); next[index] = value; return next; }
 
-function GraphCell({ row, width, head, working }: { row: GitGraphRow; width: number; head: boolean; working: boolean }) {
-  const x = (lane: number) => 14 + lane * 18;
-  return <svg class="git-commit-graph" width={width} viewBox={'0 0 ' + width + ' 36'} aria-hidden="true">
-    {row.segments.map((segment, index) => {
-      const y1 = segment.start === 'top' ? 0 : 18, y2 = segment.end === 'node' ? 18 : 36;
-      return <path key={index} d={'M ' + x(segment.from) + ' ' + y1 + ' C ' + x(segment.from) + ' ' + (y1 + y2) / 2 + ', ' + x(segment.to) + ' ' + (y1 + y2) / 2 + ', ' + x(segment.to) + ' ' + y2} stroke={COLORS[segment.color % COLORS.length]} />;
-    })}
-    <circle cx={x(row.lane)} cy="18" r={working ? 5.5 : head ? 5 : 4} fill={working ? 'var(--git-bg)' : COLORS[row.color % COLORS.length]} stroke={COLORS[row.color % COLORS.length]} strokeWidth="2" strokeDasharray={working ? '2 2' : undefined} />
-    {head && <circle cx={x(row.lane)} cy="18" r="8" fill="none" stroke={COLORS[row.color % COLORS.length]} strokeWidth="1" />}
-  </svg>;
+export async function loadGitControlPanel(): Promise<typeof GitControlPanel> {
+  await initializeGitCore();
+  return GitControlPanel;
 }
 function GitIcon({ name }: { name: string }) {
   const icons: Record<string, string> = { branch: 'git-branch', commit: 'git-commit', changes: 'diff', stash: 'archive', remote: 'cloud', fetch: 'cloud-download', down: 'arrow-down', up: 'arrow-up' };

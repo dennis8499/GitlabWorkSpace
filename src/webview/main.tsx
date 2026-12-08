@@ -17,7 +17,7 @@ import { VirtualRows } from './VirtualRows';
 import { OperationFeedback } from './OperationFeedback';
 import { FeatureNotice, FeatureNotices, FeatureButton } from './FeatureNotice';
 import { availabilityProps, availabilityBlocker, blockedWhen, firstBlocker } from './featureAvailability';
-import type { ActionAvailability } from '../api/actionAvailability';
+import type { ActionAvailability } from '../api/actionAvailabilityProtocol';
 import type { IssueCapability } from '../issues/protocol';
 import './style.css';
 import { retainChildTaskRows, settleChildTaskDraft, updateChildTaskState, type ChildTaskDraft, type ChildTaskDraftState } from './childTaskDrafts';

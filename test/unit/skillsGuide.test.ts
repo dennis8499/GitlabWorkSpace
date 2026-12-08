@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { buildSkillGuideContext, buildSkillGuidePrompt, canCopySkillPrompt, getSkillGuideCard, resolveReviewerRepository, restoreSkillGuideState, skillGuideTools, getSkillGuideCards } from '../../src/webview/skillsGuideData';
+import { buildSkillGuideContext, canCopySkillPrompt, getSkillGuideCard, restoreSkillGuideState, skillGuideTools, getSkillGuideCards } from '../../src/webview/skillsGuideData';
+import { buildSkillGuidePrompt, resolveReviewerRepository } from '../../src/workspace/skillGuideCommands';
 import { buildWikiGuidePrompt } from '../../src/webview/codebaseWikiGuideData';
 import { withOutputStyle } from '../../src/workspace/outputStyle';
 

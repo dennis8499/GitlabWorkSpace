@@ -81,7 +81,10 @@ try {
     await rm(path.join(root, receiptPath), { force: true });
     const cache = [];
     if (includes('quick', 'ui')) {
-      const identity = createHash('sha256').update(await readFile(path.join(root, 'package-lock.json'))).digest('hex').slice(0, 16);
+      // ESLint's cache does not include the source of a local rule.
+      const inputs = await Promise.all(['package-lock.json', 'eslint.config.mjs', 'scripts/browser-module-boundary.mjs']
+        .map(file => readFile(path.join(root, file))));
+      const identity = createHash('sha256').update(Buffer.concat(inputs)).digest('hex').slice(0, 16);
       cache.push('--cache', '--cache-strategy', 'content', '--cache-location', '.gitlab-workspace-validation/eslint-' + identity + '.cache');
     }
     await required(node('lint', 'node_modules/eslint/bin/eslint.js', '.', '--max-warnings', '0', ...cache));
@@ -91,17 +94,20 @@ try {
     await required(node('host-preflight', 'scripts/run-extension-tests.mjs', '--preflight', hostProof));
   }
   if (!prepared) {
-    if (stages.includes('compile')) {
-      await required(node('clean-compiled', 'scripts/clean-compiled.mjs'));
+    const host = stages.includes('compile'), web = stages.includes('typecheck-webview');
+    if (host) await required(node('clean-compiled', 'scripts/clean-compiled.mjs'));
+    if (host || web) await required(node('build-wasm', 'scripts/build-wasm.mjs', host && web ? 'all' : host ? 'host' : 'web'));
+    if (host) {
       await required(node('compile', 'node_modules/typescript/bin/tsc', '-p', '.'));
     }
-    if (stages.includes('typecheck-webview')) {
+    if (web) {
       await required(node('typecheck-webview', 'node_modules/typescript/bin/tsc', '-p', 'tsconfig.webview.json'));
     }
     if (stages.includes('webview')) await required(node('build-dashboard', 'node_modules/vite/bin/vite.js', 'build', '--config', 'vite.dashboard.config.mjs'));
     // Dashboard empties its output directory, so its test entry is built last.
     if (stages.includes('issue')) await required(node('build-issue-tests', 'node_modules/vite/bin/vite.js', 'build', '--config', 'vite.issue-test.config.mjs'));
-    const outputs = stages.flatMap(stage => ({ lint: [], 'typecheck-webview': [], compile: ['out', 'out/src/extension.js'],
+    const outputs = stages.flatMap(stage => ({ lint: [], 'typecheck-webview': ['.tmp/wasm/web'],
+      compile: ['out', 'out/src/extension.js', 'out/wasm/workspace_core.js', 'out/wasm/workspace_core_bg.wasm'],
       webview: ['resources/issue-webview', 'resources/issue-webview/dashboard.js'],
       issue: ['resources/issue-webview/issue-test.js']
     })[stage]);
@@ -118,6 +124,7 @@ try {
     }
     if (includes('all', 'ui', 'trust')) await required(node('workspace-trust', 'scripts/test-workspace-trust.mjs', '--preflight-file', hostProof));
     if (includes('all', 'quick', 'ui', 'unit')) {
+      await required(node('test-rust', 'scripts/build-wasm.mjs', 'test'));
       await required(node('unit', '--require', './test/network-test-environment.cjs', '--test', '--test-concurrency=' + workers, ...await testFiles('out/test/unit', '.test.js')));
     }
     if (includes('all', 'ui', 'behavior')) {

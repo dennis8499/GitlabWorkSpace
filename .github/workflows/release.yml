@@ -120,6 +120,11 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
+      - name: Set up Rust and wasm-bindgen
+        run: |
+          rustup show
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo install wasm-bindgen-cli --locked --version 0.2.130
       - name: Validate tag, manifest, lockfile, and main ancestry
         if: startsWith(github.ref, 'refs/tags/')
         run: npm run check:release
