@@ -79,7 +79,7 @@ export const wikiGuideCards: readonly WikiGuideCard[] = [
     id: 'functional-exploration', title: '專案功能探索',
     description: '完整盤點目前原始碼的功能入口、流程、依賴與缺口。',
     output: '附來源的功能清單，以及檔案／入口覆蓋與待確認事項。',
-    behavior: '原始碼優先、唯讀，不執行程式或測試；明確要求保存時才寫入指定文件。',
+    behavior: '以原始碼為主進行唯讀探索，結果在對話中回報。',
     fields: [field('scope', '功能探索範圍（選填）', { kind: 'textarea', rows: 2 })]
   },
   {

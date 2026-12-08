@@ -17,7 +17,8 @@ async function fixture(t: test.TestContext, profile: 'group' | 'repository' = 'g
   const repository = profile === 'group' ? path.join(directory, '服務') : directory;
   await mkdir(repository, { recursive: true });
   const context = { root: directory, mode: profile, revision: 'skills-current', workspaceRoot: directory,
-    installed: { status: 'installed', version: '1.10.0' }, availableFeatures: ['query', 'ingest', 'lint'],
+    installed: { status: 'installed', version: '1.10.0' },
+    availableFeatures: ['query', 'ingest', 'lint', 'functional-exploration', 'archaeology'],
     repositories: [{ name: '服務', path: repository }] } as SkillsContext;
   const panel = Object.assign(Object.create(WorkspacePanel.prototype), {
     operationPhase: () => undefined,
@@ -35,16 +36,24 @@ async function fixture(t: test.TestContext, profile: 'group' | 'repository' = 'g
 
 for (const profile of ['group', 'repository'] as const) test(`Host pins ${profile} local Wiki permissions and overrides forged profile values`, async t => {
   const f = await fixture(t, profile), runtime = path.join(f.directory, '.gitlab-workspace', 'runtime');
-  for (const operation of ['query', 'ingest', 'lint'] as const) {
-    const inputs = { 'wiki.sourceRepo': f.repository, 'wiki.profile': profile === 'group' ? 'repository' : 'group',
-      ...(operation === 'query' ? { 'query.question': 'How?' } : operation === 'ingest' ? { 'ingest.path': profile === 'group' ? '服務' : '.', 'ingest.scope': '單一路徑', 'ingest.mode': '互動' } : { 'lint.operation': '品質檢查' }) };
-    const spec = await f.panel.prepareSkillGuideTask({ featureId: operation, inputs, revision: f.context.revision });
-    assert.equal(spec.executionRoot, runtime);
-    assert.deepEqual(spec.writableRoots, operation === 'ingest' ? [path.join(f.directory, 'wiki'), runtime] : [runtime]);
-    assert.equal(spec.writableRoots.includes(f.directory), false);
-    assert.equal(spec.writableRoots.includes(f.repository), false);
-    assert.ok(spec.prompt.includes(JSON.stringify(f.directory)));
-    assert.match(spec.prompt, /不得由 cwd 推導另一份 Wiki/);
+  const operations: Record<string, Record<string, string>> = {
+    query: { 'query.question': 'How?' },
+    ingest: { 'ingest.path': profile === 'group' ? '服務' : '.', 'ingest.scope': '單一路徑', 'ingest.mode': '互動' },
+    lint: { 'lint.operation': '品質檢查' },
+    'functional-exploration': { 'functional-exploration.scope': '付款流程' },
+    archaeology: { 'archaeology.target': 'src/payment.ts' }
+  };
+  for (const [operation, fields] of Object.entries(operations)) {
+    await t.test(operation, async () => {
+      const inputs = { 'wiki.sourceRepo': f.repository, 'wiki.profile': profile === 'group' ? 'repository' : 'group', ...fields };
+      const spec = await f.panel.prepareSkillGuideTask({ featureId: operation, inputs, revision: f.context.revision });
+      assert.equal(spec.executionRoot, runtime);
+      assert.deepEqual(spec.writableRoots, operation === 'ingest' ? [path.join(f.directory, 'wiki'), runtime] : [runtime]);
+      assert.equal(spec.writableRoots.includes(f.directory), false);
+      assert.equal(spec.writableRoots.includes(f.repository), false);
+      assert.ok(spec.prompt.includes(JSON.stringify(f.directory)));
+      assert.match(spec.prompt, /不得由 cwd 推導另一份 Wiki/);
+    });
   }
   assert.deepEqual(await readdir(f.repository), []);
 });

@@ -3521,7 +3521,8 @@ export class WorkspacePanel implements vscode.Disposable {
     if (card.tool === 'codebase-wiki') {
       const helperRuntime = path.join(spec.root, '.gitlab-workspace', 'runtime');
       spec.executionRoot = helperRuntime;
-      const readOnlyWiki = card.id === 'query' || card.id === 'lint' && request.inputs['lint.operation'] !== '重建索引';
+      const readOnlyWiki = ['query', 'functional-exploration', 'archaeology'].includes(card.id) ||
+        (card.id === 'lint' && request.inputs['lint.operation'] !== '重建索引');
       spec.writableRoots = readOnlyWiki ? [helperRuntime] : [path.join(spec.root, 'wiki'), helperRuntime];
       if (card.id === 'notebooklm-export') spec.writableRoots.push(path.join(spec.root, '.notebooklm'));
       spec.prompt += `\n\n本次安裝及來源根目錄固定為 ${JSON.stringify(spec.root)}，Wiki 固定為 ${JSON.stringify(path.join(spec.root, 'wiki'))}。` +
