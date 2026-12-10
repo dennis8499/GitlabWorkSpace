@@ -153,14 +153,15 @@ test('Windows waits for supervised descendants after the lease owner is killed',
   const ended = once(host, 'exit');
   try {
     const descendantPid = Number(await readWhenPresent(marker));
-    assert.ok(await windowsProcessBirth(descendantPid));
+    const descendantBirth = await windowsProcessBirth(descendantPid);
+    assert.ok(descendantBirth);
     const owner = JSON.parse(await readFile(f.ownerPath, 'utf8'));
     assert.equal(owner.lifecycle.jobs.length, 1);
     await assert.rejects(LocalNetworkLease.acquire(f.directory, kind, { recoverable: true, timeoutMs: 1 }), { name: 'TimeoutError' });
     await stopFixture(host, ended);
     const replacement = await acquire(f.directory);
     assert.ok(replacement.recovery);
-    assert.equal(await windowsProcessBirth(descendantPid), null);
+    assert.notEqual(await windowsProcessBirth(descendantPid), descendantBirth, 'the original descendant still owns its process ID');
     await replacement.release();
   } finally { await stopFixture(host, ended); }
 });
