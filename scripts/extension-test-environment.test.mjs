@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { downloadTestHost, inspectHostExecutable, isolatedHostEnvironment } from './extension-test-environment.mjs';
+import releaseTarget from '../release-target.json' with { type: 'json' };
 
 test('host downloads preserve the requested version with a longer network idle timeout', async () => {
   const options = [];
@@ -16,6 +17,18 @@ test('host downloads preserve the requested version with a longer network idle t
   });
   assert.equal(executable, 'verified-editor');
   assert.deepEqual(options, [{ version: '1.90.0', timeout: 60_000 }]);
+});
+
+test('host downloads use the supplied cache for the requested recovery version', async () => {
+  const cachePath = path.resolve('.vscode-test');
+  const executable = await downloadTestHost(releaseTarget.vscode, {
+    cachePath,
+    download: async options => {
+      assert.deepEqual(options, { version: releaseTarget.vscode, timeout: 60_000, cachePath });
+      return path.join(cachePath, 'Code.exe');
+    }
+  });
+  assert.equal(executable, path.join(cachePath, 'Code.exe'));
 });
 
 test('host downloads recover from metadata timeouts and transient connection failures', async () => {

@@ -47,12 +47,13 @@ export async function inspectHostExecutable(executable, requested = 'stable') {
   return { executable: filename, version, requested };
 }
 
-export async function downloadTestHost(requested, { download = downloadAndUnzipVSCode, wait = delay, warn = console.warn } = {}) {
+export async function downloadTestHost(requested, { cachePath, download = downloadAndUnzipVSCode, wait = delay, warn = console.warn } = {}) {
+  // The timeout applies to idle network requests, including release metadata.
+  const options = { version: requested, timeout: 60_000 };
+  if (cachePath !== undefined) options.cachePath = cachePath;
   for (let attempt = 1; ; attempt++) {
     try {
-      // Hosted Windows runners can exceed the upstream 15-second default while
-      // resolving the release metadata. This is the library's idle timeout.
-      return await download({ version: requested, timeout: 60_000 });
+      return await download(options);
     } catch (error) {
       const transient = [error, error?.cause].some(cause =>
         ['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN'].includes(cause?.code) ||

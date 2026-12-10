@@ -1,5 +1,4 @@
 """Verify the pinned 1.5.0 release without a WorkflowKit or CommitReviewer checkout."""
-import hashlib
 import io
 import json
 import os
@@ -10,24 +9,22 @@ import tempfile
 import unittest
 import zipfile
 
+from workflowkit_fixtures import restore_release
+
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE = ROOT / 'test/fixtures/workflowkit-release-1.5.0'
 
 
 class CommitReviewerReleaseTests(unittest.TestCase):
     def test_profiles_install_the_exact_native_payload_and_status_remains_read_only(self):
-        descriptor = json.loads((FIXTURE / 'release.json').read_text(encoding='utf-8'))
-        for asset in descriptor['assets'].values():
-            raw = (FIXTURE / asset['name']).read_bytes()
-            self.assertEqual(asset['size'], len(raw))
-            self.assertEqual(asset['sha256'], hashlib.sha256(raw).hexdigest())
-        archive = FIXTURE / descriptor['assets']['package']['name']
-        with zipfile.ZipFile(archive) as package:
-            native = package.read('workflow-kit/sources/commit-reviewer-0.1.0.zip')
-        with zipfile.ZipFile(io.BytesIO(native)) as skill:
-            expected = {name.removeprefix('commit-reviewer/'): skill.read(name) for name in skill.namelist()}
         with tempfile.TemporaryDirectory(prefix='glw-commit-release-') as directory:
             base = Path(directory)
+            fixture = base / 'assets'
+            descriptor = restore_release('1.5.0', fixture)
+            archive = fixture / descriptor['assets']['package']['name']
+            with zipfile.ZipFile(archive) as package:
+                native = package.read('workflow-kit/sources/commit-reviewer-0.1.0.zip')
+            with zipfile.ZipFile(io.BytesIO(native)) as skill:
+                expected = {name.removeprefix('commit-reviewer/'): skill.read(name) for name in skill.namelist()}
             env = dict(os.environ, GIT_AUTHOR_NAME='Developer', GIT_AUTHOR_EMAIL='dev@example.test',
                        GIT_COMMITTER_NAME='Developer', GIT_COMMITTER_EMAIL='dev@example.test')
             for profile in ('group', 'repository'):
@@ -40,7 +37,7 @@ class CommitReviewerReleaseTests(unittest.TestCase):
                         result = subprocess.run(['git', '-C', str(repo), *args], env=env, capture_output=True, text=True)
                         self.assertEqual(0, result.returncode, result.stderr)
                     git('init', '-b', 'main')
-                    installed = subprocess.run([sys.executable, '-X', 'utf8', '-B', str(FIXTURE / descriptor['assets']['installer']['name']),
+                    installed = subprocess.run([sys.executable, '-X', 'utf8', '-B', str(fixture / descriptor['assets']['installer']['name']),
                         'install', str(archive), str(target), '1.5.0', 'github', '--format', 'zip', '--entry-root', 'workflow-kit',
                         '--archive-sha256', descriptor['assets']['package']['sha256'], '--profile', profile], env=env, capture_output=True, text=True, encoding='utf-8')
                     self.assertEqual(0, installed.returncode, installed.stderr or installed.stdout)

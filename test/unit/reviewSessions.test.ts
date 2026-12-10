@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, realpath, symlink } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, writeFile, readFile, readdir, rm, realpath, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -336,10 +336,14 @@ test('Host writable roots leave both r2 runtimes acceptable to the real native o
   t.after(() => rm(base, { recursive: true, force: true }));
   const previous = process.env.REVIEW_SHARED_CACHE_DIR; delete process.env.REVIEW_SHARED_CACHE_DIR;
   t.after(() => { if (previous === undefined) delete process.env.REVIEW_SHARED_CACHE_DIR; else process.env.REVIEW_SHARED_CACHE_DIR = previous; });
-  const fixture = path.resolve(__dirname, '../../../test/fixtures/workflowkit-release-1.5.0/gitlab-workspace-kit-1.5.0.zip');
+  const relative = 'test/release/workflowkit_fixtures.py';
+  const scriptPath = path.resolve(__dirname, '../../..', relative);
   // Isolated compiler output is deeper than the normal out/ tree.
-  const archive = await readFile(fixture).then(() => fixture, () => path.resolve('test/fixtures/workflowkit-release-1.5.0/gitlab-workspace-kit-1.5.0.zip'));
-  assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'), '2de59b1433e0ff0a347358aa9d823d891dac444a487ad44580d12d58cde909ea');
+  const materializer = await access(scriptPath).then(() => scriptPath, () => path.resolve(relative));
+  const assets = path.join(base, 'assets');
+  await promisify(execFile)('python', ['-X', 'utf8', '-B', materializer, '1.5.0', assets],
+    { windowsHide: true, timeout: 150_000 });
+  const archive = path.join(assets, 'gitlab-workspace-kit-1.5.0.zip');
   for (const [tool, suffix] of [['merge-reviewer', 'm'], ['release-reviewer', 'r']] as const) {
     const runtime = path.join(base, 'r2', '012345abcdef-' + suffix), shared = await sharedReviewCacheRoot(runtime);
     const runner = reviewRunnerRuntime(runtime);

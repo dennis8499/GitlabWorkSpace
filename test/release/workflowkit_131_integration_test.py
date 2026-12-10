@@ -13,22 +13,24 @@ import tempfile
 import unittest
 import zipfile
 
+from workflowkit_fixtures import restore_release
+
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
+def setUpModule():
+    global fixture_root
+    temporary = tempfile.TemporaryDirectory(prefix="glw-kit-assets-")
+    fixture_root = Path(temporary.name)
+    unittest.addModuleCleanup(temporary.cleanup)
+    unittest.addModuleCleanup(verified_fixture.cache_clear)
+
+
 @cache
 def verified_fixture(version):
-    """Pinned fixtures are read-only; verify each version once per test process."""
-    directory = FIXTURES / f"workflowkit-release-{version}"
-    descriptor = json.loads((directory / "release.json").read_text(encoding="utf-8"))
-    if descriptor.get("version") != version:
-        raise AssertionError(f"Pinned WorkflowKit descriptor version differs: {version}")
-    for asset in descriptor["assets"].values():
-        data = (directory / asset["name"]).read_bytes()
-        if len(data) != asset["size"] or hashlib.sha256(data).hexdigest() != asset["sha256"]:
-            raise AssertionError(f"Pinned WorkflowKit {version} asset differs: {asset['name']}")
-    return directory, descriptor
+    directory = fixture_root / version
+    return directory, restore_release(version, directory)
 
 
 class WorkflowKitIntegrationTests(unittest.TestCase):
@@ -74,7 +76,7 @@ class WorkflowKitIntegrationTests(unittest.TestCase):
         directory, descriptor = self.fixture(self.KIT_VERSION)
         with zipfile.ZipFile(directory / descriptor["assets"]["package"]["name"]) as archive:
             manifest = json.loads(archive.read("workflow-kit/manifest.json"))
-        snapshot = json.loads((directory / "capabilities.json").read_text(encoding="utf-8"))
+        snapshot = json.loads((FIXTURES / f"workflowkit-release-{self.KIT_VERSION}" / "capabilities.json").read_bytes())
         self.assertEqual(snapshot["capabilities"], {name: data["capabilities"] for name, data in manifest["profiles"].items()})
         for profile in ("group", "repository"):
             with self.subTest(profile=profile):

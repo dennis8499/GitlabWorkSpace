@@ -8,4 +8,4 @@ Pinned from the WorkflowKit 1.3.5 formal GitHub Release, source commit `b0cb57df
 - Installer SHA-256: `5dd67a8803e6a38a1294a556057e028c97c4ee1ad3aa72e6a37d1385308199a0`
 - Release index SHA-256: `d759a4afe4812e17925c0be99081c4823e55c5a92fc2c878bd238a508c36a09d`
 
-The fixture includes the immutable Release index, SHA256SUMS, ZIP, installer and profile capability snapshot. Tests never depend on the sibling WorkflowKit checkout or network.
+The fixture records the Release index, SHA256SUMS and profile capabilities. Tests restore and verify the ZIP and installer from a pinned commit in this repository.

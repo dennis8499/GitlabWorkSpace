@@ -47,7 +47,9 @@ Rust 核心在 `rust/core`，Host 與工作台的 WASM 綁定在 `rust/wasm`，Y
 
 各獨立測試與 `npm run package` 仍會自動準備必要建置；單獨 `test:unit` 只準備 lint 與 Host 編譯。要在同一份來源重複檢查，可先執行 `npm run prepare:validation`，再使用 `test:unit:prepared`、`test:behavior:prepared`、`test:release:prepared`、`test:extension:prepared` 或 `package:prepared`。這些命令先取得工作目錄鎖，再核對成功的階段、來源與產物 SHA-256；舊版收據、來源、設定、測試、腳本或產物改變後，都須重新準備。快檢查的 ESLint 使用內容快取並按 lockfile 隔離；完整驗證仍跑不使用快取的 lint。多個命令不可共用目錄同時建置。
 
-發行流程的 Python 測試預設使用兩個獨立 process，WorkflowKit 的三個 unittest class 分成三個工作，個別保留暫存夾與日誌，完整保留原有 16 個案例；固定附件在每個程序首次使用時驗證摘要。可透過 `GITLAB_WORKSPACE_TEST_WORKERS=1` 改為串行（接受 1–16）。每次執行的命令、退出碼、耗時及日誌位置寫入 `.gitlab-workspace-validation/runs/<時間>-<PID>/timings.json`；`GITLAB_WORKSPACE_VALIDATION_DIR` 必須指定本次尚未使用的證據目錄。`test/release/*_test.py` 與 `scripts/*.test.mjs` 會自動納入，新增測試須遵循這些命名。
+發行流程的 Python 測試預設使用兩個獨立程序，可透過 `GITLAB_WORKSPACE_TEST_WORKERS=1` 改為串行（接受 1–16）。每次執行的命令、退出碼、耗時及日誌位置寫入 `.gitlab-workspace-validation/runs/<時間>-<PID>/timings.json`。`GITLAB_WORKSPACE_VALIDATION_DIR` 可指定本次尚未使用的證據目錄。新增發行測試使用 `test/release/*_test.py` 或 `scripts/*.test.mjs`。
+
+歷史 WorkflowKit 測試從本庫的固定 Git 提交讀取原始附件，驗證大小及 SHA-256 後才寫入單次測試的暫存目錄。使用淺層複製時，須先補齊錯誤訊息指定的提交及物件。要另跑 1.0.0 與 1.3.x 的安裝、升級及回滾案例，執行 `python -X utf8 -B test/release/workflowkit_131_integration_test.py`。
 
 PR 會由受信任 base commit 的分類器選擇驗證流程。Webview／行為變更使用 `ui`，只有單元測試使用 `quick`，公開文件使用 `package`，其他程式、設定或未知變更使用完整驗證。重新命名會比對新舊路徑。main、版本標籤、手動執行和重用 workflow 沿用完整三組矩陣。Branch protection 可要求穩定的 `Validation gate`。
 

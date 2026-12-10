@@ -7,12 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runTests } from '@vscode/test-electron';
-import { isolatedHostEnvironment } from './extension-test-environment.mjs';
+import { downloadTestHost, isolatedHostEnvironment } from './extension-test-environment.mjs';
+import releaseTarget from '../release-target.json' with { type: 'json' };
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const vsix = path.join(root, 'dist', `${manifest.name}-${manifest.version}.vsix`);
-const executable = process.env.VSCODE_EXECUTABLE_PATH || path.join(root, '.vscode-test/vscode-win32-x64-archive-1.146.0/Code.exe');
+const executable = process.env.VSCODE_EXECUTABLE_PATH ||
+  await downloadTestHost(releaseTarget.vscode, { cachePath: path.join(root, '.vscode-test') });
 const parent = await realpath(os.tmpdir()), temporary = await mkdtemp(path.join(parent, 'glw-recovery-lifecycle-'));
 const evidence = path.join(root, '.gitlab-workspace-validation', 'recovery-lifecycle-' + Date.now());
 const hostEnvironment = isolatedHostEnvironment();
