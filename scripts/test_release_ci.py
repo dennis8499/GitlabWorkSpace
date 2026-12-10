@@ -213,6 +213,17 @@ class ProofTests(unittest.TestCase):
                 with self.assertRaisesRegex(ci.ProofError, "Missing actual VS Code"):
                     ci.runtime_details(root, "owner/GitlabWorkSpace")
 
+    def test_workspace_runtime_requires_the_current_windows_runner_image(self):
+        root = Path(__file__).resolve().parents[1]
+        target = json.loads((root / "release-target.json").read_text(encoding="utf-8"))
+        source = {"release_target": target}
+        runtime = {"python": target["python"],
+                   "vscode": {"requested": target["vscode"], "version": target["vscode"]},
+                   "powerShell": "PowerShell " + target["powerShell"]}
+        ci.verify_workspace_runtime(source, runtime, target["python"], "win25-vs2026")
+        with self.assertRaisesRegex(ci.ProofError, "Windows runner OS differs"):
+            ci.verify_workspace_runtime(source, runtime, target["python"], "win25")
+
     def test_workspace_lock_names_and_versions_must_match_manifest(self):
         manifest = {"name": "gitlab-workspace", "version": "1.2.3"}
         locked = dict(manifest, packages={"": dict(manifest)})

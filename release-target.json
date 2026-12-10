@@ -1,7 +1,7 @@
 {
   "schema": "gitlab-workspace/release-target/v1",
   "version": "0.62.0",
-  "ci": { "cell": "windows-current", "runner": "windows-2025", "imageOs": "win25" },
+  "ci": { "cell": "windows-current", "runner": "windows-2025", "imageOs": "win25-vs2026" },
   "desktop": { "release": "26H2", "build": "26300.10075" },
   "vscode": "1.150.0",
   "python": "3.14.7",
