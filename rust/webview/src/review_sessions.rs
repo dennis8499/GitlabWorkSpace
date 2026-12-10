@@ -236,9 +236,9 @@ fn render_session(session: &Session, props: &Props) -> Html {
     let cleanup = state.cleanup_pending == Some(true);
     let can_run = props.model.can_run;
     let resume_label = if cleanup {
-        "使用 Codex 重試清理"
+        "在 Codex Chat 重試清理"
     } else {
-        "使用 Codex 恢復審查"
+        "在 Codex Chat 接續審查"
     };
     let handle = |kind| dispatch(&props.dispatch, kind, Some(&session.request_id));
     let id = session.request_id.chars().take(8).collect::<String>();
@@ -309,7 +309,7 @@ fn render_session(session: &Session, props: &Props) -> Html {
                 } else if can_run && actions.resume {
                     <button class="primary" type="button" onclick={handle("resume")}>{resume_label}</button>
                 } else if can_run && (status == "failed" || terminal) {
-                    <button class="primary" type="button" onclick={handle("refresh-run")}>{"使用 Codex 重新同步"}</button>
+                    <button class="primary" type="button" onclick={handle("refresh-run")}>{"在 Codex Chat 重新同步"}</button>
                 }
                 if actions.cancel {
                     <button class="secondary" type="button" onclick={handle("cancel")}>{if retry_refs {
@@ -322,7 +322,7 @@ fn render_session(session: &Session, props: &Props) -> Html {
                         <button type="button" onclick={handle("resume")}>{resume_label}</button>
                     }
                     if can_run && (actions.report || (status != "failed" && !terminal)) {
-                        <button type="button" onclick={handle("refresh-run")}>{"使用 Codex 重新同步"}</button>
+                        <button type="button" onclick={handle("refresh-run")}>{"在 Codex Chat 重新同步"}</button>
                     }
                     if actions.resume {
                         <button class="secondary" type="button" onclick={handle("copy-resume")}>{"複製恢復審查指令"}</button>
@@ -351,7 +351,7 @@ fn ReviewList(props: &Props) -> Html {
             if let Some(error) = model.error.as_deref().filter(|error| !error.is_empty()) {
                 <p role="status">{error}</p>
             } else if model.sessions.is_empty() {
-                <p class="subtle">{"尚無審查紀錄。使用 Codex 執行後，這裡會顯示各份審查的進度。"}</p>
+                <p class="subtle">{"尚無審查紀錄。在 Codex Chat 送出草稿並建立審查後，這裡會顯示進度。"}</p>
             } else {
                 <div class="review-session-list">{for model.sessions.iter().map(|session| render_session(session, props))}</div>
             }

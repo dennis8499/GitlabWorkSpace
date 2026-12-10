@@ -29,7 +29,7 @@ Git 檔案預設開原生 Diff，逐行暫存另有明確入口。Fetch 已確�
 
 MR Diff 使用固定版本的 base/head SHA。完整內容無法讀取或超過限制時，MR 保留 patch 與 GitLab 入口。關閉原生文件分頁會釋放快照。
 
-工作流程的「使用 Codex 執行」及 MR 詳情的兩種 Reviewer 按鈕會依序開啟模型與思考強度選擇器。確認後，在目前 VS Code 視窗的整合終端處理 Codex 問答及核准。[Codex CLI 操作說明](codex-cli.md)
+工作流程的「在 Codex Chat 開啟」及 MR 詳情的兩種 Reviewer 按鈕會嘗試將提示詞填入新的原生 Chat 分頁。在對話中核對代理和草稿後自行送出。無法預填時可選「複製提示詞」。[Codex Chat 操作說明](codex-cli.md)
 
 「設定」開啟原生 VS Code Settings。「工具與環境」保留 WorkflowKit 版本、安裝／更新、相容性、Codex 診斷與 Log。
 
@@ -58,6 +58,6 @@ MR Diff 使用固定版本的 base/head SHA。完整內容無法讀取或超過�
 
 ## 驗收與相容性
 
-維持 VS Code `^1.90.0`、Preact／Vite 與公開 Extension API。進階 Git、Workspace Trust、確認流程、快取及網路預算沿用既有政策。本輪不擴大 Remote／WSL 支援。
+VS Code 的相容版本範圍以套件的 [`engines.vscode`](../package.json) 為準，工作台使用 Preact／Vite。Codex Chat 預填依當前 VS Code 提供的能力判定。進階 Git、Workspace Trust、確認流程、快取及網路預算沿用既有政策。本輪不擴大 Remote／WSL 支援。
 
 原生側欄由 Extension Host 測試驗收。瀏覽器合成 Host 與主題探測、原生測試及人工 NVDA／F5 的結果見 [介面驗收紀錄](https://github.com/dennis8499/GitlabWorkSpace/blob/76882a65c9c102f73d0669574f84347697c16fa9/docs/work/work-20261105-vscode-ux-review/implementation-results.md)。

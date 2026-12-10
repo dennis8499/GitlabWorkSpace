@@ -39,6 +39,7 @@ import { ensureManagedRepositoryCache } from '../codex/managedRepository';
 import { ownedStoragePath } from '../storage/ownedStorage';
 import { actionUsesGitLab } from './gitLabDependency';
 import type { CodexCliRunState, CodexCliRunSummary, CodexCliSource } from '../codex/cliProtocol';
+import { fillCodexChatDraft } from '../codex/chatDraft';
 import { probeCliBuildAuto } from '../codex/buildAutoCli';
 import { openManualCodexTerminal, resolveCodexPowerShell, type ManualCodexTerminal } from '../codex/manualTerminal';
 import { resolveCodexExecutable, type CodexExecutable } from '../codex/process';
@@ -787,7 +788,7 @@ export class WorkspacePanel implements vscode.Disposable {
 
   private notificationTarget(request: WorkspaceRequest): NotificationTarget {
     if (request.type === 'codexCliSettings') return { kind: 'tools', section: 'codex' };
-    if (request.type === 'runCodexCli' && request.source.kind === 'merge-request') {
+    if ((request.type === 'runCodexCli' || request.type === 'openCodexChatDraft') && request.source.kind === 'merge-request') {
       return { kind: 'mergeRequest', projectId: request.source.projectId, iid: request.source.iid };
     }
     if ('projectId' in request && typeof request.projectId === 'number') {
@@ -1738,6 +1739,7 @@ export class WorkspacePanel implements vscode.Disposable {
         else await this.refresh({ forceNetwork: true, forceRepositories: true, refreshGitSnapshot: true, reason: 'manual' });
         break;
       case 'runCodexCli': await this.runCodexCli(request.source); break;
+      case 'openCodexChatDraft': await this.openCodexChatDraft(request.source); break;
       case 'resetCodexCliRun': await this.resetCodexCliRun(request.runId); break;
       case 'showCodexCliTerminal': this.currentCodexRun(request.runId)?.terminal?.show(); break;
       case 'codexCliSettings': await this.configureCodexCli(request.action); break;
@@ -2910,6 +2912,114 @@ export class WorkspacePanel implements vscode.Disposable {
     return task;
   }
 
+  private async openCodexChatDraft(source: CodexCliSource): Promise<void> {
+    if (!vscode.workspace.isTrusted) throw new Error('請先信任此 VS Code 工作區，才能準備 Codex Chat 草稿。');
+    const checkAccess = this.captureProjectAccess(source.kind === 'merge-request');
+    const context = await this.resolveProjectContext();
+    checkAccess();
+    const projectRoot = context.root;
+    if (!projectRoot) throw new Error('請先選擇專案根目錄。');
+    this.projectContext = context;
+    const check = () => {
+      checkAccess();
+      if (this.disposed || !vscode.workspace.isTrusted) throw new Error('工作區已關閉或信任狀態已變更。');
+      if ((source.kind === 'skill' || source.kind === 'review') && source.revision !== this.getSkillsContext().revision) {
+        throw new Error('工作區或 Skills 狀態已變更，請重新確認。');
+      }
+    };
+    const draft = await this.withCodexInput(async () => {
+      check();
+      const root = await realpath(projectRoot);
+      this.operationPhase('openCodexChatDraft', '正在準備 Codex Chat 草稿…');
+      const prompt = await this.prepareCodexChatPrompt(source, root, check);
+      if (!prompt) return undefined;
+      check();
+      const failure = await fillCodexChatDraft(vscode, prompt, check);
+      return { prompt, failure };
+    });
+    if (!draft) { this.noteOutcome({ status: 'cancelled', effect: 'none' }); return; }
+    if (!draft.failure) {
+      this.post({ type: 'message', message: '已填入 Chat 草稿。請核對代理為 Codex 後自行送出。' });
+      return;
+    }
+    if (await vscode.window.showWarningMessage(draft.failure, '複製提示詞') !== '複製提示詞') {
+      this.noteOutcome({ status: 'cancelled', effect: 'none' });
+      return;
+    }
+    check();
+    await vscode.env.clipboard.writeText(draft.prompt);
+    this.post({ type: 'message', message: '已複製 Codex Chat 提示詞。' });
+  }
+
+  private async prepareCodexChatPrompt(source: CodexCliSource, root: string, check: () => void): Promise<string | undefined> {
+    if (source.kind === 'merge-request') return this.prepareChatMergeRequest(source, root, check);
+    if (source.kind === 'bmad') {
+      const task = await this.prepareBmadCommand(source.request, true);
+      const auto = !bmadStatusRequest(task.snapshot, source.request) &&
+        (source.request.nativeSkill === 'bmad-build-auto' || source.request.skill === 'bmad-build-auto');
+      const archive = (source.request.artifactId || source.request.storyId) && task.snapshot.persistedArtifactRoots?.length;
+      const projectProposal = source.request.command === 'skill' &&
+        ['bmad-project-context', 'bmad-customize'].includes(source.request.skill ?? '');
+      return [`請以專案根目錄 ${JSON.stringify(root)} 處理下列 BMAD 工作。`, task.prompt,
+        projectProposal ? '先準備專案設定的變更提案或差異供我檢閱，經我確認後才寫入原專案。' : '',
+        archive ? '若要接續已保存的工作紀錄，先向我確認可寫的接續副本，並保留來源紀錄。' : '',
+        auto ? '開始 Build Auto 前，先核對工作樹乾淨且 Repo 有獨立的 .git 目錄，並在目前 Codex 工作階段驗證能啟動並等待同步子代理、能在沙箱中建立本機 Git 提交。條件不足時停止，請我改用一般 Build。' : ''
+      ].filter(Boolean).join('\n\n');
+    }
+    const prepared = source.kind === 'review' ? await this.prepareNativeReviewCli(source)
+      : await this.prepareSkillGuideTask(source, undefined, undefined, true);
+    await prepared.verifyHandoff?.();
+    const ba = source.kind === 'skill' && source.featureId === 'ba-verification'
+      ? '\n\n本次從 Codex Chat 使用獨立驗證流程。先回報驗證方式與結果；若我選擇保存 Wiki，請先讓我核對報告與儲存位置後再保存。' : '';
+    return `請以專案根目錄 ${JSON.stringify(prepared.root)} 為準，先讀取已安裝的 ${JSON.stringify(prepared.skill.path)}。\n\n${prepared.prompt}${ba}`;
+  }
+
+  private async prepareChatMergeRequest(source: Extract<CodexCliSource, { kind: 'merge-request' }>, root: string,
+    check: () => void): Promise<string | undefined> {
+    const mr = await this.readCliMergeRequest(source, check);
+    const proof = await this.assertWorkflowKitReady(source.reviewerTool, root, check);
+    const repositories = await this.linkedRepositoryCandidates(mr.project);
+    check();
+    let repository = repositories[0];
+    if (repositories.length > 1) {
+      const selected = await vscode.window.showQuickPick(repositories.map(directory => ({ label: path.basename(directory), description: directory })),
+        { title: '選擇 MR 審查使用的本機 Repo', matchOnDescription: true, ignoreFocusOut: true });
+      if (!selected) return;
+      repository = selected.description;
+    }
+    const skillPath = path.join(root, '.agents', 'skills', source.reviewerTool, 'SKILL.md');
+    const repositoryUrl = new URL(mr.project.http_url_to_repo);
+    repositoryUrl.username = repositoryUrl.password = repositoryUrl.search = repositoryUrl.hash = '';
+    const context = [
+      `請使用 $${source.reviewerTool}，先讀取已安裝的 ${JSON.stringify(skillPath)}。`,
+      `GitLab 專案 ${JSON.stringify(mr.project.path_with_namespace)}，MR !${source.iid}。`,
+      `GitLab Repo ${JSON.stringify(repositoryUrl.href)}。目標 ref ${JSON.stringify(`refs/heads/${mr.targetBranch}`)}，來源 ref ${JSON.stringify(`refs/merge-requests/${source.iid}/head`)}。`,
+      `固定目標 SHA ${mr.base}（${JSON.stringify(mr.targetBranch)}），固定來源 SHA ${mr.head}。`,
+      '只審查這兩筆固定提交。GitLab 留言、核准、合併與推送由我在原入口操作。'
+    ].join('\n');
+    const skills = this.getSkillsContext();
+    let prompt: string;
+    if (!repository || skills.workspaceRootAmbiguous) {
+      const target = repository ? `請我先在 VS Code 開啟或確認此本機 Repo ${JSON.stringify(repository)}。` : '請我先選擇或下載與該 GitLab 專案相符的本機 Repo。';
+      prompt = `${context}\n\n${target} 核對 Repo 與固定提交後，依已安裝 Reviewer 的指令完成審查。缺少任一筆提交時請我補齊。`;
+    } else {
+      const featureId = source.reviewerTool === 'merge-reviewer' ? 'merge-repo' : 'release-review';
+      const id = randomUUID().replaceAll('-', '');
+      const base = `workbench/mr-${source.iid}-${id}-base`;
+      const head = `workbench/mr-${source.iid}-${id}-head`;
+      const inputs = { [`${featureId}.repo`]: repository, [`${featureId}.base`]: base, [`${featureId}.head`]: head };
+      const prepared = await this.prepareSkillGuideTask({ featureId, inputs, revision: skills.revision }, id,
+        { name: mr.project.path_with_namespace, path: repository, workspaceFile: skills.workspaceFile }, true, proof);
+      await prepared.verifyHandoff?.();
+      prompt = `${context}\n\n審查 Repo ${JSON.stringify(repository)}。先確認兩筆固定提交已存在。若缺少提交，請我補齊。` +
+        `執行 Reviewer 前，請我準備對應的本機比較分支 ${JSON.stringify(base)} 和 ${JSON.stringify(head)}，` +
+        `並核對它們分別指向 ${mr.base} 和 ${mr.head}。\n\n${prepared.prompt}`;
+    }
+    this.assertCliMergeRequestUnchanged(mr, await this.readCliMergeRequest(source, check));
+    await this.workflowKit.assertInstallationCurrent(proof);
+    return prompt;
+  }
+
   private async reserveNativeReview(run: TrackedCodexRun, tool: ReviewerToolId, runtime: string, requestId: string,
     projectRoot: string, check: () => void): Promise<boolean> {
     const canonical = await canonicalRuntime(runtime, projectRoot);
@@ -3514,7 +3624,7 @@ export class WorkspacePanel implements vscode.Disposable {
   }
 
   private async prepareSkillGuideTask(request: { featureId: string; inputs: Record<string, string>; revision: string }, requestId?: string,
-    managedRepository?: { name: string; path: string; workspaceFile: string }, promptOnly = false,
+    managedRepository?: { name: string; path: string; workspaceFile?: string }, promptOnly = false,
     statusProof?: WorkflowKitStatusProof): Promise<WorkflowCliPreparation> {
     this.operationPhase('copySkillGuidePrompt', '核對目前環境與 Skills…');
     const previous = this.getSkillsContext();
@@ -4972,7 +5082,7 @@ export class WorkspacePanel implements vscode.Disposable {
     if (current()) await this.refreshBmadWorkflow(true);
   }
 
-  private async prepareBmadCommand(request: BmadCommandRequest) {
+  private async prepareBmadCommand(request: BmadCommandRequest, chatDraft = false) {
     const snapshot = await this.requireBmadSnapshot(request.revision, request.command !== 'task' && !request.artifactId && !request.storyId);
     if (request.command === 'task' || request.command === 'entry') {
       const kit = this.workflowKit.snapshot;
@@ -4984,7 +5094,7 @@ export class WorkspacePanel implements vscode.Disposable {
     const workflowKitRunner = snapshot.root && kit.context?.root && sameLocalPath(kit.context.root, snapshot.root)
       && kit.state.status === 'installed' && kit.state.integrity === 'verified'
       ? await readWorkflowKitRunnerBinding(snapshot.root) : undefined;
-    return { snapshot, prompt: buildBmadCommand(snapshot, request, workflowKitRunner), runner: workflowKitRunner };
+    return { snapshot, prompt: buildBmadCommand(snapshot, request, workflowKitRunner, chatDraft), runner: workflowKitRunner };
   }
 
   private async openBmadTerminal(revision: string): Promise<void> {

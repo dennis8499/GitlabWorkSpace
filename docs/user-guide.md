@@ -39,9 +39,9 @@ HTTP 連線不會加密 Token 傳輸，建議使用 HTTPS。GitLab Token 不會�
 
 - **我的工作**：預設顯示指派給目前帳號的未結案 Issue。使用 **清單／圖譜** 切換顯示方式；清單模式可選 Issue Board，查看看板中指派給你的 Issue；圖譜模式會顯示相關 Issue 與關係，可選 Board 來醒目標示所屬項目。可搜尋標題、Repo 或編號，依狀態、專案、標籤及 Group Milestone 篩選，並新增 Issue。Board、搜尋與圖譜顯示偏好會隨群組保存。
 - **專案**：查看遠端專案與本機狀態。下載、更新與 Skills 共用 **設定 → gitlabWorkspace.projectRoot**，預設為 VS Code 開啟的資料夾；同視窗多個根資料夾時，先選本次操作的專案資料夾。開啟 A Repo 時，更新 A 使用原目錄，下載 B 放在 A/B。更新會逐個驗證本機 Repo 的 origin；勾選、搜尋、逐項進度與成功後清除選取的行為相同。
-- **工作流程**提供 Codebase Wiki、MergeReviewer、ReleaseReviewer、CommitReviewer 與 BMAD。填妥表單後按 **使用 Codex 執行**，再選擇模型與思考強度。
+- **工作流程**提供 Codebase Wiki、MergeReviewer、ReleaseReviewer、CommitReviewer 與 BMAD。填妥表單後按 **在 Codex Chat 開啟**，確認草稿後自行送出。
 - **待審查**：查看指派給自己的 Merge Request，詳情分為 **變更、討論、審查報告**。分支狀態與下一步操作顯示在主要區域；完整 SHA 位於技術詳情。
-- **BMAD 開發流程**提供入口、能力參考、既有產物及手動指令。選入口並輸入需求後可在整合終端執行，無須登入 GitLab。
+- **BMAD 開發流程**提供入口、能力參考、既有產物及手動指令。選入口並輸入需求後可開啟 Codex Chat 草稿，無須登入 GitLab。
 - **版控**：開啟所有由 VS Code 內建 Git 偵測到的本機 Repo。左側檢視分支、標籤、Stash 與復原點，中央顯示提交圖或 Diff，右側檢視工作中變更、提交內容並撰寫 Commit；此頁不需要 GitLab 連線或選取 Group。
 
 操作紀錄由 **工具與環境 → 開啟 Log** 或 **GitLab Workspace: 開啟 Log** 進入 VS Code 原生 Output 的 GitLab Workspace 通道。背景錯誤不會自動展開 Output；保存及輪替沿用 VS Code，舊版 JSONL 不再讀取或遷移。
@@ -72,9 +72,9 @@ Issue 詳情分成三個任務分頁：
 
 工時未選日期時使用送出當下的時間；指定日期使用本機時區的當日零時。GitLab 明確拒絕時會保留待送出工時及原因，可修正後重試；連線中斷等結果不明的情況仍須先到 GitLab 對帳。Issue 刪除會確認專案 Owner 權限，無法確認時可重新檢查或在 GitLab 開啟。
 
-## 在整合終端執行 Codex
+## 在 Codex Chat 準備草稿
 
-從工作流程頁選 **使用 Codex 執行**，或從 MR 詳情選其中一個 Reviewer。選定模型與思考強度後，擴充功能核對來源、工作位置及工具，在目前 VS Code 視窗開啟整合終端。問答與核准依 CLI 設定處理。[Codex CLI 操作說明](codex-cli.md)
+從工作流程頁選 **在 Codex Chat 開啟**，或從 MR 詳情選其中一個 Reviewer。擴充功能核對來源、工作位置及工具，再嘗試將提示詞填入新的原生 Chat 分頁。在對話中核對代理為 Codex，可調整提示詞與模型後自行送出。無法預填時可選 **複製提示詞**。[Codex Chat 操作說明](codex-cli.md)
 
 ## Skills、Wiki 與審查
 
@@ -90,7 +90,7 @@ Skill 收到完整輸入後，第一個 helper 凍結所選 Repo 的兩個分支
 
 **本地 Codebase Wiki** 在 **工作流程 → Skills** 中提供建立／更新、查詢與品質檢查。Group 視窗使用 `GroupRoot/wiki/`，直接開啟單 Repo 時使用 `RepoRoot/wiki/`。在 Group 中選 Repo 只縮小來源範圍。完整單 Repo 更新檢查所選 Repo 的 coverage，局部更新檢查指定範圍。[Wiki 工作流程](wiki-workflows.md)
 
-MR 詳情的 **一鍵 MergeReviewer** 與 **一鍵 ReleaseReviewer** 使用核對後的 MR head 與目標分支 SHA。完成後在終端查看本機報告位置。一般留言、核准與合併在原 MR 頁操作。
+MR 詳情的 **在 Codex Chat 開啟 MergeReviewer** 與 **在 Codex Chat 開啟 ReleaseReviewer** 會帶入核對後的 MR head 與目標分支 SHA。依草稿備妥 Repo 與提交，送出後可在對話查看本機報告位置。一般留言、核准與合併在原 MR 頁操作。
 
 立即合併會依 GitLab 回報的使用者權限、草稿、衝突、rebase 與合併狀態啟用；尚未確認或未通過時可手動重新檢查，或在 GitLab 開啟。確認後會再次核對條件與來源 SHA。
 
@@ -103,8 +103,8 @@ MR 詳情的 **一鍵 MergeReviewer** 與 **一鍵 ReleaseReviewer** 使用核�
 **開始使用** 顯示 Codex CLI 與 uv 的檢查結果。工作台支援 BMAD 7.2.0，可由 WorkflowKit 1.14.0 安裝。使用 BMAD 前請準備 [uv](https://docs.astral.sh/uv/getting-started/installation/)。隨附技能透過安裝根目錄的 `.agents/gitlab-workspace-kit/run.py` 執行，暫存檔與 uv 快取放在 `.gitlab-workspace/runtime/`。
 
 1. 開啟 WorkflowKit 設定，檢查並安裝或更新整合包。根目錄已有外部 BMAD 時會保留原安裝，畫面顯示管理模式。
-2. 在 **開始使用** 選擇入口並輸入需求，按 **使用 Codex 執行**。
-3. 選模型與思考強度，在整合終端進行問答並檢閱成果。
+2. 在 **開始使用** 選擇入口並輸入需求，按 **在 Codex Chat 開啟**。
+3. 在新對話核對代理與草稿，自行送出並檢閱成果。
 4. 在 **目前進度** 查看已保存產物。BMAD 的原生預設產出為根目錄下的 `_bmad-output/`。
 
 **我想做什麼** 依工作需求推薦能力，顯示 Codex 原生指令與下一步。小功能或修錯可以直接使用 `$bmad-build`。需要規格或多個交付項目時，可以用 `$bmad-agent-po` 建立或拆分 ticket，需要探索 PRD、UX 或架構時再選擇相應專家。

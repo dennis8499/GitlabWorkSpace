@@ -91,16 +91,16 @@ test('BMAD runs the current validated request in Codex CLI only after the user s
   const data = bmadWorkspaceSnapshot(), view = await mount(t, data);
   await view.click('開始使用');
   const form = view.document.querySelector('.bmad-prompt-form');
-  const execute = [...form.querySelectorAll('button')].find(button => button.textContent === '使用 Codex 執行');
+  const execute = [...form.querySelectorAll('button')].find(button => button.textContent === '在 Codex Chat 開啟');
   assert.equal(execute.disabled, true);
   const input = form.querySelector('#bmad-requirement');
   input.value = '實作付款驗證\n保留測試證據'; input.dispatchEvent(new view.dom.window.Event('input', { bubbles: true })); await view.tick();
-  assert.equal(view.requests.some(request => request.type === 'runCodexCli'), false);
+  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
   assert.equal(execute.disabled, false);
   execute.click(); await view.tick();
-  const commands = view.requests.filter(request => request.type === 'runCodexCli');
+  const commands = view.requests.filter(request => request.type === 'openCodexChatDraft');
   assert.deepEqual(commands.map(requestShape), [{
-    type: 'runCodexCli', source: { kind: 'bmad', request: { command: 'task', requirement: input.value, revision: data.bmad.revision } }
+    type: 'openCodexChatDraft', source: { kind: 'bmad', request: { command: 'task', requirement: input.value, revision: data.bmad.revision } }
   }]);
   assert.equal(view.requests.some(request => request.type === 'copyBmadCommand'), false);
 });

@@ -1508,7 +1508,7 @@ function App() {
               onRefresh={() => post({ type: 'refreshBmad' })}
               onCheckBuildAuto={() => post({ type: 'refreshBmad', probeBuildAuto: true })}
               onCopyCommand={request => post({ type: 'copyBmadCommand', ...request })}
-              onRunCommand={request => post({ type: 'runCodexCli', source: { kind: 'bmad', request } })}
+              onRunCommand={request => post({ type: 'openCodexChatDraft', source: { kind: 'bmad', request } })}
               onOpenTerminal={() => snapshot.bmad && post({ type: 'openBmadTerminal', revision: snapshot.bmad.revision })}
               onOpenDocumentation={url => post({ type: 'openExternal', url })}
               onOpenArtifact={(stepId, path) => snapshot.bmad && post({ type: 'openBmadArtifact', stepId, path, revision: snapshot.bmad.revision })}
@@ -1524,7 +1524,7 @@ function App() {
                 ? reviewerCapabilityRead.status : undefined}
               onLoadReviewSessions={tool => snapshot.skillsContext && post({ type: 'loadReviewSessions', revision: snapshot.skillsContext.revision, tool })}
               onLoadReviewerCapabilities={loadReviewerCapabilities}
-              onRunReview={(tool, requestId, action) => snapshot.skillsContext && post({ type: 'runCodexCli', source: { kind: 'review', revision: snapshot.skillsContext.revision, tool, requestId, action } })}
+              onRunReview={(tool, requestId, action) => snapshot.skillsContext && post({ type: 'openCodexChatDraft', source: { kind: 'review', revision: snapshot.skillsContext.revision, tool, requestId, action } })}
               onCancelReview={(tool, requestId) => snapshot.skillsContext && post({ type: 'cancelReviewSession', revision: snapshot.skillsContext.revision, tool, requestId })}
               onCopyReviewRefresh={(tool, requestId) => snapshot.skillsContext && post({ type: 'copyReviewRefresh', revision: snapshot.skillsContext.revision, tool, requestId })}
               onCopyReviewResume={(tool, requestId) => snapshot.skillsContext && post({ type: 'copyReviewResume', revision: snapshot.skillsContext.revision, tool, requestId })}
@@ -1557,7 +1557,7 @@ function App() {
               repositoryScanStatus={snapshot.skillsContext?.groupMatch?.status === 'checking' ? 'scanning' : snapshot.skillsContext ? 'ready' : 'idle'}
               workflowKitVersion={snapshot.skillsContext ? snapshot.skillsContext.installed.version : snapshot.workflowKit.version}
               kitInstalled={snapshot.workflowKit.status === 'installed'} state={skillsGuide} onChange={updateSkillsGuideFromUser} onEnvironmentChange={updateSkillsGuide}
-              onRun={featureId => snapshot.skillsContext && post({ type: 'runCodexCli', source: { kind: 'skill', featureId, inputs: skillsGuide.inputs, revision: snapshot.skillsContext.revision } })}
+              onRun={featureId => snapshot.skillsContext && post({ type: 'openCodexChatDraft', source: { kind: 'skill', featureId, inputs: skillsGuide.inputs, revision: snapshot.skillsContext.revision } })}
               onCopy={(text, featureId) => snapshot.skillsContext ? post({ type: 'copySkillGuidePrompt', featureId, inputs: skillsGuide.inputs, revision: snapshot.skillsContext.revision }) : post({ type: 'copy', text })}
               onOpenSettings={() => openSettings(undefined, 'workflowkit')} />
             : mode === 'developer' ? <div class={`developer-view-shell ${developerView}`}>
@@ -1649,16 +1649,16 @@ function App() {
               </div><article ref={reviewerElement} tabIndex={-1} class="detail-column reviewer-detail" aria-label="MR 詳情" aria-busy={mrPending}>{mrPending && <p role="status">正在載入選取的 MR…</p>}{selectedMr && mr ? <>
                 <div class="panel-title"><div><span class="eyebrow">{projectById.get(mr.project_id)?.path_with_namespace} !{mr.iid}</span><h2>{mr.title}</h2><span class="branch-pair">{mr.source_branch} → {mr.target_branch}</span></div><button class="quiet" type="button" onClick={() => openGitLab(mr.web_url)}>在 GitLab 開啟</button></div>
                 <div class="freshness"><BranchStatus state={selectedMr.freshness.state} behindBy={selectedMr.freshness.state === 'behind' ? selectedMr.freshness.behindBy : undefined} />{selectedMr.freshness.state === 'unknown' && <span class="subtle">{selectedMr.freshness.reason}</span>}{'checkedAt' in selectedMr.freshness && <span class="subtle">檢查於 {new Date(selectedMr.freshness.checkedAt).toLocaleString()}</span>}<button class="quiet small" type="button" disabled={selectedMr.freshness.state === 'checking'} onClick={() => post({ type: 'refreshMergeRequest', projectId: mr.project_id, iid: mr.iid })}>{selectedMr.freshness.state === 'checking' ? '正在檢查分支…' : selectedMr.freshness.state === 'not_checked' ? '檢查分支' : '重新檢查分支'}</button></div>
-                <div class="next-step" role="status">{selectedMr.freshness.state === 'current' ? '分支資料已確認，可前往分支審查。' : selectedMr.freshness.state === 'behind' ? '來源分支落後目標分支；分支審查會檢查合併預覽與相關影響。' : '目前分支狀態未確認；請檢查候選分支，Codex 執行時會取得明確指定的遠端版本。'}</div>
+                <div class="next-step" role="status">{selectedMr.freshness.state === 'current' ? '分支資料已確認，可前往分支審查。' : selectedMr.freshness.state === 'behind' ? '來源分支落後目標分支；分支審查會檢查合併預覽與相關影響。' : '目前分支狀態未確認，開啟審查草稿時會重新核對來源與目標提交。'}</div>
                 <div class="button-row mr-cli-review-actions">
                   <button type="button" {...availabilityProps('mr-actions', mrBlockers['分支審查'])} onClick={() => post({
-                    type: 'runCodexCli', source: { kind: 'merge-request', projectId: mr.project_id, iid: mr.iid,
+                    type: 'openCodexChatDraft', source: { kind: 'merge-request', projectId: mr.project_id, iid: mr.iid,
                       reviewerTool: 'merge-reviewer', expectedScope: snapshot.connectedScope }
-                  })}>一鍵 MergeReviewer</button>
+                  })}>在 Codex Chat 開啟 MergeReviewer</button>
                   <button type="button" {...availabilityProps('mr-actions', mrBlockers['分支審查'])} onClick={() => post({
-                    type: 'runCodexCli', source: { kind: 'merge-request', projectId: mr.project_id, iid: mr.iid,
+                    type: 'openCodexChatDraft', source: { kind: 'merge-request', projectId: mr.project_id, iid: mr.iid,
                       reviewerTool: 'release-reviewer', expectedScope: snapshot.connectedScope }
-                  })}>一鍵 ReleaseReviewer</button>
+                  })}>在 Codex Chat 開啟 ReleaseReviewer</button>
                 </div>
                 <CodexCliRuns runs={(snapshot.codexCliRuns ?? []).filter(run => run.projectId === mr.project_id && run.iid === mr.iid)}
                   onReset={resetCodexRun} onShow={showCodexTerminal} />
@@ -1693,7 +1693,7 @@ function App() {
                       reply={getMrDraft().replies[discussion.id] ?? ''} onReplyChange={value => updateMrDraft(value, discussion.id)}
                       onReply={body => publishMrDraft({ type: 'replyMergeRequest', projectId: mr.project_id, iid: mr.iid, discussionId: discussion.id, body })} />)}
                 </section>
-              </> : <Empty title="選取一張指派給你的 MR" detail="查看分支同步、變更與討論，再將審查交給 Codex CLI。" />}</article></div>)}
+              </> : <Empty title="選取一張指派給你的 MR" detail="查看分支同步、變更與討論，再在 Codex Chat 開啟審查草稿。" />}</article></div>)}
         </div>
       </section>
     </div>

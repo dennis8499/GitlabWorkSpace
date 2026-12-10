@@ -138,7 +138,7 @@ const codexCliSource = variant(codexSourceSchemas, {}, 'kind');
 export const workspaceRequestSchemas = {
   loadEditorDraft: draftAddress,
   saveEditorDraft: { ...draftAddress, draftSessionId: identity, data: draftData, submittingOperationId: optional({ kind: 'operationId' }) },
-  runCodexCli: { source: codexCliSource },
+  runCodexCli: { source: codexCliSource }, openCodexChatDraft: { source: codexCliSource },
   resetCodexCliRun: { runId: identity }, showCodexCliTerminal: { runId: identity },
   codexCliSettings: { action: one('check', 'login', 'executable') },
   ready: { projectSource: optional(one('gitlab', 'local')), developerView: optional(one('list', 'graph')), mergeRequestFilter: optional(one('all', 'reviewer', 'assigned')) },

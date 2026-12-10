@@ -20,5 +20,5 @@ export function actionUsesGitLab(request: { type: string; [key: string]: unknown
   const type = request.type === 'perform' ? String(request.action) : request.type;
   if (remoteActions.has(type)) return true;
   if (type === 'refresh') return request.mode === 'dashboard' || request.mode === 'developer' || request.mode === 'reviewer' || request.mode === 'clone' && request.projectSource !== 'local';
-  return type === 'runCodexCli' && (request.source as CodexCliSource | undefined)?.kind === 'merge-request';
+  return (type === 'runCodexCli' || type === 'openCodexChatDraft') && (request.source as CodexCliSource | undefined)?.kind === 'merge-request';
 }

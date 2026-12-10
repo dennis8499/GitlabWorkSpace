@@ -19,7 +19,7 @@ WorkflowKit 與 Extension 各自編版，以契約與能力判斷相容性。相
 
 ## BMAD 需求與進度
 
-在 BMAD 頁面輸入需求，按「使用 Codex 執行」，選模型與思考強度後從整合終端執行。Group 共用一份 runtime。需要處理子 Repo 時，在需求中說明目標。預設產出位於共用根目錄的 `_bmad-output/`，進度依已儲存的原生產物顯示。切換共用根目錄時，下載、Skills 與 BMAD 一起切換，既有資料留在原位置。[Codex CLI 操作說明](codex-cli.md)
+在 BMAD 頁面輸入需求，按「在 Codex Chat 開啟」，在新分頁確認草稿並自行送出。Group 共用一份 runtime。需要處理子 Repo 時，在需求中說明目標。預設產出位於共用根目錄的 `_bmad-output/`，進度依已儲存的原生產物顯示。切換共用根目錄時，下載、Skills 與 BMAD 一起切換，既有資料留在原位置。[Codex Chat 操作說明](codex-cli.md)
 
 ## 此工作區的分類
 

@@ -20,6 +20,8 @@ import type { InstalledWorkflowKitState } from '../../src/workspace/workspacePro
 import * as workspacePaths from '../../src/workspace/workspacePaths';
 
 const vscode = {
+  commands: { getCommands: async () => [] as string[] },
+  env: { clipboard: { writeText: async (_text: string) => {} } },
   workspace: { isTrusted: true, workspaceFolders: [] as Array<{ uri: { scheme: string; fsPath: string } }>, getConfiguration: () => ({
     get: <T>(_setting: string, fallback: T): T => fallback,
     inspect: (_setting: string): { globalValue?: unknown; workspaceValue?: unknown } | undefined => undefined
@@ -28,7 +30,8 @@ const vscode = {
   }) },
   RelativePattern: class { constructor(readonly base: string, readonly pattern: string) {} },
   TerminalExitReason: { Process: 2, Extension: 4 },
-  window: { onDidCloseTerminal: () => ({ dispose() {} }) }
+  window: { onDidCloseTerminal: () => ({ dispose() {} }),
+    showWarningMessage: async (_message: string, _item: string): Promise<string | undefined> => undefined }
 };
 const moduleLoader = require('node:module') as { _load: (name: string, parent: unknown, main: boolean) => unknown };
 const originalLoad = moduleLoader._load;
@@ -124,6 +127,28 @@ async function fixture(t: test.TestContext) {
     createHash('sha256').update(process.platform === 'win32' ? directory.toLowerCase() : directory).digest('hex') + '.lock'));
   return { host, root, cwd, skillPath, heads, calls, selected, choices, changes, launched, terminal, leasePaths, logs };
 }
+
+test('MR Chat drafts preserve both pinned commits and offer copy when a native editor is unavailable', async t => {
+  const f = await fixture(t);
+  const warning = t.mock.method(vscode.window, 'showWarningMessage', async (_message: string, item: string) => item);
+  const clipboard = t.mock.method(vscode.env.clipboard, 'writeText');
+  const proof = { version: 'verified-kit' };
+  f.host.assertWorkflowKitReady = async () => proof;
+  f.host.workflowKit = { assertInstallationCurrent: async (candidate: unknown) => assert.equal(candidate, proof) };
+  f.host.getSkillsContext = () => ({ revision, root: f.root });
+  f.host.readCliMergeRequest = async () => ({ project: { id: 7, path_with_namespace: 'team/project', http_url_to_repo: 'https://gitlab.test/team/project.git' },
+    sourceProjectId: 7, targetBranch: 'main', base: 'b'.repeat(40), head: 'a'.repeat(40) });
+  await f.host.dispatchMessage({ type: 'openCodexChatDraft', source: mergeRequest('merge-reviewer') });
+  assert.equal(warning.mock.callCount(), 1);
+  assert.equal(clipboard.mock.callCount(), 1);
+  const [draft] = clipboard.mock.calls[0].arguments;
+  assert.ok(draft.includes('team/project') && draft.includes('MR !4'));
+  assert.ok(draft.includes('固定目標 SHA ' + 'b'.repeat(40)) && draft.includes('固定來源 SHA ' + 'a'.repeat(40)));
+  assert.ok(draft.includes('https://gitlab.test/team/project.git') && draft.includes('refs/merge-requests/4/head'));
+  assert.ok(draft.includes('Verified task prompt'));
+  assert.equal(f.launched.length, 0);
+  assert.ok(!f.calls.some(call => call.action === 'choose' || call.action === 'finish'));
+});
 
 function manualTerminal(f: Awaited<ReturnType<typeof fixture>>) {
   const controller = new AbortController();

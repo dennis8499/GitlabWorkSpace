@@ -6,7 +6,7 @@ import { bmadAutoBuildIssue, bmadRequestSkill } from './bmadEntrypointPolicy';
 
 /** Constructs text for the clipboard. Commands are never sent to a shell. */
 export function buildBmadCommand(snapshot: BmadWorkflowSnapshot, request: BmadCommandRequest,
-  runner?: WorkflowKitRunnerBinding): string {
+  runner?: WorkflowKitRunnerBinding, chatDraft = false): string {
   if (!request || typeof request !== 'object' || Array.isArray(request) || request.revision !== snapshot.revision) {
     throw new Error('BMAD 狀態已變更，請重新確認指令。');
   }
@@ -44,7 +44,7 @@ export function buildBmadCommand(snapshot: BmadWorkflowSnapshot, request: BmadCo
         snapshot.compatibility === 'unsupported' || snapshot.observation.state === 'error' || request.operation && !['start', 'resume', 'status'].includes(request.operation)) {
       throw new Error('BMAD 入口或專案狀態尚未準備完成，請重新偵測。');
     }
-    const router = bmadRequestSkill(snapshot, request);
+    const router = bmadRequestSkill(snapshot, request, chatDraft);
     if ((!request.operation || request.operation === 'start') && !request.requirement?.trim()) throw new Error('請填寫本次需求。');
     if (request.artifactId && request.storyId) throw new Error('請一次選擇一份工作紀錄。');
     const artifact = request.artifactId ? snapshot.steps.flatMap(step => step.artifacts).find(item => item.id === request.artifactId) : undefined;
@@ -84,7 +84,8 @@ export function buildBmadCommand(snapshot: BmadWorkflowSnapshot, request: BmadCo
   }
   if (request.requirement !== undefined) throw new Error('此指令不接受需求文字。');
   if (request.command !== 'skill') throw new Error('不支援此 BMAD 指令。');
-  if (request.skill === 'bmad-build-auto' && bmadAutoBuildIssue(snapshot)) throw new Error(bmadAutoBuildIssue(snapshot));
+  const autoBuildIssue = bmadAutoBuildIssue(snapshot, chatDraft);
+  if (request.skill === 'bmad-build-auto' && autoBuildIssue) throw new Error(autoBuildIssue);
   const node = request.stepId ? snapshot.nodes.find(item => item.id === request.stepId)
     : snapshot.nodes.find(item => item.skill === request.skill);
   if (!node && !request.stepId && request.skill && Object.hasOwn(BMAD_CAPABILITY_GUIDES, request.skill) && !request.artifactId && !request.storyId) {
@@ -92,7 +93,7 @@ export function buildBmadCommand(snapshot: BmadWorkflowSnapshot, request: BmadCo
   }
   if (!node || request.skill && request.skill !== node.skill || !/^bmad(?:-[a-z0-9-]+)?$/.test(node.skill) ||
     node.action && !/^[a-zA-Z0-9_-]+$/.test(node.action)) throw new Error('找不到此 BMAD 能力，請重新選擇。');
-  if (node.skill === 'bmad-build-auto' && bmadAutoBuildIssue(snapshot)) throw new Error(bmadAutoBuildIssue(snapshot));
+  if (node.skill === 'bmad-build-auto' && autoBuildIssue) throw new Error(autoBuildIssue);
   if (request.artifactId && request.storyId) throw new Error('請一次選擇一份工作紀錄。');
   let command = `$${node.skill}${node.action ? ` ${node.action}` : ''}`;
   if (request.artifactId || request.storyId) {

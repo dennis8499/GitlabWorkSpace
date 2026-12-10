@@ -13,16 +13,16 @@ for (const profile of ['group', 'repository']) test(`CommitReviewer ${profile} S
   view.document.getElementById('skill-tool-commit-reviewer').click(); await view.tick();
   await view.change('[id="wiki-input-commit-draft.repo"]', repo);
   await view.change('[id="wiki-input-commit-draft.issues"]', 'team/service#123', 'input');
-  assert.equal(view.requests.some(request => request.type === 'runCodexCli'), false);
+  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
   assert.equal(view.requests.some(request => request.type === 'loadReviewerCapabilities' || request.type === 'loadReviewSessions'), false);
   view.document.querySelector('.wiki-copy-button').click(); await view.tick();
   const copied = view.requests.findLast(request => request.type === 'copySkillGuidePrompt');
   assert.equal(copied.featureId, 'commit-draft');
   assert.equal(copied.inputs['commit-draft.repo'], repo);
   assert.match(view.document.querySelector('.wiki-prompt-preview').textContent, /--mode.*commit/);
-  assert.equal(view.requests.some(request => request.type === 'runCodexCli'), false);
+  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
   view.document.querySelector('.skills-action-bar .primary').click(); await view.tick();
-  const launched = view.requests.findLast(request => request.type === 'runCodexCli');
+  const launched = view.requests.findLast(request => request.type === 'openCodexChatDraft');
   assert.equal(launched.source.featureId, 'commit-draft');
   assert.equal(launched.source.revision, revision);
   assert.equal(launched.source.inputs['commit-draft.repo'], repo);
@@ -35,7 +35,7 @@ test('CommitReviewer on an older kit shows an update action and cannot dispatch'
   await view.change('[id="wiki-input-commit-draft.issues"]', '#123', 'input');
   assert.equal(view.document.querySelector('.wiki-copy-button').disabled, true);
   assert.match(view.document.querySelector('.skills-environment').textContent, /更新 Skills/);
-  assert.equal(view.requests.some(request => request.type === 'runCodexCli'), false);
+  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
 });
 
 function snapshot(profile, features) {
@@ -268,10 +268,10 @@ for (const profile of ['group', 'repository']) test(`${profile} branch review pr
   assert.equal(copy.featureId,'merge-repo'); assert.equal(copy.inputs['merge-repo.head'],'feature/review');
   assert.equal(document.querySelector('.skills-codex-button'),null);
   assert.match(document.querySelector('.skills-action-bar .workflow-alternatives').textContent,/複製提示詞.*在相同專案根目錄/);
-  assert.equal(view.requests.some(request => request.type === 'runCodexCli'), false, 'copying does not start the CLI');
-  const run = [...document.querySelectorAll('.skills-action-bar button')].find(button => button.textContent === '使用 Codex 執行');
+  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false, 'copying does not open a Chat draft');
+  const run = [...document.querySelectorAll('.skills-action-bar button')].find(button => button.textContent === '在 Codex Chat 開啟');
   assert.ok(run); assert.equal(run.disabled, false); run.click(); await view.tick();
-  const execute = view.requests.findLast(request => request.type === 'runCodexCli');
+  const execute = view.requests.findLast(request => request.type === 'openCodexChatDraft');
   assert.equal(execute.source.kind, 'skill'); assert.equal(execute.source.featureId, copy.featureId);
   assert.equal(execute.source.revision, copy.revision); assert.deepEqual({ ...execute.source.inputs }, { ...copy.inputs });
   assert.equal(view.requests.some(request => request.type==='openCodexTerminal'),false);
@@ -279,7 +279,7 @@ for (const profile of ['group', 'repository']) test(`${profile} branch review pr
   assert.equal(reopened.document.querySelector('[id="wiki-input-merge-repo.head"]').value,'feature/review');
   assert.equal(reopened.document.querySelector('.skills-codex-button'),null);
   assert.equal(reopened.requests.some(request => request.type==='openCodexTerminal'),false);
-  assert.equal(reopened.requests.some(request => request.type === 'runCodexCli'), false, 'reopening does not start the CLI');
+  assert.equal(reopened.requests.some(request => request.type === 'openCodexChatDraft'), false, 'reopening does not open a Chat draft');
 });
 
 test('local review cards isolate request IDs, ignore stale snapshots and only request local controls', async t => {
@@ -333,15 +333,15 @@ test('Release local controls keep same-ID Merge sessions separate and resume the
   button('複製恢復審查指令').click(); await view.tick();
   assert.equal(view.requests.findLast(request => request.type === 'copyReviewResume').tool, 'release-reviewer');
   assert.equal(button('取消審查'), undefined);
-  assert.ok(button('使用 Codex 重試清理'));
+  assert.ok(button('在 Codex Chat 重試清理'));
   await view.send({ type: 'reviewSessions', revision: 'group-revision', tool: 'release-reviewer', sessions: [{ ...row, state: 'failed', phase: 'terminal' }] });
   assert.equal(button('複製恢復審查指令'), undefined);
-  assert.equal(button('使用 Codex 恢復審查'), undefined);
-  assert.ok(button('使用 Codex 重新同步'));
+  assert.equal(button('在 Codex Chat 接續審查'), undefined);
+  assert.ok(button('在 Codex Chat 重新同步'));
   await view.send({ type: 'reviewSessions', revision: 'group-revision', tool: 'release-reviewer', sessions: [{ ...row, state: 'cancelled', phase: 'terminal' }] });
-  assert.equal(button('使用 Codex 恢復審查'), undefined);
+  assert.equal(button('在 Codex Chat 接續審查'), undefined);
   await view.send({ type: 'reviewSessions', revision: 'group-revision', tool: 'release-reviewer', sessions: [{ ...row, state: 'published', phase: 'complete', reportPath: 'C:/report.md' }] });
-  assert.equal(button('使用 Codex 恢復審查'), undefined);
+  assert.equal(button('在 Codex Chat 接續審查'), undefined);
   assert.ok(button('開啟報告'));
   assert.ok(button('複製重新同步指令'));
   assert.equal(view.requests.some(request => ['refresh', 'refreshMergeRequest', 'gitAction', 'openCodexTerminal'].includes(request.type)), false);
@@ -423,7 +423,7 @@ test('review cards retire a completed operation while retaining checked semantic
   await send({ ...row, state: 'failed', phase: 'terminal', retainedContext: true,
     recovery: { terminal: true, recoverable: false, nextAction: 'inspect-render-error' }, error: 'Report rendering failed.' });
   assert.match(card().textContent, /Report rendering failed/); assert.match(card().textContent, /清理診斷暫存/);
-  assert.doesNotMatch(card().textContent, /使用 Codex 恢復審查/);
+  assert.doesNotMatch(card().textContent, /在 Codex Chat 接續審查/);
 });
 
 test('both published reviewer cards distinguish publication from incomplete, complete and unknown review coverage', async t => {
@@ -622,7 +622,7 @@ test('retired MR branch handoff events cannot replace a user-entered branch revi
   assert.equal(view.document.getElementById('wiki-input-merge-repo.base').value, 'origin/main');
   assert.equal(view.document.getElementById('wiki-input-merge-repo.head').value, 'feature/user-selection');
   assert.equal(view.requests.some(request => request.type === 'loadSkillBranches'), false);
-  assert.equal(view.requests.some(request => request.type === 'runCodexCli'), false);
+  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
 });
 
 test('Alt+Down opens a native branch picker while normal arrow keys preserve text editing', async t => {

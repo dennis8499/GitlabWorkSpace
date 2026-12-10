@@ -105,10 +105,21 @@ export interface BmadEntrypointBindings {
 }
 
 export function bmadEntrypointPolicy(bindings: BmadEntrypointBindings) {
+  const bmadAutoBuildIssue = (snapshot: BmadWorkflowSnapshot, chatDraft = false) => chatDraft
+    ? (snapshot.codex.skills.includes('bmad-build-auto') ? undefined : '此專案尚未安裝 Build Auto。')
+    : bindings.bmadAutoBuildIssue(snapshot.autoBuild);
   return {
-    bmadAutoBuildIssue: (snapshot: BmadWorkflowSnapshot) => bindings.bmadAutoBuildIssue(snapshot.autoBuild),
+    bmadAutoBuildIssue,
     bmadEntrySkills: (snapshot: BmadWorkflowSnapshot, id: BmadEntryId) => bindings.bmadEntrySkills(snapshot.codex.skills, bmadEntry(id)?.skills ?? []),
-    bmadRequestSkill: (snapshot: BmadWorkflowSnapshot, request: BmadCommandRequest) =>
-      bindings.bmadRequestSkill(snapshot.codex.skills, bmadEntry(request.entry ?? ''), request, snapshot.autoBuild)
+    bmadRequestSkill: (snapshot: BmadWorkflowSnapshot, request: BmadCommandRequest, chatDraft = false) => {
+      const entry = bmadEntry(request.entry ?? '');
+      if (chatDraft && request.command === 'entry' && request.nativeSkill === 'bmad-build-auto') {
+        const issue = bmadAutoBuildIssue(snapshot, true);
+        if (entry?.id !== 'build' || issue) throw new Error(issue ?? 'Build Auto 只適用於 Build 入口。');
+        // Validate the router here. Git and agent capabilities are checked in the receiving chat.
+        return bindings.bmadRequestSkill(snapshot.codex.skills, entry, { ...request, nativeSkill: undefined }, snapshot.autoBuild);
+      }
+      return bindings.bmadRequestSkill(snapshot.codex.skills, entry, request, snapshot.autoBuild);
+    }
   };
 }

@@ -16,6 +16,7 @@ const requests = {
   gitPickRemote: { type: 'gitPickRemote', repositoryId: repo, requestId: 'remote-pick-1' },
   openMergeRequestDiff: { type: 'openMergeRequestDiff', ...mr, diffVersionId: 3, oldPath: 'before.ts', newPath: 'after.ts' },
   runCodexCli: { type: 'runCodexCli', source: { kind: 'skill', featureId: 'query', inputs: { 'query.question': 'Explain' }, revision: 'root:1' } },
+  openCodexChatDraft: { type: 'openCodexChatDraft', source: { kind: 'merge-request', ...mr, reviewerTool: 'merge-reviewer', expectedScope: 'scope:1' } },
   codexCliSettings: { type: 'codexCliSettings', action: 'check' },
   resetCodexCliRun: { type: 'resetCodexCliRun', runId: 'fixture-run' },
   showCodexCliTerminal: { type: 'showCodexCliTerminal', runId: 'fixture-run' },

@@ -169,7 +169,7 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
           else control = <input id={`wiki-input-${key}`} type="text" value={value} placeholder={item.placeholder} required={item.required} onInput={event => onInput(event.currentTarget.value)} />;
           return <label class="field wiki-guide-field" key={key} for={`wiki-input-${key}`}><span>{item.label}{item.required && <span class="wiki-required">（必填）</span>}</span>{control}</label>;
         })}</div>
-        {reviewer && <p class="subtle">工作台建立任務時選擇固定模型與強度；複製提示詞沿用目前 CLI 設定。</p>}
+        {reviewer && <p class="subtle">在接收提示詞的 Codex 對話選擇模型與思考強度。</p>}
         {reviewer && <div class="skills-branch-status">
           <p class="subtle" role="status">{!repo ? '請先選擇目前 VSCode 工作區中的 Repo。'
             : '可直接輸入明確分支，或按欄位旁的按鈕在 VS Code 搜尋本機與遠端追蹤分支；不會自動 Fetch。'}</p>
@@ -180,11 +180,11 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
           <button class="quiet small reviewer-capabilities-retry" type="button" onClick={() => onLoadReviewerCapabilities?.(tool as ReviewerToolId)}>重試讀取能力</button>
         </p>}
           <details class="wiki-prompt-details"><summary>檢視提示詞預覽</summary><pre class="wiki-prompt-preview">{prompt || promptError}</pre></details>
-          <div class="skills-action-bar">{onRun && <button class="primary" type="button" {...availabilityProps('skills-run', runBlocked)} onClick={() => onRun(card.id)}>使用 Codex 執行</button>}
+          <div class="skills-action-bar">{onRun && <button class="primary" type="button" {...availabilityProps('skills-run', runBlocked)} onClick={() => onRun(card.id)}>在 Codex Chat 開啟</button>}
             {card.id !== 'ingest' && <details class="workflow-alternatives"><summary>其他方式</summary><button class="secondary wiki-copy-button" type="button" {...availabilityProps('skills-copy', copyBlocked)} aria-label={`複製${card.title}提示詞`}
               onClick={() => onCopy(prompt, card.id)}>{copyPending ? '正在處理剪貼簿…' : '複製提示詞'}</button><FeatureNotices id="skills-copy" items={{ '複製提示詞': copyBlocked }} /><p class="subtle">在相同專案根目錄的 Codex 對話貼上提示詞。</p></details>}</div>
-          <FeatureNotices id="skills-run" items={{ '使用 Codex 執行': runBlocked }}>{!available && <button type="button" onClick={onOpenSettings}>準備環境與 Skills</button>}</FeatureNotices>
-          <p class="skills-next-step">選擇模型和思考強度後，在 VS Code 終端機與 Codex 互動。</p>
+          <FeatureNotices id="skills-run" items={{ '在 Codex Chat 開啟': runBlocked }}>{!available && <button type="button" onClick={onOpenSettings}>準備環境與 Skills</button>}</FeatureNotices>
+          <p class="skills-next-step">在 Codex Chat 核對草稿後自行送出。</p>
         <OperationFeedback resourceKey={`skill:${card.id}`} scopeRevision={operationScope} />
         <OperationFeedback resourceKey="skills" scopeRevision={operationScope} />
         {(tool === 'merge-reviewer' || tool === 'release-reviewer') && onLoadReviewSessions && <ReviewSessions tool={tool}
