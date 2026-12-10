@@ -39,7 +39,7 @@ async function fixture(t) {
     const name=process.argv.at(-1);if(name.includes('dashboard'))put('resources/issue-webview/dashboard.js');
     else put('resources/issue-webview/issue-test.js');`);
   await put('scripts/run-python.mjs', `${header}
-    if(process.env.FAKE_PYTHON_FAILURE==='1' && process.argv[3]==='WorkflowKit134IntegrationTests')process.exit(7);`);
+    if(process.env.FAKE_PYTHON_FAILURE==='1' && process.argv[2]==='test/release/one_test.py')process.exit(7);`);
   await put('scripts/run-extension-tests.mjs', `${header}
     if(process.argv[2]==='--preflight')put(process.argv[3],'{}');
     else if(process.env.FAKE_HOST_FAILURE==='1')process.exit(9);`);
@@ -54,7 +54,8 @@ async function fixture(t) {
     await put(`test/behavior/${name}`, "import test from 'node:test';test('behavior',()=>{if(process.env.FAKE_BEHAVIOR_FAILURE==='1')throw new Error('Behavior fixture failed');});");
   }
   await put('test/release/one_test.py', '# discovered Python suite');
-  await put('test/release/workflowkit_131_integration_test.py', '# split into three isolated unittest classes');
+  await put('test/release/two_test.py', '# second discovered Python suite');
+  await put('test/release/workflowkit_131_integration_test.py', '# historical installer fixture');
   const evidenceDir = path.join(root, 'evidence');
   function run(environment = {}, mode = 'all', args = []) {
     const env = { ...process.env, GITLAB_WORKSPACE_VALIDATION_DIR: evidenceDir, ...environment };
@@ -90,11 +91,10 @@ test('full validation builds once, discovers suites, and packages only after eve
   for (const id of ['lint', 'compile', 'build-dashboard', 'build-issue-tests', 'behavior-node', 'package', 'verify-package']) {
     assert.equal(ids.filter(value => value === id).length, 1, id);
   }
-  assert.ok(ids.includes('release-one'));
   assert.ok(ids.includes('workspace-trust'));
   assert.equal(ids.includes('build-sidebar'), false);
   assert.equal(ids.some(id => id.startsWith('legacy-')), false);
-  assert.equal(ids.filter(id => id.startsWith('release-workflowkit-')).length, 3);
+  assert.deepEqual(ids.filter(id => id.startsWith('release-') && id !== 'release-tooling').sort(), ['release-one', 'release-two']);
   assert.equal(ids.includes('build-kit'), false, 'Extension validation never builds a local installation package');
   assert.ok(ids.indexOf('extension') < ids.indexOf('unit'));
   assertExtensionHost(result, evidenceDir);
@@ -130,11 +130,11 @@ test('UI validates current behavior and real host core once before packaging', a
     assert.equal(ids.filter(value => value === id).length, 1, id);
   }
   const host = result.stages.find(stage => stage.id === 'extension');
-  assert.equal(host.command[host.command.indexOf('--grep') + 1], '^WorkflowKit compatibility installation ');
+  assert.equal(host.command[host.command.indexOf('--grep') + 1], '^Pinned WorkflowKit installation ');
   assert.ok(host.command.includes('--invert'));
   assertExtensionHost(result, evidenceDir);
   assert.ok(!ids.includes('build-sidebar'));
-  assert.ok(!ids.some(id => id.startsWith('release-workflowkit-')));
+  assert.deepEqual(ids.filter(id => id.startsWith('release-')), ['release-tooling']);
 });
 
 test('extension validation discovers the Host suites without a dedicated Codex workbench pass', async t => {
@@ -159,20 +159,19 @@ test('UI behavior regressions fail before a package can be produced', async t =>
   await assert.rejects(readFile(path.join(root, 'dist/gitlab-workspace-1.2.3.vsix')), { code: 'ENOENT' });
 });
 
-for (const workers of ['1', '2']) test(`compatibility retains all installer classes in isolated logs with ${workers} worker(s)`, async t => {
+for (const workers of ['1', '2']) test(`compatibility records each current release suite in an isolated log with ${workers} worker(s)`, async t => {
   const { evidenceDir, run } = await fixture(t);
   const child = run({ GITLAB_WORKSPACE_TEST_WORKERS: workers, FAKE_PYTHON_FAILURE: '1' }, 'compatibility');
   assert.equal(child.status, 1, child.stderr || child.stdout);
   const result = JSON.parse(await readFile(path.join(evidenceDir, 'timings.json'), 'utf8'));
   assert.equal(result.status, 'failed');
-  const jobs = result.stages.filter(stage => stage.id.startsWith('release-workflowkit-'));
-  assert.deepEqual(jobs.map(stage => stage.command.at(-1)).sort(), ['WorkflowKit134IntegrationTests', 'WorkflowKit135IntegrationTests', 'WorkflowKitIntegrationTests']);
-  assert.equal(new Set(jobs.map(stage => stage.log)).size, 3);
-  assert.ok(jobs.some(stage => stage.exitCode === 7));
-  assert.ok(result.stages.some(stage => stage.id === 'release-one'));
+  assert.equal(result.workers, Number(workers));
+  const jobs = result.stages.filter(stage => stage.id.startsWith('release-'));
+  assert.deepEqual(jobs.map(stage => [stage.id, stage.exitCode]).sort(), [['release-one', 7], ['release-two', 0]]);
+  assert.equal(new Set(jobs.map(stage => stage.log)).size, 2);
   assert.ok(!result.stages.some(stage => ['unit', 'behavior-node', 'package', 'verify-package'].includes(stage.id)));
   const host = result.stages.find(stage => stage.id === 'extension');
-  assert.equal(host.command[host.command.indexOf('--grep') + 1], '^WorkflowKit compatibility installation ');
+  assert.equal(host.command[host.command.indexOf('--grep') + 1], '^Pinned WorkflowKit installation ');
   assert.ok(!host.command.includes('--invert'));
   assertExtensionHost(result, evidenceDir);
 });
@@ -223,17 +222,20 @@ test('lint failure stops before compilation, editor launch and packaging', async
   assert.equal(result.stages[0].exitCode, 8);
 });
 
-test('a real host launch failure stops before expensive suites and produces no publishable package', async t => {
+test('full validation records an Extension Host test failure and continues without packaging', async t => {
   const { root, evidenceDir, run } = await fixture(t);
   const child = run({ FAKE_HOST_FAILURE: '1' });
   assert.equal(child.status, 1, child.stdout);
   const result = JSON.parse(await readFile(path.join(evidenceDir, 'timings.json'), 'utf8'));
   assert.equal(result.status, 'failed');
   assert.equal(result.success, false);
-  assert.equal(result.stages.at(-1).id, 'extension');
-  assert.equal(result.stages.at(-1).exitCode, 9);
-  assert.ok(!result.stages.some(stage => ['unit', 'package'].includes(stage.id)));
-  await assert.rejects(readFile(path.join(root, 'dist/gitlab-workspace-1.2.3.vsix')));
+  const host = result.stages.find(stage => stage.id === 'extension');
+  assert.equal(host?.exitCode, 9);
+  for (const id of ['unit', 'behavior-issues', 'release-tooling', 'release-one', 'release-two']) {
+    assert.equal(result.stages.find(stage => stage.id === id)?.exitCode, 0, id);
+  }
+  assert.ok(!result.stages.some(stage => ['package', 'verify-package'].includes(stage.id)));
+  await assert.rejects(readFile(path.join(root, 'dist/gitlab-workspace-1.2.3.vsix')), { code: 'ENOENT' });
 });
 
 test('an independent Extension checkout validates without the extracted Python bundle suites', async t => {
