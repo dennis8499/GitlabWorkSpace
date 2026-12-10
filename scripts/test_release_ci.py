@@ -407,6 +407,8 @@ class WorkflowContractTests(unittest.TestCase):
         if name == "GitlabWorkSpace":
             target = json.loads((root / "release-target.json").read_text(encoding="utf-8"))
             cells = [target["ci"]["cell"]]
+            python_minor = target["python"].rsplit(".", 1)[0]
+            self.assertEqual(spec["cells"].get(cells[0]), ["Windows", python_minor])
             self.assertIn("GLW_DESKTOP_PROOF", text)
             self.assertNotIn("--fallback-current-run", text)
             self.assertIn("matrix: ${{ fromJSON(needs.route.outputs.matrix) }}", text)

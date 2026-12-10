@@ -4,7 +4,7 @@
   "ci": { "cell": "windows-current", "runner": "windows-2025", "imageOs": "win25" },
   "desktop": { "release": "26H2", "build": "26300.10075" },
   "vscode": "1.150.0",
-  "python": "3.15.3",
+  "python": "3.14.7",
   "gitlab": {
     "version": "19.6.3",
     "image": "gitlab/gitlab-ce@sha256:e77539eb7fdda954ae9abee29c893656b3e9978e123765bab4c409e742a1bc1e",

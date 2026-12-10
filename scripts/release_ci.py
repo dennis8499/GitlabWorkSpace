@@ -33,7 +33,7 @@ SPECS = {
     "WorkflowKit": {"workflow": "release.yml", "version": "VERSION", "canonical": "windows-py3.14",
         "cells": {f"windows-py{py}": ["Windows", py] for py in ("3.11", "3.14")}},
     "GitlabWorkSpace": {"workflow": "release.yml", "version": "package.json", "canonical": "windows-current",
-        "cells": {"windows-current": ["Windows", "3.15"]}},
+        "cells": {"windows-current": ["Windows", "3.14"]}},
     "MergeReviewer": {"workflow": "ci.yml", "version": "skills/merge-reviewer/VERSION", "canonical": "windows-py3.14",
         "cells": {f"windows-py{py}": ["Windows", py] for py in ("3.10", "3.14")}},
     "ReleaseReviewer": {"workflow": "ci.yml", "version": "skills/release-reviewer/VERSION", "canonical": "windows-py3.14",
