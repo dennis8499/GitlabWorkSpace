@@ -1,7 +1,10 @@
 const { lstatSync, readFileSync, realpathSync } = require('node:fs');
+const { createHash } = require('node:crypto');
+const { tmpdir } = require('node:os');
 const path = require('node:path');
 
-const acceptanceTarget = Object.freeze({ environment: 'ce16', version: '16.11.10', url: 'http://127.0.0.1:8930' });
+const { gitlab } = require('../release-target.json');
+const acceptanceTarget = Object.freeze({ environment: 'current', version: gitlab.version, url: gitlab.url });
 const acceptanceSchema = 'GitLabWorkspaceAcceptanceFixture/v1';
 const ownershipFile = '.gitlab-workspace-acceptance-owner';
 const acceptanceChecks = Object.freeze(['account-and-group', 'http-clone-and-sync', 'issue-lifecycle', 'issue-discussion-and-time', 'merge-request']);
@@ -14,17 +17,18 @@ function acceptancePaths(repository, runId) {
   const validationRoot = path.join(root, '.gitlab-workspace-validation');
   const runDirectory = path.join(validationRoot, 'runs', runId);
   const slug = `acceptance-${runId}`;
+  const repositoryKey = createHash('sha256').update(process.platform === 'win32' ? root.toLowerCase() : root).digest('hex').slice(0, 16);
   return {
     root, runDirectory, slug,
-    manifest: path.join(runDirectory, 'ce16-acceptance.json'),
-    checkout: path.join(validationRoot, 'workspaces', acceptanceTarget.environment, slug),
+    manifest: path.join(runDirectory, 'current-acceptance.json'),
+    checkout: path.join(realpathSync(tmpdir()), 'gitlab-workspace-acceptance', repositoryKey, slug),
     group: `grp-sn-maint/gitlab-workspace-live-validation/${slug}`
   };
 }
 
 function assertAcceptanceTarget(environment, url, version) {
   if (environment !== acceptanceTarget.environment || url !== acceptanceTarget.url || version !== acceptanceTarget.version) {
-    throw new Error('Live acceptance requires the isolated CE 16.11.10 instance at http://127.0.0.1:8930.');
+    throw new Error(`Live acceptance requires the isolated CE ${acceptanceTarget.version} instance at ${acceptanceTarget.url}.`);
   }
 }
 

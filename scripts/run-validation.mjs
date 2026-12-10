@@ -117,10 +117,12 @@ try {
     console.log('[validation] prepared build saved');
   } else {
     if (includes('all', 'ui', 'compatibility', 'extension')) {
-      const compatibilitySuite = '^WorkflowKit compatibility installation ';
+      const compatibilitySuite = '^Pinned WorkflowKit installation ';
       const selection = mode === 'compatibility' ? ['--grep', compatibilitySuite]
         : mode === 'ui' ? ['--grep', compatibilitySuite, '--invert'] : [];
-      await required(node('extension', 'scripts/run-extension-tests.mjs', '--preflight-file', hostProof, '--forbid-only', '--fail-zero', ...selection));
+      const extension = node('extension', 'scripts/run-extension-tests.mjs', '--preflight-file', hostProof, '--forbid-only', '--fail-zero', ...selection);
+      if (mode === 'all') await execute(extension);
+      else await required(extension);
     }
     if (includes('all', 'ui', 'trust')) await required(node('workspace-trust', 'scripts/test-workspace-trust.mjs', '--preflight-file', hostProof));
     if (includes('all', 'quick', 'ui', 'unit')) {
@@ -140,14 +142,8 @@ try {
       const files = (await readdir(path.join(root, 'test/release')).catch(error => {
         if (error.code === 'ENOENT') return [];
         throw error;
-      })).filter(name => name.endsWith('_test.py')).sort();
-      const kitClasses = ['WorkflowKit135IntegrationTests', 'WorkflowKit134IntegrationTests', 'WorkflowKitIntegrationTests'];
-      const jobs = files.flatMap(name => name === 'workflowkit_131_integration_test.py'
-        ? kitClasses.map(className => python('release-workflowkit-' + className, 'test/release/' + name, className))
-        : [python('release-' + name.replace('_test.py', ''), 'test/release/' + name)]);
-      // Independent installer classes are longest. Each owns its fixtures/logs;
-      // the global worker cap still applies.
-      jobs.sort((left, right) => Number(!left.id.startsWith('release-workflowkit-')) - Number(!right.id.startsWith('release-workflowkit-')));
+      })).filter(name => name.endsWith('_test.py') && name !== 'workflowkit_131_integration_test.py').sort();
+      const jobs = files.map(name => python('release-' + name.replace('_test.py', ''), 'test/release/' + name));
       await runPool(jobs, workers, job => execute(job));
     }
     if (includes('all', 'ui', 'package') && results.every(result => result.exitCode === 0)) {

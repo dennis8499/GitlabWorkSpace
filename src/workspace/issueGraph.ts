@@ -142,7 +142,7 @@ export type SelectIssueGraphIndices = (nodes: IssueGraphNode[], edges: IssueGrap
   { nodeIndices: number[]; edgeIndices: number[]; rootCount: number };
 
 export function selectIssueGraph(
-  graph: IssueGraphSnapshot,
+  graph: Pick<IssueGraphSnapshot, 'nodes' | 'edges'>,
   matchingRootIds: ReadonlySet<string>,
   boardId: number | 'all',
   select: SelectIssueGraphIndices

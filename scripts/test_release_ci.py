@@ -129,7 +129,7 @@ class ProofTests(unittest.TestCase):
                 self.assertEqual(opened.call_args.args[0].get_header("Accept"), accept)
 
     def test_product_specs_keep_required_matrix_and_canonical_versions(self):
-        self.assertEqual([len(ci.SPECS[name]["cells"]) for name in ("GitlabWorkSpace", "MergeReviewer", "ReleaseReviewer", "code-base-llm-wiki")], [3, 2, 2, 2])
+        self.assertEqual([len(ci.SPECS[name]["cells"]) for name in ("GitlabWorkSpace", "MergeReviewer", "ReleaseReviewer", "code-base-llm-wiki")], [1, 2, 2, 2])
         for name, spec in ci.SPECS.items():
             self.assertIn(spec["canonical"], spec["cells"])
         scoped_names = ("GitlabWorkSpace", "MergeReviewer", "ReleaseReviewer", "code-base-llm-wiki")
@@ -364,6 +364,36 @@ class PublicationTests(unittest.TestCase):
                 ci.publish_assets(self.api, "v" + version, source, self.files)
 
 
+class DesktopProofTests(unittest.TestCase):
+    def test_desktop_requires_exact_artifact_environment_and_evidence(self):
+        target = json.loads((Path(__file__).resolve().parents[1] / "release-target.json").read_text(encoding="utf-8"))
+        source = {"sha": "a" * 40, "release_target": target}
+        artifact = b"fixture-vsix"
+        versions = {name: target[name] for name in ("desktop", "vscode", "python", "powerShell", "codex", "nvda")}
+        versions.update(gitlab=target["gitlab"]["version"], gitlabImage=target["gitlab"]["image"],
+                        workflowKit=target["workflowKit"])
+        proof = {
+            "schema": "gitlab-workspace/desktop-proof/v1", "sha": source["sha"], "ciRunId": 10,
+            "vsixSha256": ci.digest(artifact), "versions": versions,
+            "checks": {check: {"status": "PASS", "evidenceSha256": "b" * 64} for check in ci.DESKTOP_CHECKS},
+            "local20": {"repositories": 20, "gitlabRequests": 0, "p95Ms": 100, "warmMs": 1_000},
+            "terminal": {"coldMs": [30_000] * 5, "warmMs": [12_000] * 5},
+        }
+        ci.verify_desktop_proof(source, proof, artifact, "10")
+        for field, value in (("sha", "e" * 40), ("ciRunId", 11), ("vsixSha256", "c" * 64),
+                             ("versions", dict(versions, vscode="1.0.0"))):
+            with self.subTest(field=field), self.assertRaises(ci.ProofError):
+                ci.verify_desktop_proof(source, dict(proof, **{field: value}), artifact, "10")
+        for fields in (
+            {"checks": {**proof["checks"], "keyboard-nvda": {"status": "SKIPPED", "evidenceSha256": "b" * 64}}},
+            {"local20": dict(proof["local20"], gitlabRequests=1)},
+            {"local20": dict(proof["local20"], p95Ms=100.01)},
+            {"terminal": {"coldMs": [1] * 4, "warmMs": [1] * 5}},
+        ):
+            with self.subTest(fields=fields), self.assertRaises(ci.ProofError):
+                ci.verify_desktop_proof(source, dict(proof, **fields), artifact, "10")
+
+
 class WorkflowContractTests(unittest.TestCase):
     def test_local_workflow_matches_fixed_matrix_and_guarded_promotion(self):
         root = Path(__file__).resolve().parents[1]
@@ -375,9 +405,10 @@ class WorkflowContractTests(unittest.TestCase):
         spec = ci.SPECS[name]
         text = (root / ".github/workflows" / spec["workflow"]).read_text(encoding="utf-8")
         if name == "GitlabWorkSpace":
-            matrix = re.search(r"^\s+FULL_MATRIX: '([^']+)'$", text, flags=re.M)
-            self.assertIsNotNone(matrix, "Scoped validation must retain an explicit complete release matrix")
-            cells = [cell["cell"] for cell in json.loads(matrix[1])["include"]]
+            target = json.loads((root / "release-target.json").read_text(encoding="utf-8"))
+            cells = [target["ci"]["cell"]]
+            self.assertIn("GLW_DESKTOP_PROOF", text)
+            self.assertNotIn("--fallback-current-run", text)
             self.assertIn("matrix: ${{ fromJSON(needs.route.outputs.matrix) }}", text)
             evidence_dir = "${{ runner.temp }}/gitlab-workspace-validation/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.cell }}"
             self.assertEqual(text.count("GITLAB_WORKSPACE_VALIDATION_DIR: " + evidence_dir), 4)
@@ -397,9 +428,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(len(cells), len(spec["cells"]))
         for token in ("workflow_dispatch:", "pull_request:", "      - main", "release_ci.py select",
                       "release_ci.py record", "release_ci.py publish", "retention-days: 14",
-                      "include-hidden-files: true", "--fallback-current-run", "needs: [select, build]",
+                      "include-hidden-files: true",
                       "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')"):
             self.assertIn(token, text)
+        self.assertIn("needs: [route, select, build]" if name == "GitlabWorkSpace" else "needs: [select, build]", text)
         before_publish, publish = text.split("\n  publish:\n", 1)
         self.assertNotIn("contents: write", before_publish)
         self.assertIn("contents: write", publish)

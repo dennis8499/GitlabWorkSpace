@@ -10,8 +10,8 @@
 
 Git 的 ↑↓ 表示本機追蹤分支資訊。最近成功 Fetch 僅記錄本次工作台觀察到的操作，外部工具同步不會被推定成工作台曾經 Fetch。搜尋、勾選與瀏覽本機清單不連 Git Server。
 
-## GitLab CE 16.11.10 驗收
+## GitLab CE 實機驗收
 
-驗收目標與正式最低支援版本統一為 CE 16.11.10，版本釘選合約與既有正向能力測試使用此版本。完整 CE Schema 與精確版本實機驗收仍須在隔離測試環境完成。Community Edition 不提供本工具使用的 MR 核准 API，相關操作會停用；版別未知時先重新檢查站台資料。
+發佈驗收使用當輪固定的最新版。Community Edition 未提供本工具使用的 MR 核准 API，相關操作會停用。版別未知時先重新檢查站台資料。
 
-實機測試預設為 CE 16.11.10。驗收時在測試程序設定 `GLW_CE16_URL`、`GLW_CE16_EXPECTED_VERSION=16.11.10` 與既有 `GLW_CE16_TOKEN`，再使用原本的 `--environment ce16` 流程。測試會嚴格核對伺服器版號及 CE 版別，並在證據記錄實際目標；其他修補版本不能代替。沒有 Token 不會執行已登入的實機測試。
+實機測試使用 `release-target.json` 固定的 GitLab CE 映像、位址及版號。在隔離的測試程序設定 `GLW_CURRENT_TOKEN` 後，以 `--environment current` 執行。驗收證據記錄實際伺服器版號與 CE 版別。

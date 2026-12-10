@@ -286,7 +286,8 @@ test('MR result reconciliation queries markers and releases an uncertain receipt
   const uncertain: WorkspaceOperationState = { requestId: 'uncertain', action: 'postMergeRequestNote', label: 'Comment', resourceKey: 'mr:1:2',
     scopeRevision: scope, lockKey: 'mr:1:2', concurrency: 'exclusive', kind: 'write', phase: 'sending', status: 'queued', startedAt: Date.now() };
   await f.operations.run(uncertain, async () => ({ status: 'failed', effect: 'unknown' }));
-  const pending = [{ key: 'pending', marker: '<!-- marker -->', projectId: 1, iid: 2, groupId: 1, userId: 1 }];
+  const pending = [{ key: 'pending', marker: '<!-- marker -->', projectId: 1, iid: 2,
+    connectedScope: f.host.connectedScopeKey(), operationId: 'uncertain', state: 'uncertain' }];
   f.host.pendingMrWrites = () => pending;
   f.host.resolveGroupProject = async () => ({ id: 1 });
   f.host.savePendingMrWrite = async () => { pending.splice(0); };

@@ -144,7 +144,7 @@ export class NavigationViews implements vscode.Disposable {
     const errors = Object.values(state.sections).filter(section => section?.status === 'error').length;
     this.workView.message = state.connected && state.group && this.workFailureScope === state.scope ? '無法載入目前帳號／Group。請重新整理，或開啟工作台查看訊息。'
       : errors ? '部分資料無法載入。可重新整理，或開啟工作台查看原因。' : undefined;
-    this.repositoryView.message = this.git.getCachedSummaryState().message;
+    this.repositoryView.message = this.git.getCachedAvailability().message;
     this.repositories.refresh(); this.work.refresh();
     if (this.workView.visible) this.enterWork();
   }

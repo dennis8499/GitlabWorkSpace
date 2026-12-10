@@ -2,6 +2,7 @@ import { access, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
+import target from '../release-target.json' with { type: 'json' };
 
 export function isolatedHostEnvironment(environment = process.env) {
   const allowed = new Set(['VSCODE_EXECUTABLE_PATH', 'VSCODE_TEST_VERSION']);
@@ -65,7 +66,7 @@ export async function downloadTestHost(requested, { download = downloadAndUnzipV
 
 export async function prepareHost(environment = process.env) {
   const { env, removed } = isolatedHostEnvironment(environment);
-  const requested = env.VSCODE_TEST_VERSION ?? 'stable';
+  const requested = env.VSCODE_TEST_VERSION ?? target.vscode;
   const executable = env.VSCODE_EXECUTABLE_PATH ?? await downloadTestHost(requested);
   return { schema: 'gitlab-workspace-extension-host/v1', ...await inspectHostExecutable(executable, requested),
     removedEnvironmentKeys: removed };

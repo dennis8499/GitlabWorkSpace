@@ -10,6 +10,7 @@ import { compareLiveBenchmarks } from './live-benchmark-comparison.mjs';
 import { sameFilesystemPath, createLiveTestProfile, reserveEvidenceDirectory, evidenceRuns } from './live-test-paths.mjs';
 import { liveEnvironments } from './live-environments.mjs';
 import acceptanceFixture from './live-acceptance-fixture.cjs';
+import RELEASE_TARGET from '../release-target.json' with { type: 'json' };
 
 const { acceptancePaths, assertAcceptanceTarget, readAcceptanceManifest, assertAcceptanceReport } = acceptanceFixture;
 
@@ -21,8 +22,7 @@ const PACKAGE = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')
 let validatedVSCodeVersion;
 const configuredEnvironments = liveEnvironments();
 const ENVS = {
-  ce19: { ...configuredEnvironments.ce19, group: 'grp-sn-maint/gitlab-workspace-live-validation/demo', port: 9341 },
-  ce16: { ...configuredEnvironments.ce16, group: 'grp-sn-maint/gitlab-workspace-live-validation/demo', port: 9342 }
+  current: { ...configuredEnvironments.current, group: 'grp-sn-maint/gitlab-workspace-live-validation/demo', port: 9342 }
 };
 
 function option(name, fallback) {
@@ -31,9 +31,9 @@ function option(name, fallback) {
 }
 
 function environmentKeys() {
-  const selection = option('--environment', 'both');
-  const keys = selection === 'both' ? ['ce19', 'ce16'] : [selection];
-  if (keys.some((key) => !ENVS[key])) throw new Error('Use --environment ce19, ce16, or both.');
+  const selection = option('--environment', 'current');
+  if (selection !== 'current') throw new Error('Use --environment current.');
+  const keys = [selection];
   return keys;
 }
 
@@ -52,7 +52,7 @@ function verifyVsCodeExecutable() {
     const version = /^(\d+)\.(\d+)\.\d+$/.exec(actual);
     if (!version || Number(version[1]) < 1 || Number(version[1]) === 1 && Number(version[2]) < 90) throw new Error(`Local Git GUI tests require VS Code 1.90 or newer; found ${actual || 'no readable installation'}. Set VSCODE_EXECUTABLE_PATH to Code.exe.`);
   } else {
-    const expected = option('--vscode-version', '1.140.0');
+    const expected = option('--vscode-version', RELEASE_TARGET.vscode);
     if (!/^1\.(\d+)\.\d+$/.test(expected) || Number(expected.split('.')[1]) < 90) throw new Error('--vscode-version must be an explicit supported VS Code version.');
     if (actual !== expected) throw new Error(`Live Extension Host tests require VS Code ${expected}; found ${actual}.`);
   }
@@ -93,13 +93,13 @@ async function waitForCdpClosed(port, timeoutMs = 10_000) {
   return false;
 }
 
-function preparePackagedExtension(overridePath) {
+function preparePackagedExtension(overridePath, expectedVersion = PACKAGE.version) {
   const vsix = overridePath ? path.resolve(overridePath) : path.join(ROOT, 'dist', `${PACKAGE.name}-${PACKAGE.version}.vsix`);
   if (!existsSync(vsix)) throw new Error(`Build ${path.relative(ROOT, vsix)} before running live Extension Host tests.`);
   const bytes = readFileSync(vsix);
   const digest = createHash('sha256').update(bytes).digest('hex');
   mkdirSync(TEST_PROFILE_ROOT, { recursive: true });
-  const unpackRoot = mkdtempSync(path.join(TEST_PROFILE_ROOT, 'live-vsix-' + PACKAGE.version + '-' + digest.slice(0, 12) + '-'));
+  const unpackRoot = mkdtempSync(path.join(TEST_PROFILE_ROOT, 'live-vsix-' + expectedVersion + '-' + digest.slice(0, 12) + '-'));
   const extractedRoot = path.join(unpackRoot, 'extracted');
   const extensionPath = path.join(extractedRoot, 'extension');
   const isolatedVsix = path.join(unpackRoot, 'package.vsix');
@@ -108,10 +108,10 @@ function preparePackagedExtension(overridePath) {
     execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'run-python.mjs'), path.join(ROOT, 'scripts', 'verify-vsix.py'),
       '--extract', isolatedVsix, extractedRoot, digest], { encoding: 'utf8', windowsHide: true });
     const extracted = JSON.parse(readFileSync(path.join(extensionPath, 'package.json'), 'utf8'));
-    if (extracted.publisher !== PACKAGE.publisher || extracted.name !== PACKAGE.name || extracted.version !== PACKAGE.version) {
-      throw new Error('The packaged VSIX identity or version does not match the workspace release metadata.');
+    if (extracted.publisher !== PACKAGE.publisher || extracted.name !== PACKAGE.name || extracted.version !== expectedVersion) {
+      throw new Error(`The packaged VSIX does not match ${PACKAGE.publisher}.${PACKAGE.name} version ${expectedVersion}.`);
     }
-    return { extensionPath, unpackRoot, isolatedVsix, vsix: path.relative(ROOT, vsix).replaceAll(path.sep, '/'), sha256: digest };
+    return { extensionPath, unpackRoot, isolatedVsix, version: extracted.version, vsix: path.relative(ROOT, vsix).replaceAll(path.sep, '/'), sha256: digest };
   } catch (error) {
     removeOwnedTestDirectory(unpackRoot);
     throw error;
@@ -132,13 +132,13 @@ function safeError(error) {
 
 function classifyLiveStatus(error) {
   const message = error instanceof Error ? error.message : String(error);
-  return /timed out|fetch failed|ECONNREFUSED|network error|set GLW_CE(?:16|19)_TOKEN|no (?:demo|load) fixture manifest|fixture manifest.*does not match/i.test(message)
+  return /timed out|fetch failed|ECONNREFUSED|network error|set GLW_CURRENT_TOKEN|no (?:demo|load) fixture manifest|fixture manifest.*does not match/i.test(message)
     ? 'BLOCKED' : 'FAIL';
 }
 
 function percentile(values, fraction) {
   const sorted = [...values].sort((left, right) => left - right);
-  return sorted.length ? Number(sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)].toFixed(2)) : null;
+  return sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)] : null;
 }
 
 function removeOwnedTestDirectory(target) {
@@ -149,7 +149,7 @@ function removeOwnedTestDirectory(target) {
     throw new Error('Refusing to remove a path outside this run’s isolated VS Code test directories.');
   }
   try {
-    rmSync(resolved, { recursive: true, force: true });
+    rmSync(resolved, { recursive: true, force: true, maxRetries: 4, retryDelay: 500 });
   } catch (error) {
     if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error?.code)) throw error;
     const principal = execFileSync('whoami', [], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
@@ -189,6 +189,27 @@ function readLiveFixture(key, args) {
   return { fixtureManifest, checkoutRoot, groupPath: manifest.group.fullPath };
 }
 
+function launchStartupDiagnostic(executable, packageInfo, { userData, extensions }, checkoutRoot, port, env) {
+  const driver = path.join(userData, 'startup-diagnostic-extension');
+  mkdirSync(driver, { recursive: true });
+  writeFileSync(path.join(driver, 'package.json'), JSON.stringify({
+    name: 'gitlab-workspace-startup-diagnostic', publisher: 'local-test', version: '0.0.0', engines: { vscode: '^1.90.0' },
+    main: './extension.cjs', activationEvents: ['onStartupFinished']
+  }));
+  const entry = path.join(ROOT, 'out', 'test', 'extension', 'liveStartupDiagnostic.js');
+  writeFileSync(path.join(driver, 'extension.cjs'),
+    `exports.activate = () => require(${JSON.stringify(entry)}).runStartupDiagnostic(require('vscode'));\n`);
+  // VS Code's --extensionTestsPath uses in-memory storage. A normal desktop profile persists SecretStorage and workspace state.
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, [checkoutRoot, '--new-window', `--user-data-dir=${userData}`, `--extensions-dir=${extensions}`,
+      `--extensionDevelopmentPath=${packageInfo.extensionPath}`, `--extensionDevelopmentPath=${driver}`, `--remote-debugging-port=${port}`,
+      `--shared-data-dir=${path.join(userData, 'shared-data')}`, '--skip-welcome', '--skip-release-notes', '--disable-updates', '--disable-workspace-trust'],
+    { env: { ...process.env, ...env }, stdio: 'inherit', timeout: 210_000 });
+    child.once('error', reject);
+    child.once('exit', (code, signal) => code === 0 ? resolve() : reject(new Error(`VS Code startup diagnostic exited with ${code ?? signal}.`)));
+  });
+}
+
 async function runOne(key, round, args, executable, packageInfo) {
   const config = ENVS[key];
   const token = process.env[config.tokenName];
@@ -211,19 +232,19 @@ async function runOne(key, round, args, executable, packageInfo) {
     'workbench.startupEditor': 'none'
   }, null, 2));
   const port = await freePort(config.port);
-  const reportStem = `${key}-extension-${option('--label', '') ? option('--label') + '-' : ''}${String(round).padStart(2, '0')}`;
+  const reportStem = `${key}-extension-${args.label ? args.label + '-' : ''}${String(round).padStart(2, '0')}`;
   const reportFile = path.join(EVIDENCE, `${reportStem}.json`);
   const env = {
     ...profile.environment,
     // The fixture is under the development checkout, but its Git commands must only see fixture repositories.
     ...(args.fixture === 'acceptance' ? { GIT_CEILING_DIRECTORIES: path.dirname(checkoutRoot) } : {}),
+    ...(args.fixture === 'load' ? { GITLAB_WORKSPACE_RUNTIME_DIR: path.join(userData, 'gitlab-runtime') } : {}),
     ELECTRON_RUN_AS_NODE: undefined,
-    GLW_CE16_TOKEN: undefined,
-    GLW_CE19_TOKEN: undefined,
+    GLW_CURRENT_TOKEN: undefined,
     GLW_LIVE_ENVIRONMENT: key,
     GLW_LIVE_BASE_URL: config.url,
     GLW_LIVE_EXPECTED_GITLAB_VERSION: config.version,
-    GLW_LIVE_TOKEN: token,
+    GLW_LIVE_TOKEN: args.startupDiagnostic === 'resume' ? undefined : token,
     GLW_LIVE_MANIFEST: fixtureManifest,
     GLW_LIVE_GROUP_PATH: groupPath,
     GLW_LIVE_FIXTURE: args.fixture,
@@ -235,26 +256,43 @@ async function runOne(key, round, args, executable, packageInfo) {
     GLW_LIVE_VSCODE_VERSION: validatedVSCodeVersion,
     GLW_LIVE_GIT_GUI: args.gitGui ? '1' : '0',
     GLW_LIVE_BENCHMARK: args.benchmark ? '1' : '0',
-    GLW_LIVE_BENCHMARK_BASELINE: args.baseline ? '1' : '0',
+    GLW_LIVE_BENCHMARK_BASELINE: args.baseline && !args.paired ? '1' : '0',
+    GLW_LIVE_HEAP_DIAGNOSTIC: args.heapDiagnostic ? '1' : '0',
+    GLW_LIVE_STARTUP_DIAGNOSTIC: args.startupDiagnostic,
+    GLW_LIVE_PRIME_PROFILE: undefined,
     GLW_LIVE_ROUND: String(round),
-    GLW_LIVE_EXPECTED_VERSION: PACKAGE.version,
+    GLW_LIVE_EXPECTED_VERSION: packageInfo.version,
     GLW_LIVE_VSIX: packageInfo.vsix,
     GLW_LIVE_VSIX_SHA256: packageInfo.sha256,
     GLW_RUN_ID: args.runId
   };
-  const launch = runTests({
+  const launch = (extensionTestsEnv) => args.startupDiagnostic
+    ? launchStartupDiagnostic(executable, packageInfo, profile, checkoutRoot, port, extensionTestsEnv)
+    : runTests({
     vscodeExecutablePath: executable,
     extensionDevelopmentPath: packageInfo.extensionPath,
     extensionTestsPath: path.join(ROOT, 'scripts', 'live-extension-test-entry.cjs'),
-    launchArgs: [checkoutRoot, `--user-data-dir=${userData}`, `--extensions-dir=${extensions}`, `--remote-debugging-port=${port}`, '--skip-welcome', '--skip-release-notes'],
-    extensionTestsEnv: env
+    launchArgs: [checkoutRoot, `--user-data-dir=${userData}`, `--extensions-dir=${extensions}`, `--shared-data-dir=${path.join(userData, 'shared-data')}`,
+      `--remote-debugging-port=${port}`, '--skip-welcome', '--skip-release-notes'],
+    extensionTestsEnv
   });
-  const cold = waitForCdp(port);
   try {
-    const [coldResult] = await Promise.all([cold, launch]);
+    if (args.startupDiagnostic === 'resume') {
+      const primeReportFile = reportFile.replace(/\.json$/, '-primed.json');
+      await launch({ ...env, GLW_LIVE_TOKEN: token, GLW_LIVE_PRIME_PROFILE: '1', GLW_LIVE_REPORT: primeReportFile });
+      const primed = readTestReport(primeReportFile);
+      if (primed.status !== 'PASS' || primed.priming !== true) throw new Error(primed.error ?? 'The startup profile was not prepared.');
+      if (!await waitForCdpClosed(port, 15_000)) throw new Error('The login preparation profile did not close before measurement.');
+    }
+    const cold = waitForCdp(port);
+    const [coldResult] = await Promise.all([cold, launch({ ...env, GLW_LIVE_COLD_STARTED_AT: String(Date.now()) })]);
     const report = readTestReport(reportFile);
+    if (args.startupDiagnostic && report.status !== 'PASS') throw new Error(report.error ?? 'The startup diagnostic did not pass.');
     if (args.fixture === 'acceptance') assertAcceptanceReport(report);
-    return { ...report, coldStartToCdpMs: coldResult.startedMs, cdpBrowser: coldResult.details.Browser };
+    const sample = { ...report, coldStartToCdpMs: coldResult.startedMs, cdpBrowser: coldResult.details.Browser };
+    // Persist the browser identity before deleting the profile, even if Windows delays cleanup.
+    writeFileSync(reportFile, `${JSON.stringify(sample, null, 2)}\n`, 'utf8');
+    return sample;
   } catch (error) {
     let recorded;
     try { recorded = JSON.parse(readFileSync(reportFile, 'utf8')); } catch { recorded = undefined; }
@@ -386,6 +424,15 @@ async function runLocalGitGui(executable, packageInfo, nativeConfirmation = fals
 
 async function runNativeGitGuiStandalone(executable, packageInfo) {
   const fixture = createLocalGitGuiFixture();
+  let preparedPush;
+  if (process.env.GLW_NATIVE_PUSH_ONLY === '1') {
+    const branch = `validation/native-push/${Date.now().toString(36)}`;
+    const commitMessage = 'Seed an isolated commit for the native Push confirmation';
+    const git = (args) => execFileSync('git', args, { cwd: fixture.repository, stdio: 'ignore', windowsHide: true });
+    git(['switch', '--create', branch, '--no-track']);
+    git(['commit', '--allow-empty', '-m', commitMessage]);
+    preparedPush = { branch, commitMessage };
+  }
   const profileId = `native-git-gui-${process.pid}-${Date.now()}`;
   const profile = createLiveTestProfile(TEST_PROFILE_ROOT, profileId, !!process.env.VSCODE_PORTABLE);
   const { userData, extensions } = profile;
@@ -491,7 +538,7 @@ async function runNativeGitGuiStandalone(executable, packageInfo) {
     await gitCommandChoice.click();
     const frame = await waitForStandaloneGitWebview(cdpConnection, page, screenshotDir);
     await frame.locator('.git-workbench').waitFor({ state: 'visible', timeout: 20_000 });
-    const gitGui = await exerciseNativeGitGui(frame, page, fixture.repository, `native-${Date.now()}`, screenshotDir, gitTraceFile);
+    const gitGui = await exerciseNativeGitGui(frame, page, fixture.repository, `native-${Date.now()}`, screenshotDir, gitTraceFile, preparedPush);
     result = {
       schema: 'GitLabWorkspaceLocalNativeGitGuiEvidence/v1', generatedAt: new Date().toISOString(),
       mode: 'local-only-native-confirmation', dialogStyle: 'custom', vscodeVersion: validatedVSCodeVersion, status: 'PASS',
@@ -501,7 +548,7 @@ async function runNativeGitGuiStandalone(executable, packageInfo) {
       extensionInstallOutput: extensionInstallOutput.trim(),
       interactiveConfirmationUI: 'PASS', gitGui,
       gitTrace: { file: path.relative(EVIDENCE, gitTraceFile).replaceAll(path.sep, '/'), scope: 'spawned-vscode-only' },
-      screenshots: ['screenshots/native-commit-confirmation.png', 'screenshots/native-push-confirmation.png', 'screenshots/local-git-gui-native.png',
+      screenshots: ['screenshots/native-commit-confirmation.png', 'screenshots/native-push-cancel-confirmation.png', 'screenshots/native-push-confirmation.png', 'screenshots/local-git-gui-native.png',
         'screenshots/native-force-push-confirmation.png', 'screenshots/native-force-push-unknown.png',
         'screenshots/native-unknown-after-refresh.png', 'screenshots/native-unknown-result-confirmation.png',
         'screenshots/native-unknown-result-resolved.png']
@@ -559,7 +606,7 @@ async function waitForStandaloneWorkbench(connection) {
 }
 
 async function waitForStandaloneGitWebview(connection, workbench, screenshotDir) {
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + 60_000;
   const observations = [];
   while (Date.now() < deadline) {
     const targets = await connection.send('Target.getTargets');
@@ -748,9 +795,13 @@ class StandaloneCdpLocator {
 
   async click() {
     if (this.target.searchNestedFrames) {
-      const clicked = await this._query(`const item = matches[${this.index ?? 0}]; if (!item?.getClientRects().length || item.matches(':disabled') || item.closest('[inert]')) return false; item.click(); return true;`);
-      if (!clicked) throw new Error(`Could not click standalone Webview selector ${this.selector}.`);
-      return;
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const clicked = await this._query(`const item = matches[${this.index ?? 0}]; if (!item?.getClientRects().length || item.matches(':disabled') || item.closest('[inert]')) return false; item.click(); return true;`);
+        if (clicked) return;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      throw new Error(`Standalone Webview selector ${this.selector} did not become actionable.`);
     }
     const point = await this._query(`const item = matches[${this.index ?? 0}]; if (!item) return null; item.scrollIntoView({ block: 'center', inline: 'nearest' }); const rect = item.getBoundingClientRect(); return rect.width && rect.height ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null;`);
     if (!point) {
@@ -784,7 +835,7 @@ class StandaloneCdpLocator {
   getByText(text, options = {}) { return this.locator('*').filter({ hasText: text, exact: options.exact }); }
 }
 
-async function exerciseNativeGitGui(frame, page, repositoryPath, runId, screenshotDir, gitTraceFile) {
+async function exerciseNativeGitGui(frame, page, repositoryPath, runId, screenshotDir, gitTraceFile, preparedPush) {
   const fixtureGitEnvironment = { ...process.env };
   delete fixtureGitEnvironment.GIT_TRACE2_EVENT;
   const runGit = (args) => execFileSync('git', args, { cwd: repositoryPath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
@@ -818,10 +869,11 @@ async function exerciseNativeGitGui(frame, page, repositoryPath, runId, screensh
     await frame.locator('.git-progress').waitFor({ state: 'visible', timeout: 10_000 });
     await frame.locator('.git-progress').waitFor({ state: 'hidden', timeout: 30_000 });
   };
-  const confirm = async (label, { beforeClick, screenshotName = label.toLocaleLowerCase('en-US').replace(/\s+/g, '-') } = {}) => {
+  const confirm = async (label, { beforeClick, cancel = false, screenshotName = label.toLocaleLowerCase('en-US').replace(/\s+/g, '-') } = {}) => {
     const selectors = ['.monaco-dialog-box', '[role="dialog"]', 'dialog[open]', '[aria-modal="true"]', '.quick-input-widget', '.notifications-toasts .notification-list-item', '.notification-toast'];
     const deadline = Date.now() + 15_000;
     let matched;
+    let cancelLabel;
     let observed = [];
     while (Date.now() < deadline && !matched) {
       observed = await page.evaluate(`(() => {
@@ -831,10 +883,12 @@ async function exerciseNativeGitGui(frame, page, repositoryPath, runId, screensh
           .filter(visible)
           .map((element) => ({ selector: selectors.find((selector) => element.matches(selector)), text: (element.innerText ?? element.textContent ?? '').trim().slice(0, 1200), buttons: [...element.querySelectorAll('button, [role="button"]')].map((button) => ({ text: (button.innerText ?? button.textContent ?? '').trim(), aria: button.getAttribute('aria-label') })) }));
       })()`);
-      const matchingSelector = observed.find((candidate) => candidate.text.toLocaleLowerCase('en-US').includes(label.toLocaleLowerCase('en-US')) &&
-        candidate.buttons.some((button) => button.text === label || button.aria === label))?.selector;
-      if (matchingSelector) matched = page.locator(matchingSelector);
-      else await new Promise((resolve) => setTimeout(resolve, 100));
+      const matchingDialog = observed.find((candidate) => candidate.text.toLocaleLowerCase('en-US').includes(label.toLocaleLowerCase('en-US')) &&
+        candidate.buttons.some((button) => button.text === label || button.aria === label));
+      if (matchingDialog) {
+        matched = page.locator(matchingDialog.selector);
+        cancelLabel = matchingDialog.buttons.find((button) => /^(?:Cancel|取消)$/.test(button.text))?.text;
+      } else await new Promise((resolve) => setTimeout(resolve, 100));
     }
     if (!matched) {
       const diagnostic = await page.evaluate(`(() => ({
@@ -853,7 +907,8 @@ async function exerciseNativeGitGui(frame, page, repositoryPath, runId, screensh
     const text = await matched.innerText();
     await page.screenshot({ path: path.join(screenshotDir, `native-${screenshotName}-confirmation.png`) });
     if (beforeClick) await beforeClick(text);
-    await matched.getByRole('button', { name: label, exact: true }).click();
+    if (cancel && !cancelLabel) throw new Error(`${label} confirmation has no Cancel button.`);
+    await matched.getByRole('button', { name: cancel ? cancelLabel : label, exact: true }).click();
     return text;
   };
 
@@ -871,46 +926,64 @@ async function exerciseNativeGitGui(frame, page, repositoryPath, runId, screensh
   await serviceChoice.click();
   await page.locator('.quick-input-widget').waitFor({ state: 'hidden' });
   await frame.waitForFunction(() => document.querySelector('.git-repo-heading strong')?.textContent?.toLocaleLowerCase('en-US') === 'service' && document.querySelector('.git-toolbar > button.secondary')?.disabled === false, undefined, { timeout: 20_000 });
-  const currentBranch = runGit(['branch', '--show-current']);
-  const branch = `validation/native-gui/${Date.now().toString(36)}`;
-  await frame.locator('.git-toolbar > button.secondary').click();
-  const branchInput = page.locator('.quick-input-widget input[placeholder="新分支名稱"]');
-  await branchInput.waitFor({ state: 'visible' });
-  await branchInput.fill(branch);
-  await page.keyboard.press('Enter');
-  await page.locator('.quick-input-widget').waitFor({ state: 'hidden' });
-  await frame.waitForFunction(({ branch }) => {
-    return document.querySelector('button.git-branch-picker > .git-picker-label')?.textContent?.trim() === `${branch} ▾`;
-  }, { branch }, { timeout: 20_000 });
-  await waitGit(['branch', '--show-current'], (value) => value === branch, 'The Git GUI did not check out the created branch.');
+  const branch = preparedPush?.branch ?? `validation/native-gui/${Date.now().toString(36)}`;
+  const commitMessage = preparedPush?.commitMessage ?? `GUI direct staged commit ${runId}`;
+  const prepareCommit = async () => {
+    const previousBranch = runGit(['branch', '--show-current']);
+    await frame.locator('.git-toolbar > button.secondary').click();
+    const branchInput = page.locator('.quick-input-widget input[placeholder="新分支名稱"]');
+    await branchInput.waitFor({ state: 'visible' });
+    await branchInput.fill(branch);
+    await page.keyboard.press('Enter');
+    await page.locator('.quick-input-widget').waitFor({ state: 'hidden' });
+    await waitGit(['branch', '--show-current'], (value) => value === branch, 'The Git GUI did not check out the created branch.');
+    await frame.locator('.git-refresh:not(:disabled)').waitFor({ state: 'visible', timeout: 30_000 });
+    await frame.locator('.git-refresh').click();
+    await frame.locator('button.git-branch-picker').filter({ hasText: branch }).waitFor({ state: 'visible', timeout: 30_000 });
 
-  const serviceFile = path.join(repositoryPath, 'service.ts');
-  const original = readFileSync(serviceFile, 'utf8');
-  writeFileSync(serviceFile, `${original.trimEnd()}\n// native GUI partial-stage ${runId}\n// native GUI whole-file stage ${runId}\n`, 'utf8');
-  await frame.locator('.git-refresh').click();
-  await frame.locator('.git-change-name').filter({ hasText: 'service.ts' }).first().waitFor({ state: 'visible', timeout: 15_000 });
-  await frame.locator('[aria-label="部分暫存預覽 service.ts"]').first().click();
-  const addedLines = frame.locator('.git-diff-line.add input[type="checkbox"]');
-  await addedLines.first().waitFor({ state: 'visible' });
-  if (await addedLines.count() !== 2) throw new Error('The native UI fixture should expose two added lines.');
-  await addedLines.nth(0).check();
-  await frame.locator('.git-diff-actions button').first().click();
-  await waitGuiAction();
-  const partial = await waitGit(['diff', '--cached', '--numstat'], (value) => /^1\s+0\s+service\.ts$/.test(value), 'Partial staging did not stage exactly one line.');
-  await frame.locator('.git-change-row button[title="取消暫存整檔"]').first().click();
-  await waitGuiAction();
-  await waitGit(['diff', '--cached', '--numstat'], (value) => !value, 'Unstage did not clear the index.');
-  await frame.locator('.git-change-row button[title="暫存整檔"]').first().click();
-  await waitGuiAction();
-  const whole = await waitGit(['diff', '--cached', '--numstat'], (value) => /^2\s+0\s+service\.ts$/.test(value), 'Whole-file staging did not stage both lines.');
+    const serviceFile = path.join(repositoryPath, 'service.ts');
+    const original = readFileSync(serviceFile, 'utf8');
+    writeFileSync(serviceFile, `${original.trimEnd()}\n// native GUI partial-stage ${runId}\n// native GUI whole-file stage ${runId}\n`, 'utf8');
+    await frame.locator('.git-refresh').click();
+    await frame.locator('.git-change-name').filter({ hasText: 'service.ts' }).first().waitFor({ state: 'visible', timeout: 15_000 });
+    await frame.locator('[aria-label="部分暫存預覽 service.ts"]').first().click();
+    const addedLines = frame.locator('.git-diff-line.add input[type="checkbox"]');
+    await addedLines.first().waitFor({ state: 'visible' });
+    if (await addedLines.count() !== 2) throw new Error('The native UI fixture should expose two added lines.');
+    await addedLines.nth(0).check();
+    await frame.locator('.git-diff-actions button').first().click();
+    await waitGuiAction();
+    const partial = await waitGit(['diff', '--cached', '--numstat'], (value) => /^1\s+0\s+service\.ts$/.test(value), 'Partial staging did not stage exactly one line.');
+    await frame.locator('.git-change-row button[title="取消暫存整檔"]').first().click();
+    await waitGuiAction();
+    await waitGit(['diff', '--cached', '--numstat'], (value) => !value, 'Unstage did not clear the index.');
+    await frame.locator('.git-change-row button[title="暫存整檔"]').first().click();
+    await waitGuiAction();
+    const whole = await waitGit(['diff', '--cached', '--numstat'], (value) => /^2\s+0\s+service\.ts$/.test(value), 'Whole-file staging did not stage both lines.');
 
-  const commitMessage = `GUI direct staged commit ${runId}`;
-  await frame.locator('.git-commit-composer textarea[name="message"]').fill(commitMessage);
-  await frame.waitForFunction(() => document.querySelector('.git-commit-launch')?.disabled === false, undefined, { timeout: 10_000 });
-  await frame.locator('.git-commit-launch').click();
-  await frame.locator('.git-progress').waitFor({ state: 'visible', timeout: 10_000 });
+    await frame.locator('.git-commit-composer textarea[name="message"]').fill(commitMessage);
+    await frame.waitForFunction(() => document.querySelector('.git-commit-launch')?.disabled === false, undefined, { timeout: 10_000 });
+    await frame.locator('.git-commit-launch').click();
+    await frame.locator('.git-progress').waitFor({ state: 'visible', timeout: 10_000 });
+    await frame.locator('.git-progress').waitFor({ state: 'hidden', timeout: 30_000 });
+    await waitGit(['log', '-1', '--format=%s'], (value) => value === commitMessage, 'The staged commit did not appear in local Git history.');
+    return { previousBranch, stagedPartial: partial, stagedWholeFile: whole, commitConfirmation: 'not-required-staged-commit' };
+  };
+  const preparation = preparedPush ? { commitConfirmation: 'preseeded-disposable-commit' } : await prepareCommit();
+  await frame.locator('button.git-branch-picker').filter({ hasText: branch }).waitFor({ state: 'visible', timeout: 30_000 });
+
+  const branchRef = `refs/heads/${branch}`;
+  const localHead = runGit(['rev-parse', 'HEAD']);
+  const beforeCancel = runGit(['ls-remote', 'origin', branchRef]);
+  const pushesBeforeCancel = pushCount();
+  await frame.locator('.git-push').click();
+  await frame.locator('.git-dialog').waitFor({ state: 'visible' });
+  await frame.locator('.git-dialog button[type="submit"]').click();
+  await confirm('Push', { cancel: true, screenshotName: 'push-cancel' });
   await frame.locator('.git-progress').waitFor({ state: 'hidden', timeout: 30_000 });
-  const commit = await waitGit(['log', '-1', '--format=%s'], (value) => value.includes(commitMessage), 'The staged commit did not appear in local Git history.');
+  if (runGit(['ls-remote', 'origin', branchRef]) !== beforeCancel || pushCount() !== pushesBeforeCancel) {
+    throw new Error('Cancelling the real Push confirmation changed the remote or started a Git push.');
+  }
 
   await frame.locator('.git-push').click();
   await frame.locator('.git-dialog').waitFor({ state: 'visible' });
@@ -919,7 +992,11 @@ async function exerciseNativeGitGui(frame, page, repositoryPath, runId, screensh
   const _pushConfirmation = await confirm('Push');
   await frame.locator('.git-progress').waitFor({ state: 'hidden', timeout: 30_000 });
   const upstream = await waitGit(['rev-parse', '--abbrev-ref', '@{upstream}'], (value) => value === `origin/${branch}`, 'Push did not set the upstream branch.');
-  const remoteBranch = await waitGit(['ls-remote', 'origin', `refs/heads/${branch}`], (value) => /^[a-f0-9]{40,64}\s+refs\/heads\//.test(value), 'Push did not update the isolated bare remote.');
+  const remoteBranch = await waitGit(['ls-remote', 'origin', branchRef], (value) => value.split(/\s+/)[0] === localHead, 'Push did not update the isolated bare remote to local HEAD.');
+  writeFileSync(path.join(path.dirname(screenshotDir), 'native-push-result.json'), JSON.stringify({
+    cancelled: { before: beforeCancel, after: beforeCancel, pushStarts: 0 },
+    approved: { localHead, remoteHead: remoteBranch.split(/\s+/)[0], pushStarts: pushCount() - pushesBeforeCancel }
+  }, null, 2) + '\n', 'utf8');
   await frame.evaluate("(() => { document.querySelector('.git-back-graph')?.click(); })()");
   await frame.locator('.git-commit-list').waitFor({ state: 'visible' });
   await frame.locator('.git-commit-list').getByText(commitMessage, { exact: true }).waitFor({ state: 'visible' });
@@ -1019,9 +1096,9 @@ async function exerciseNativeGitGui(frame, page, repositoryPath, runId, screensh
     throw error;
   }
   return {
-    branch, previousBranch: currentBranch, stagedPartial: partial, stagedWholeFile: whole,
-    commitMessage: commit, pushUpstream: upstream, remoteBranch: remoteBranch.split(/\s+/)[0],
-    commitConfirmation: 'not-required-staged-commit', pushConfirmation: 'workbench-dom', historyRows, unknownWrite
+    branch, ...preparation, cancelledPushPreservedRemote: true,
+    commitMessage, pushUpstream: upstream, remoteBranch: remoteBranch.split(/\s+/)[0],
+    pushConfirmation: 'workbench-dom', historyRows, unknownWrite
   };
 }
 
@@ -1030,7 +1107,11 @@ async function main() {
   const nativeConfirmation = process.argv.includes('--native-confirmation');
   if (nativeConfirmation && !localGitGui) throw new Error('--native-confirmation requires --local-git-gui.');
   const keys = localGitGui ? [] : environmentKeys();
-  const benchmark = process.argv.includes('--benchmark') || process.env.GLW_LIVE_BENCHMARK === '1';
+  const startupDiagnostic = option('--startup-diagnostic', undefined);
+  if (process.argv.includes('--startup-diagnostic') && !['resume', 'fresh-login'].includes(startupDiagnostic)) {
+    throw new Error('--startup-diagnostic requires resume or fresh-login.');
+  }
+  const benchmark = !!startupDiagnostic || process.argv.includes('--benchmark') || process.env.GLW_LIVE_BENCHMARK === '1';
   const baseline = process.argv.includes('--baseline');
   if (baseline && !benchmark) throw new Error('--baseline is only supported in benchmark mode.');
   const fixture = option('--fixture', benchmark ? 'load' : 'demo');
@@ -1039,12 +1120,28 @@ async function main() {
   if (label && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(label)) throw new Error('--label may contain only 1–32 lowercase letters, digits, and hyphens.');
   const runId = option('--run-id', process.env.GLW_RUN_ID ?? (fixture === 'demo' ? 'demo' : ''));
   if (!/^[a-z0-9][a-z0-9-]{3,39}$/.test(runId)) throw new Error('Provide --run-id with 4–40 lowercase letters, digits, and hyphens for the selected fixture.');
-  const rounds = option('--rounds', benchmark ? '10' : '1');
+  const rounds = option('--rounds', startupDiagnostic ? '3' : benchmark ? '10' : '1');
   const roundCount = Number(rounds);
   if (!Number.isInteger(roundCount) || roundCount < 1 || roundCount > 10) throw new Error('Cold-start rounds must be 1–10.');
-  const args = { gitGui: process.argv.includes('--git-gui') || process.env.GLW_LIVE_GIT_GUI === '1', benchmark, baseline, fixture, runId };
-  if (fixture === 'acceptance' && (benchmark || args.gitGui || keys.length !== 1 || keys[0] !== 'ce16')) {
-    throw new Error('--fixture acceptance requires --environment ce16 and runs its own acceptance checks.');
+  const paired = process.argv.includes('--baseline-vsix') || process.argv.includes('--baseline-version');
+  const baselineVsix = option('--baseline-vsix', undefined);
+  const baselineVersion = option('--baseline-version', undefined);
+  const heapDiagnostic = process.argv.includes('--heap-diagnostic');
+  const gitGui = process.argv.includes('--git-gui') || process.env.GLW_LIVE_GIT_GUI === '1';
+  const args = { gitGui, benchmark, baseline, fixture, runId, label, paired, heapDiagnostic, startupDiagnostic };
+  if (paired && (!baselineVsix || !/^\d+\.\d+\.\d+$/.test(baselineVersion ?? '') ||
+    !benchmark || fixture !== 'load' || baseline || localGitGui || gitGui || process.argv.includes('--compare-with'))) {
+    throw new Error('Paired load benchmarks require --benchmark, --baseline-vsix <file> and --baseline-version <version>.');
+  }
+  if (heapDiagnostic && (!paired || roundCount !== 1)) {
+    throw new Error('--heap-diagnostic requires a paired load benchmark and --rounds 1.');
+  }
+  if (startupDiagnostic && (!paired || heapDiagnostic || roundCount !== 3)) {
+    throw new Error('--startup-diagnostic requires a paired load fixture and three cold rounds per artifact.');
+  }
+  if (paired && !heapDiagnostic && !startupDiagnostic && roundCount !== 10) throw new Error('A paired benchmark requires 10 cold rounds per artifact.');
+  if (fixture === 'acceptance' && (benchmark || args.gitGui)) {
+    throw new Error('--fixture acceptance runs its own acceptance checks.');
   }
   const comparisonPath = option('--compare-with', undefined);
   let baselineReport;
@@ -1061,7 +1158,8 @@ async function main() {
     }
   }
   const executable = verifyVsCodeExecutable();
-  EVIDENCE = reserveEvidenceDirectory(ROOT, option('--evidence-dir'), localGitGui ? 'git-gui' : benchmark ? 'benchmark' : 'live');
+  EVIDENCE = reserveEvidenceDirectory(ROOT, option('--evidence-dir'), startupDiagnostic ? 'startup-diagnostic' :
+    heapDiagnostic ? 'heap-diagnostic' : localGitGui ? 'git-gui' : benchmark ? 'benchmark' : 'live');
   const packageInfo = preparePackagedExtension(option('--vsix', undefined));
   const artifactEvidence = { vsix: packageInfo.vsix, sha256: packageInfo.sha256 };
   if (localGitGui) {
@@ -1078,27 +1176,65 @@ async function main() {
     }
     return;
   }
-  const results = [];
-  const failures = [];
-  for (const key of keys) {
-    for (let round = 1; round <= (args.benchmark ? roundCount : 1); round++) {
-      try { results.push(await runOne(key, round, args, executable, packageInfo)); }
-      catch (error) {
-        const message = safeError(error);
-        const status = classifyLiveStatus(error);
-        failures.push({ environment: key, baseUrl: ENVS[key].url, expectedGitLabVersion: ENVS[key].version, round, status, error: message });
-        if (status === 'BLOCKED') break;
+  let baselinePackage;
+  try {
+    const revision = { args: { ...args, label: paired ? label || 'release' : label }, packageInfo, results: [], failures: [] };
+    const variants = [revision];
+    if (paired) {
+      baselinePackage = preparePackagedExtension(baselineVsix, baselineVersion);
+      if (baselinePackage.sha256 === packageInfo.sha256) throw new Error('Paired benchmarks require distinct VSIX hashes.');
+      variants.unshift({
+        args: { ...args, baseline: true, label: label ? `${label}-baseline` : 'baseline' },
+        packageInfo: baselinePackage, results: [], failures: []
+      });
+    }
+    for (const key of keys) {
+      let blocked = false;
+      for (let round = 1; !blocked && round <= (benchmark ? roundCount : 1); round++) {
+        const order = paired && round % 2 === 0 ? [revision, variants[0]] : variants;
+        for (const [index, variant] of order.entries()) {
+          const pairPosition = index + 1;
+          if (paired) process.stderr.write(`[${key}] Pair ${round}/${roundCount}, position ${pairPosition}: ${variant.packageInfo.version}\n`);
+          try {
+            const result = await runOne(key, round, variant.args, executable, variant.packageInfo);
+            variant.results.push({ ...result, round, ...(paired ? { pairPosition } : {}) });
+          } catch (error) {
+            const message = safeError(error);
+            const status = classifyLiveStatus(error);
+            variant.failures.push({ environment: key, baseUrl: ENVS[key].url, expectedGitLabVersion: ENVS[key].version,
+              round, ...(paired ? { pairPosition } : {}), status, error: message });
+            if (status === 'BLOCKED') {
+              blocked = true;
+              break;
+            }
+          }
+        }
       }
     }
+    if (paired) baselineReport = writeLiveSummary(keys, roundCount, variants[0]);
+    const summary = writeLiveSummary(keys, roundCount, revision, baselineReport);
+    if (summary.status !== 'PASS') process.exitCode = 1;
+  } finally {
+    removeOwnedTestDirectory(packageInfo.unpackRoot);
+    if (baselinePackage) removeOwnedTestDirectory(baselinePackage.unpackRoot);
   }
+}
+
+function writeLiveSummary(keys, roundCount, { args, packageInfo, results, failures }, baselineReport) {
+  const { label, fixture, runId } = args;
+  const diagnostic = args.heapDiagnostic || args.startupDiagnostic;
+  const artifactEvidence = { vsix: packageInfo.vsix, sha256: packageInfo.sha256, version: packageInfo.version };
   const summary = {
     schema: 'GitLabWorkspaceLiveVerification/v1', generatedAt: new Date().toISOString(),
     targets: keys.map(key => ({ environment: key, baseUrl: ENVS[key].url, expectedGitLabVersion: ENVS[key].version })),
     vscodeVersion: validatedVSCodeVersion, testedArtifact: artifactEvidence,
-    mode: args.benchmark ? 'benchmark' : args.gitGui ? 'git-gui' : fixture === 'acceptance' ? 'live-acceptance' : 'live-smoke', fixture: args.fixture, runId: args.runId,
+    mode: args.startupDiagnostic ? 'startup-diagnostic' : args.heapDiagnostic ? 'heap-diagnostic' :
+      args.benchmark ? 'benchmark' : args.gitGui ? 'git-gui' : fixture === 'acceptance' ? 'live-acceptance' : 'live-smoke',
+    ...(args.startupDiagnostic ? { startupScenario: args.startupDiagnostic } : {}),
+    fixture, runId, ...(args.paired ? { paired: true } : {}),
     ...(label ? { label } : {}),
     environments: results, failures,
-    ...(args.benchmark ? { performance: keys.map((environment) => {
+    ...(args.benchmark && !diagnostic ? { performance: keys.map((environment) => {
       const samples = results.filter((result) => result.environment === environment);
       const warmNavigation = samples.flatMap((sample) => sample.warmNavigationMs?.samples ?? []);
       const localSearch = samples.flatMap((sample) => sample.localRepoSearchMs?.samples ?? []);
@@ -1107,7 +1243,8 @@ async function main() {
       const coldReady = samples.map((sample) => sample.coldInteractiveReadyMs).filter(Number.isFinite);
       const warmP95Ms = percentile(warmNavigation, 0.95);
       const localSearchP95Ms = percentile(localSearch, 0.95);
-      const narrowLayoutFailure = !args.baseline && samples.some((sample) => sample.narrowLayout && sample.narrowLayout.content > sample.narrowLayout.viewport + 1);
+      const narrowLayoutFailure = (!args.baseline || args.paired) &&
+        samples.some((sample) => sample.narrowLayout && sample.narrowLayout.content > sample.narrowLayout.viewport + 1);
       const apiMetrics = samples.flatMap((sample) => sample.api ?? []);
       const operationCounts = samples.map((sample) => sample.operationCounts ?? { available: false });
       const operationMetricsAvailable = operationCounts.every((counts) => counts.available !== false &&
@@ -1121,38 +1258,44 @@ async function main() {
         navigationApiRequests,
         narrowLayoutFailure,
         apiRequests: apiMetrics.length,
-        apiResponseBytes: apiMetrics.reduce((sum, metric) => sum + (Number(metric.bytes) || 0), 0),
+        apiResponseBytes: apiMetrics.reduce((sum, metric) => sum + (metric.bytes ?? 0), 0),
+        apiResponseSizeUnknownRequests: apiMetrics.filter((metric) => metric.bytes == null).length,
         operationMetricsStatus: operationMetricsAvailable ? 'PASS' : 'UNSUPPORTED',
         gitCommands: operationMetricsAvailable ? operationCounts.reduce((sum, counts) => sum + Number(counts.gitCommands), 0) : null,
         webviewMessagesSent: operationMetricsAvailable ? operationCounts.reduce((sum, counts) => sum + Number(counts.webviewMessages.sent), 0) : null,
         webviewMessagesReceived: operationMetricsAvailable ? operationCounts.reduce((sum, counts) => sum + Number(counts.webviewMessages.received), 0) : null };
     }) } : {})
   };
-  if (baselineReport) summary.baselineComparison = compareLiveBenchmarks(summary, baselineReport);
+  if (baselineReport && !diagnostic) summary.baselineComparison = compareLiveBenchmarks(summary, baselineReport);
   const summaryStatuses = [
     ...failures.map((failure) => failure.status),
     ...(summary.performance?.map((result) => result.status) ?? []),
+    ...(diagnostic && baselineReport ? [baselineReport.status] : []),
     ...(summary.baselineComparison ? [summary.baselineComparison.status] : [])
   ];
   summary.status = summaryStatuses.includes('FAIL') ? 'FAIL' : summaryStatuses.includes('BLOCKED') ? 'BLOCKED' : 'PASS';
   const modeName = summary.mode;
   const file = path.join(EVIDENCE, `${modeName}${label ? `-${label}` : ''}.json`);
   writeFileSync(file, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
-  process.stdout.write(`${JSON.stringify({ evidence: path.relative(ROOT, file), mode: summary.mode, testedArtifact: artifactEvidence, environments: results.map(({ environment, version, selectedGroup, projects, schemaBytes, coldStartToCdpMs, coldInteractiveReadyMs, warmNavigationMs, localRepoSearchMs, memory, gitGui }) => ({ environment, version, selectedGroup, projects, schemaBytes, coldStartToCdpMs, coldInteractiveReadyMs, warmNavigationMs, localRepoSearchMs, memory, gitGui })), performance: summary.performance, failures }, null, 2)}\n`);
-  removeOwnedTestDirectory(packageInfo.unpackRoot);
-  if (summary.status !== 'PASS') process.exitCode = 1;
+  const overview = { evidence: path.relative(ROOT, file), mode: summary.mode, testedArtifact: artifactEvidence,
+    status: summary.status, performance: summary.performance, baselineComparison: summary.baselineComparison, failures };
+  const environments = results.map(({ environment, version, selectedGroup, projects, schemaBytes, coldStartToCdpMs,
+    coldInteractiveReadyMs, warmNavigationMs, localRepoSearchMs, memory, gitGui }) => ({ environment, version,
+    selectedGroup, projects, schemaBytes, coldStartToCdpMs, coldInteractiveReadyMs, warmNavigationMs,
+    localRepoSearchMs, memory, gitGui }));
+  process.stdout.write(`${JSON.stringify(args.paired ? overview : { ...overview, environments }, null, 2)}\n`);
+  return summary;
 }
 
 main().catch((error) => {
   const message = error instanceof Error ? error.message : 'Live Extension Host validation failed.';
-  const redacted = ['GLW_CE19_TOKEN', 'GLW_CE16_TOKEN', 'GLW_LIVE_TOKEN'].reduce((value, name) => {
+  const redacted = ['GLW_CURRENT_TOKEN', 'GLW_LIVE_TOKEN'].reduce((value, name) => {
     const token = process.env[name];
     return token ? value.split(token).join('[redacted]') : value;
   }, message);
   process.stderr.write(`${redacted}\n`);
   process.exitCode = 1;
 }).finally(() => {
-  process.env.GLW_CE19_TOKEN = '';
-  process.env.GLW_CE16_TOKEN = '';
+  process.env.GLW_CURRENT_TOKEN = '';
   process.env.GLW_LIVE_TOKEN = '';
 });

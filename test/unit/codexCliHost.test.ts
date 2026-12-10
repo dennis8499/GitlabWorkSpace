@@ -421,10 +421,9 @@ test('both MR preflights continue when a Skills page leaves a pending Settings c
   kit.settings.beforeStatus = async () => { statusEntered.resolve(); await releaseStatus.promise; };
   const pageOwner = new AbortController();
   const refreshInstall = f.host.refreshWorkflowKitInstallState.bind(f.host);
-  const settings: Promise<WorkflowKitStatusProof | undefined> = refreshInstall(false, undefined,
-    { context: f.host.projectContext, checked: { root: f.root, profile: 'group' } });
-  t.mock.method(f.host, 'refreshWorkflowKitInstallState', (publish?: boolean, signal?: AbortSignal, prepared?: unknown) => {
-    const task = refreshInstall(publish, signal, prepared);
+  const settings: Promise<WorkflowKitStatusProof | undefined> = refreshInstall(false, undefined, f.host.projectContext);
+  t.mock.method(f.host, 'refreshWorkflowKitInstallState', (publish?: boolean, signal?: AbortSignal, resolved?: unknown) => {
+    const task = refreshInstall(publish, signal, resolved);
     if (signal === pageOwner.signal) { assert.equal(task, settings); pageJoined.resolve(); }
     return task;
   });
@@ -470,7 +469,10 @@ for (const outcome of ['result', 'error'] as const) test(`superseded Dashboard d
   f.host.requestGeneration = 1;
   f.host.refreshInventory = async () => undefined;
   const pageOwner = new AbortController(), entered = latch(), release = latch();
-  t.mock.method(workspacePaths, 'inspectWorkflowKitInstallRoot', async () => {
+  const inspect = workspacePaths.inspectWorkflowKitInstallRoot;
+  let inspections = 0;
+  t.mock.method(workspacePaths, 'inspectWorkflowKitInstallRoot', async (...args: Parameters<typeof inspect>) => {
+    if (++inspections > 1) return inspect(...args);
     entered.resolve(); await release.promise;
     if (outcome === 'error') throw new Error('Fixture stale page discovery failed');
     return { root: f.root, profile: 'repository', remoteFingerprint: 'previous-repo' };

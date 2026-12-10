@@ -32,9 +32,8 @@ SEMVER = re.compile(rf"{NUMERIC}\.{NUMERIC}\.{NUMERIC}(?:-({PRERELEASE_ID}(?:\.{
 SPECS = {
     "WorkflowKit": {"workflow": "release.yml", "version": "VERSION", "canonical": "windows-py3.14",
         "cells": {f"windows-py{py}": ["Windows", py] for py in ("3.11", "3.14")}},
-    "GitlabWorkSpace": {"workflow": "release.yml", "version": "package.json", "canonical": "windows-py3.11-stable",
-        "cells": {"windows-py3.11-1.90.0": ["Windows", "3.11"],
-                  "windows-py3.11-stable": ["Windows", "3.11"], "windows-py3.14-stable": ["Windows", "3.14"]}},
+    "GitlabWorkSpace": {"workflow": "release.yml", "version": "package.json", "canonical": "windows-current",
+        "cells": {"windows-current": ["Windows", "3.15"]}},
     "MergeReviewer": {"workflow": "ci.yml", "version": "skills/merge-reviewer/VERSION", "canonical": "windows-py3.14",
         "cells": {f"windows-py{py}": ["Windows", py] for py in ("3.10", "3.14")}},
     "ReleaseReviewer": {"workflow": "ci.yml", "version": "skills/release-reviewer/VERSION", "canonical": "windows-py3.14",
@@ -105,6 +104,7 @@ def runtime_details(root, repository):
         require(host.get("schema") == "gitlab-workspace-extension-host/v1", "Invalid VS Code host metadata")
         details["vscode"] = {"requested": host["requested"], "version": host["version"]}
         require(host["requested"] == os.environ.get("VSCODE_TEST_VERSION"), "VS Code preflight request differs from matrix")
+        details["powerShell"] = tool_version(root, ["pwsh.exe", "-NoProfile", "--version"])
     return details
 
 
@@ -143,13 +143,36 @@ def identity(root, repository):
     paths += [p for p in ("package-lock.json", "requirements-dev.txt", "requirements-dev.lock") if (root / p).is_file()]
     version_text = (root / spec["version"]).read_text(encoding="utf-8").strip()
     version = json.loads(version_text)["version"] if spec["version"].endswith(".json") else version_text
+    target = None
     if name == "GitlabWorkSpace":
-        validate_workspace_versions(json.loads(git_blob(root, "package.json")), json.loads(git_blob(root, "package-lock.json")))
+        manifest = json.loads(git_blob(root, "package.json"))
+        validate_workspace_versions(manifest, json.loads(git_blob(root, "package-lock.json")))
+        paths.append("release-target.json")
+        target = json.loads(git_blob(root, "release-target.json"))
+        require(target["schema"] == "gitlab-workspace/release-target/v1" and target["version"] == manifest["version"] == version,
+                "Pinned workspace release version differs")
+        require(target["ci"]["cell"] == spec["canonical"] and
+                spec["cells"][spec["canonical"]] == ["Windows", target["python"].rsplit(".", 1)[0]],
+                "Pinned release matrix differs")
     validate_version(repository, version)
-    return {"repository": repository, "sha": sha, "tree": git(root, "rev-parse", "HEAD^{tree}"),
+    source = {"repository": repository, "sha": sha, "tree": git(root, "rev-parse", "HEAD^{tree}"),
             "version": version, "workflow": ".github/workflows/" + spec["workflow"],
             "inputs": {p: digest(git_blob(root, p)) for p in paths}, "matrix": spec["cells"],
             "canonical": spec["canonical"], "fixed_dependencies": spec.get("fixed_dependencies", {})}
+    if target:
+        source["release_target"] = target
+    return source
+
+
+def verify_workspace_runtime(source, runtime, python, image_os):
+    target = source.get("release_target")
+    if not target:
+        return
+    require(python == runtime.get("python") == target["python"], "Python patch version differs from release target")
+    require(runtime.get("vscode") == {"requested": target["vscode"], "version": target["vscode"]},
+            "Actual VS Code version differs from release target")
+    require(runtime.get("powerShell") == "PowerShell " + target["powerShell"], "PowerShell version differs from release target")
+    require(image_os == target["ci"]["imageOs"], "Windows runner OS differs from release target")
 
 
 def asset_names(repository, version):
@@ -200,8 +223,11 @@ def record(root, repository, cell, directory):
     runtime = runtime_details(root, repository)
     if source["fixed_dependencies"] and not cell.startswith("source-"):
         require(runtime["fixed_dependencies"] == source["fixed_dependencies"], "Fixed integration dependency checkout differs")
+    image_os = os.environ.get("ImageOS", "")
+    verify_workspace_runtime(source, runtime, platform.python_version(), image_os)
     proof = {"schema": SCHEMA, "identity": source, "cell": cell, "environment": actual,
              "python": platform.python_version(), "runner_image": os.environ.get("ImageVersion", ""),
+             "image_os": image_os,
              "runtime": runtime,
              "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
              "event": os.environ["GITHUB_EVENT_NAME"], "ref": os.environ["GITHUB_REF"],
@@ -333,6 +359,7 @@ def verify_artifacts(api, run, source, jobs, *, fallback=False):
         require(proof.get("schema") == SCHEMA and proof.get("identity") == source, "Proof source/workflow/dependencies/matrix differs")
         require(proof.get("run_id") == run["id"] and proof.get("run_attempt") == attempt and proof.get("cell") == cell, "Proof run/cell differs")
         require(proof.get("environment") == source["matrix"][cell], "Proof environment differs")
+        verify_workspace_runtime(source, proof.get("runtime", {}), proof.get("python"), proof.get("image_os"))
         if source.get("fixed_dependencies") and not cell.startswith("source-"):
             require(proof.get("runtime", {}).get("fixed_dependencies") == source["fixed_dependencies"], "Proof integration dependency differs")
         require(proof.get("event") == run["event"] and proof.get("ref") == ("refs/tags/" + run["head_branch"] if fallback else "refs/heads/main"), "Proof event/ref differs")
@@ -394,7 +421,48 @@ def validate_tag_target(api, tag, source):
             "Release source is no longer contained in current main")
 
 
-def publish_assets(api, tag, source, files, *, proof_run_id=None):
+DESKTOP_CHECKS = frozenset({
+    "workspace-trust", "editor-drafts-restart", "editor-drafts-conflict", "gitlab-live-writes",
+    "uncertain-write-reconciliation", "overlapping-group-boards", "native-mr-diff", "native-push-approval",
+    "native-worker-2000", "workflowkit-github-online-offline", "workflowkit-gitea-online-offline", "keyboard-nvda",
+})
+
+
+def verify_desktop_proof(source, proof, vsix, run_id):
+    target = source["release_target"]
+    require(isinstance(proof, dict) and proof.get("schema") == "gitlab-workspace/desktop-proof/v1",
+            "Desktop verification proof missing or invalid")
+    require(proof.get("sha") == source["sha"] and proof.get("vsixSha256") == digest(vsix) and
+            str(proof.get("ciRunId")) == str(run_id), "Desktop verification tested a different commit, VSIX or CI run")
+    versions = {name: target[name] for name in ("desktop", "vscode", "python", "powerShell", "codex", "nvda")}
+    versions.update(gitlab=target["gitlab"]["version"], gitlabImage=target["gitlab"]["image"],
+                    workflowKit=target["workflowKit"])
+    require(proof.get("versions") == versions, "Desktop verification versions differ from release target")
+    checks = proof.get("checks", {})
+    require(isinstance(checks, dict) and DESKTOP_CHECKS <= set(checks), "Desktop verification checks missing")
+    for name in DESKTOP_CHECKS:
+        check = checks[name]
+        require(isinstance(check, dict) and check.get("status") == "PASS" and
+                re.fullmatch(r"[0-9a-f]{64}", str(check.get("evidenceSha256", ""))), "Desktop verification failed: " + name)
+
+    def within(value, bound):
+        return type(value) in (int, float) and 0 <= value <= bound
+
+    local = proof.get("local20", {})
+    require(isinstance(local, dict) and local.get("repositories") == 20 and type(local.get("gitlabRequests")) is int and local["gitlabRequests"] == 0 and
+            within(local.get("p95Ms"), 100) and within(local.get("warmMs"), 1_000), "20-repository offline performance gate failed")
+    terminal = proof.get("terminal", {})
+    require(isinstance(terminal, dict), "Codex terminal measurements are missing")
+    for phase in ("coldMs", "warmMs"):
+        times = terminal.get(phase)
+        require(isinstance(times, list) and len(times) == 5 and all(within(value, 30_000) for value in times),
+                "Codex terminal cold/warm readiness gate failed")
+
+
+def publish_assets(api, tag, source, files, *, proof_run_id=None, desktop_proof=None):
+    if source.get("release_target"):
+        vsix = files[f"gitlab-workspace-{source['version']}.vsix"]
+        verify_desktop_proof(source, desktop_proof, vsix, proof_run_id)
     validate_checksums(files)
     validate_tag_target(api, tag, source)
     path = "releases/tags/" + urllib.parse.quote(tag, safe="")
@@ -439,7 +507,7 @@ def publish_assets(api, tag, source, files, *, proof_run_id=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["record", "select", "publish", "describe"])
+    parser.add_argument("command", choices=["record", "select", "publish", "describe", "verify-desktop"])
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--cell")
@@ -447,6 +515,8 @@ def main(argv=None):
     parser.add_argument("--tag", default=os.environ.get("GITHUB_REF_NAME", ""))
     parser.add_argument("--output", type=Path)
     parser.add_argument("--run-id", default="")
+    parser.add_argument("--desktop-proof", type=Path)
+    parser.add_argument("--vsix", type=Path)
     parser.add_argument("--fallback-current-run", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -455,6 +525,13 @@ def main(argv=None):
         elif args.command == "record":
             require(args.cell and args.artifact_dir, "record needs --cell and --artifact-dir")
             result = record(args.root, args.repository, args.cell, args.artifact_dir)
+        elif args.command == "verify-desktop":
+            require(args.desktop_proof and args.vsix and args.run_id, "verify-desktop needs --desktop-proof, --vsix and --run-id")
+            source = identity(args.root, args.repository)
+            require("release_target" in source, "No desktop verification target for this repository")
+            vsix = args.vsix.read_bytes()
+            verify_desktop_proof(source, json.loads(args.desktop_proof.read_text(encoding="utf-8")), vsix, args.run_id)
+            result = {"sha": source["sha"], "vsixSha256": digest(vsix), "ciRunId": args.run_id}
         else:
             source = identity(args.root, args.repository)
             require(args.tag == "v" + source["version"], "Tag/version mismatch")
@@ -469,12 +546,13 @@ def main(argv=None):
                         stream.write("reuse_run_id=" + selected + "\n")
                 result = {"reuse_run_id": selected}
             else:
-                fallback = not args.run_id and args.fallback_current_run
+                fallback = not args.run_id and args.fallback_current_run and not source.get("release_target")
                 run_id = args.run_id or os.environ.get("GITHUB_RUN_ID")
                 require(run_id and (args.run_id or fallback), "No validated run selected")
                 files = verified_run(api, run_id, source, fallback=fallback,
                                      current_run=os.environ.get("GITHUB_RUN_ID"), tag=args.tag)
-                result = publish_assets(api, args.tag, source, files, proof_run_id=run_id)
+                desktop_proof = json.loads(os.environ.get("GLW_DESKTOP_PROOF") or "null") if source.get("release_target") else None
+                result = publish_assets(api, args.tag, source, files, proof_run_id=run_id, desktop_proof=desktop_proof)
                 if args.output:
                     args.output.write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(result, sort_keys=True))

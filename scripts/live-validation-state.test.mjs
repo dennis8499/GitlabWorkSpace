@@ -11,15 +11,15 @@ const stateRoot = path.join(root, '.gitlab-workspace-validation');
 function fixturePaths(runId) {
   return {
     runId,
-    manifestPath: path.join(stateRoot, 'runs', runId, 'ce16-load.json'),
-    workspacePath: path.join(stateRoot, 'workspaces', 'ce16', runId, 'performance')
+    manifestPath: path.join(stateRoot, 'runs', runId, 'current-load.json'),
+    workspacePath: path.join(stateRoot, 'workspaces', 'current', runId, 'performance')
   };
 }
 
 function cleanupManifest(runId, workspacePath) {
   return {
-    schema: 'GitLabWorkspaceLiveFixture/v2', environment: 'ce16', runId,
-    ownerMarker: `load-${runId}-ce16`,
+    schema: 'GitLabWorkspaceLiveFixture/v2', environment: 'current', runId,
+    ownerMarker: `load-${runId}-current`,
     group: { id: 700, fullPath: `grp-sn-maint/performance-${runId}` },
     checkoutRoot: workspacePath,
     resources: { projects: [{ id: 800, path: `grp-sn-maint/performance-${runId}/repo-01` }] }
@@ -89,7 +89,7 @@ test('the live API client backs off across repeated 429 responses with a zero Re
     return 0;
   };
   try {
-    const client = new GitLab('ce19', 'test-only-token');
+    const client = new GitLab('current', 'test-only-token');
     const user = await client.request('user');
     assert.deepEqual(user, { id: 35 });
     assert.equal(calls, 7);
@@ -113,16 +113,16 @@ test('load cleanup refuses an unrecorded project and preserves its manifest and 
   writeFileSync(paths.manifestPath, `${JSON.stringify(cleanupManifest(paths.runId, paths.workspacePath), null, 2)}\n`);
   let deleted = false;
   const client = {
-    key: 'ce16',
+    key: 'current',
     async request(route, options) {
       if (options?.method === 'DELETE') deleted = true;
-      return { id: 700, full_path: `grp-sn-maint/performance-${paths.runId}`, description: `GitLab Workspace isolated live-validation fixture; owner=load-${paths.runId}-ce16` };
+      return { id: 700, full_path: `grp-sn-maint/performance-${paths.runId}`, description: `GitLab Workspace isolated live-validation fixture; owner=load-${paths.runId}-current` };
     },
     async pages(route) {
       if (route.endsWith('/subgroups')) return [];
       return [
-        { id: 800, description: `GitLab Workspace isolated live-validation fixture; owner=load-${paths.runId}-ce16` },
-        { id: 801, description: `GitLab Workspace isolated live-validation fixture; owner=load-${paths.runId}-ce16` }
+        { id: 800, description: `GitLab Workspace isolated live-validation fixture; owner=load-${paths.runId}-current` },
+        { id: 801, description: `GitLab Workspace isolated live-validation fixture; owner=load-${paths.runId}-current` }
       ];
     }
   };
@@ -147,14 +147,14 @@ test('load cleanup accepts Windows path case changes and deletes only an exactly
   writeFileSync(paths.manifestPath, `${JSON.stringify(cleanupManifest(paths.runId, manifestWorkspace), null, 2)}\n`);
   let deleted = false;
   const client = {
-    key: 'ce16',
+    key: 'current',
     async request(route, options) {
       if (options?.method === 'DELETE') { deleted = true; return {}; }
-      return { id: 700, full_path: `grp-sn-maint/performance-${paths.runId}`, description: `GitLab Workspace isolated live-validation fixture; owner=load-${paths.runId}-ce16` };
+      return { id: 700, full_path: `grp-sn-maint/performance-${paths.runId}`, description: `GitLab Workspace isolated live-validation fixture; owner=load-${paths.runId}-current` };
     },
     async pages(route) {
       if (route.endsWith('/subgroups')) return [];
-      return [{ id: 800, description: `GitLab Workspace isolated live-validation fixture; owner=load-${paths.runId}-ce16` }];
+      return [{ id: 800, description: `GitLab Workspace isolated live-validation fixture; owner=load-${paths.runId}-current` }];
     }
   };
 

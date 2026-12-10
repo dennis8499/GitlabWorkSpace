@@ -106,10 +106,11 @@ test('account activation completes without waiting for workspace list downloads'
 
 test('MR reconciliation receipts are never discarded when the pending capacity is reached', async () => {
   const host = hostFixture();
-  const entries = Array.from({ length: 250 }, (_, index) => ({ key: `old-${index}`, marker: `marker-${index}`, groupId: 42, userId: 7, projectId: 1, iid: index + 1, state: 'uncertain' }));
+  const connectedScope = host.connectedScopeKey();
+  const entries = Array.from({ length: 250 }, (_, index) => ({ key: `old-${index}`, marker: `marker-${index}`, connectedScope, projectId: 1, iid: index + 1, state: 'uncertain' }));
   let saved: unknown;
   host.context.globalState = { get: () => entries, update: async (_key: string, value: unknown) => { saved = value; } };
-  await assert.rejects(host.savePendingMrWrite({ key: 'new', marker: 'new', groupId: 42, userId: 7, projectId: 1, iid: 300, state: 'sending' }, 'new'), /250/);
+  await assert.rejects(host.savePendingMrWrite({ key: 'new', marker: 'new', connectedScope, projectId: 1, iid: 300, state: 'sending' }, 'new'), /250/);
   assert.equal(saved, undefined); assert.equal(host.pendingMrWrites().length, 250);
   await host.savePendingMrWrite(undefined, 'old-0');
   const stored = (): unknown => saved;

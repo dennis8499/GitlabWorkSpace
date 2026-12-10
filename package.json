@@ -505,7 +505,7 @@
   },
   "displayName": "GitLab Workspace",
   "engines": {
-    "vscode": "^1.90.0"
+    "vscode": "^1.150.0"
   },
   "extensionKind": [
     "ui"
@@ -557,5 +557,5 @@
     "vscode:prepublish": "node scripts/run-validation.mjs prepublish",
     "watch": "tsc -watch -p ."
   },
-  "version": "0.61.1"
+  "version": "0.62.0"
 }

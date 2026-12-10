@@ -9,6 +9,8 @@ import type { IssueAction, IssueDetailData, IssueDetailSection, IssueDetailSecti
 import { builtInIssueTemplates } from '../issues/builtInIssueTemplates';
 import type { IssueNavigation, WorkspaceRequest, WorkspaceSnapshot, WorkspaceResponse } from '../workspace/workspaceProtocol';
 import type { ActionController } from '../workspace/actionController';
+import type { WorkspaceOperationState } from '../workspace/operationProtocol';
+import type { IssueEditorDraftState, IssueDraftForm as FormState, IssueDraftSubmission as IssueUncertainSubmission } from '../workspace/editorDraftProtocol';
 import { finishDomainAction, useDomainActions } from './domainActions';
 import { dispatchWithFeedback, reportLocalFeedback } from './notificationFeedback';
 import { TimeRow, type TimeEdit } from './issue-workflow';
@@ -33,32 +35,14 @@ function sameDraftRecords<T>(left: Record<string, T> = {}, right: Record<string,
   return keys.length === Object.keys(right).length && keys.every(key => key in right && equal(left[key], right[key]));
 }
 
-export interface FormState {
-  title: string;
-  description: string;
-  assigneeId: string;
-  labels: string[];
-  milestoneId: string;
-  dueDate: string;
-  startDate: string;
-  confidential: boolean;
-  discussionLocked: boolean;
-}
+export type { IssueEditorDraftState, IssueDraftForm as FormState } from '../workspace/editorDraftProtocol';
 
-export interface IssueEditorDraftState {
-  create: Record<string, FormState>;
-  issues: Record<string, FormState>;
-  conversations: Record<string, { comment: string; reply: Record<string, string>; internal?: boolean }>;
-  childTasks?: ChildTaskDraftState;
-  tabs?: Record<string, { tab: 'content' | 'relations' | 'time'; revision: number }>;
-  uncertain?: Record<string, IssueUncertainSubmission>;
-  pending?: Record<string, IssueUncertainSubmission>;
-}
-interface IssueUncertainSubmission {
-  issueId: number | null; projectId: number; action: IssueAction | null; replyId: string | null;
-  issueIid?: number; operationId?: string; resourceKey?: string; scopeRevision?: string; lockKey?: string;
-  submission: { body?: string; taskId?: string; taskTitle: string; taskDescription: string } | null;
-  form: FormState | null; creating: boolean;
+function issueDraftField(submitted: IssueUncertainSubmission): string | undefined {
+  if (submitted.creating) return 'create:' + submitted.projectId;
+  if (submitted.form) return 'edit:' + submitted.issueId;
+  if (submitted.action === 'note' || submitted.action === 'thread') return 'comment:' + submitted.issueId;
+  if (submitted.action === 'reply') return `reply:${submitted.issueId}:${submitted.replyId}`;
+  if (submitted.action === 'updateChild' && submitted.submission?.taskId) return `task:${submitted.issueId}:${submitted.submission.taskId}`;
 }
 
 const blankForm = (): FormState => ({ title: '', description: '', assigneeId: '', labels: [], milestoneId: '', dueDate: '', startDate: '', confidential: false, discussionLocked: false });
@@ -247,7 +231,7 @@ function IssueTimerPanel({ snapshot, issue, onRequest, timeEdits, onTimeEdit }: 
   </>;
 }
 
-export function IssueView({ active = true, onBack, snapshot, navigation, actions: sharedActions, onWorkspaceRequest, onWorkspaceAction, relationResponses, onOpenSettings, issueSearch: issueSearchProp, onIssueSearchChange, manualTime = { duration: '', summary: '', spentAt: '' }, onManualTimeChange, recoveredManualTime, onRecoverManualTime, timeEdits = {}, onTimeEdit, draftState, onDraftStateChange }: {
+export function IssueView({ active = true, onBack, snapshot, navigation, actions: sharedActions, onWorkspaceRequest, onWorkspaceAction, relationResponses, onOpenSettings, issueSearch: issueSearchProp, onIssueSearchChange, manualTime = { duration: '', summary: '', spentAt: '' }, onManualTimeChange, recoveredManualTime, onRecoverManualTime, timeEdits = {}, onTimeEdit, draftState, onDraftStateChange, durableDrafts }: {
   active?: boolean;
   onBack?: () => void;
   snapshot?: WorkspaceSnapshot;
@@ -266,7 +250,8 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
   timeEdits?: Record<string, TimeEdit>;
   onTimeEdit?: (id: string, edit: TimeEdit) => void;
   draftState?: IssueEditorDraftState;
-  onDraftStateChange?: (state: IssueEditorDraftState) => void;
+  onDraftStateChange?: (state: IssueEditorDraftState, submittingOperationId?: string) => void;
+  durableDrafts?: boolean;
 }) {
   const actions = useDomainActions(sharedActions, wrapped => {
     if (wrapped.type !== 'issueRequest') {
@@ -313,13 +298,10 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
   const formRef = useRef(form);
   formRef.current = form;
   const createDrafts = useRef(new Map<number, FormState>(Object.entries(draftState?.create ?? {}).map(([id, form]) => [Number(id), form])));
-  const createPending = useRef<{ projectId: number; title: string } | null>(null);
   const conflictDraft = useRef<FormState | null>(null);
   const [editing, setEditing] = useState(false);
   const editingRef = useRef(editing);
   editingRef.current = editing;
-  const pendingIssueSave = useRef(false);
-  const submittedIssueForm = useRef<FormState | null>(null);
   const [previewHtml, setPreviewHtml] = useState('');
   const [noteHtml, setNoteHtml] = useState<Record<number, string>>({});
   const noteRenderVersion = useRef<Map<number, string>>(new Map());
@@ -375,23 +357,38 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
   const [reply, setReply] = useState<Record<string, string>>({});
   const replyRef = useRef(reply);
   replyRef.current = reply;
-  const persistedDraft = useRef(draftState);
+  const persistedDraft = useRef(draftState ?? { create: {}, issues: {}, conversations: {} });
+  const draftVersions = useRef<Record<string, string>>(draftState?.versions ?? {});
+  const touchDraft = (field: string) => { draftVersions.current = { ...draftVersions.current, [field]: stamp() }; };
   const persistedSubmissions = useRef(JSON.stringify([draftState?.uncertain ?? {}, draftState?.pending ?? {}]));
-  const saveDrafts = () => {
-    if (!onDraftStateChange) return;
-    if (modeRef.current === 'create' && projectIdRef.current > 0) createDrafts.current.set(projectIdRef.current, formRef.current);
-    if (activeIssueId.current !== null) {
-      if (editingRef.current) issueDrafts.current.set(activeIssueId.current, formRef.current);
-      conversationDrafts.current.set(activeIssueId.current, { comment: commentRef.current, reply: replyRef.current, internal: internalRef.current });
+  const rememberCreateDraft = (): void => {
+    const id = projectIdRef.current;
+    if (modeRef.current === 'create' &&
+        (draftVersions.current['create:' + id] || JSON.stringify(formRef.current) !== JSON.stringify(blankForm()))) {
+      createDrafts.current.set(id, formRef.current);
     }
-    const next = { create: Object.fromEntries(createDrafts.current), issues: Object.fromEntries(issueDrafts.current), conversations: Object.fromEntries(conversationDrafts.current), childTasks: childTaskDraftsRef.current, tabs: savedDetailTabs.current, uncertain: Object.fromEntries(uncertainSubmissions.current), pending: Object.fromEntries(submittedRequests.current) };
+  };
+  const rememberConversation = (): void => {
+    const id = activeIssueId.current;
+    if (id === null) return;
+    if (commentRef.current || internalRef.current || Object.values(replyRef.current).some(Boolean)) {
+      conversationDrafts.current.set(id, { comment: commentRef.current, reply: replyRef.current, internal: internalRef.current });
+    } else conversationDrafts.current.delete(id);
+  };
+  const saveDrafts = (submittingOperationId?: string) => {
+    if (!onDraftStateChange) return;
+    rememberCreateDraft();
+    rememberConversation();
+    if (editingRef.current && activeIssueId.current !== null) issueDrafts.current.set(activeIssueId.current, formRef.current);
+    const next = { create: Object.fromEntries(createDrafts.current), issues: Object.fromEntries(issueDrafts.current), conversations: Object.fromEntries(conversationDrafts.current), childTasks: childTaskDraftsRef.current, tabs: savedDetailTabs.current, uncertain: Object.fromEntries(uncertainSubmissions.current), pending: Object.fromEntries(submittedRequests.current), versions: draftVersions.current };
     const previous = persistedDraft.current;
     const submissions = JSON.stringify([next.uncertain, next.pending]);
     if (previous && sameDraftRecords(previous.create, next.create) && sameDraftRecords(previous.issues, next.issues)
       && sameDraftRecords(previous.conversations, next.conversations, (left, right) => left.comment === right.comment && left.reply === right.reply && (left.internal ?? false) === (right.internal ?? false))
-      && sameDraftRecords(previous.childTasks, next.childTasks) && sameDraftRecords(previous.tabs, next.tabs) && submissions === persistedSubmissions.current) return;
+      && sameDraftRecords(previous.childTasks, next.childTasks) && sameDraftRecords(previous.tabs, next.tabs)
+      && sameDraftRecords(previous.versions, next.versions) && submissions === persistedSubmissions.current) return;
     persistedDraft.current = next; persistedSubmissions.current = submissions;
-    onDraftStateChange(next);
+    onDraftStateChange(next, submittingOperationId);
   };
   const saveDraftsRef = useRef(saveDrafts);
   saveDraftsRef.current = saveDrafts;
@@ -399,10 +396,24 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
     if (navigation?.mode === 'detail') savedDetailTabs.current = { ...savedDetailTabs.current, [navigation.projectId + ':' + navigation.issueIid]: { tab, revision: navigation.revision } };
     setDetailTab(tab); saveDraftsRef.current();
   };
-  const updateFormDraft = (next: FormState): void => { formRef.current = next; setForm(next); saveDraftsRef.current(); };
-  const updateCommentDraft = (next: string): void => { commentRef.current = next; setComment(next); saveDraftsRef.current(); };
-  const updateReplyDraft = (next: Record<string, string>): void => { replyRef.current = next; setReply(next); saveDraftsRef.current(); };
-  const updateInternalDraft = (next: boolean): void => { internalRef.current = next; setInternal(next); saveDraftsRef.current(); };
+  const updateFormDraft = (next: FormState): void => {
+    touchDraft(modeRef.current === 'create' ? 'create:' + projectIdRef.current : 'edit:' + activeIssueId.current);
+    formRef.current = next; setForm(next); saveDraftsRef.current();
+  };
+  const updateCommentDraft = (next: string): void => {
+    touchDraft('comment:' + activeIssueId.current);
+    commentRef.current = next; setComment(next); saveDraftsRef.current();
+  };
+  const updateReplyDraft = (next: Record<string, string>): void => {
+    for (const key of new Set([...Object.keys(replyRef.current), ...Object.keys(next)])) {
+      if (replyRef.current[key] !== next[key]) touchDraft(`reply:${activeIssueId.current}:${key}`);
+    }
+    replyRef.current = next; setReply(next); saveDraftsRef.current();
+  };
+  const updateInternalDraft = (next: boolean): void => {
+    touchDraft('comment:' + activeIssueId.current);
+    internalRef.current = next; setInternal(next); saveDraftsRef.current();
+  };
   const toggleIssueEditing = (): void => {
     if (!detail) return;
     if (!editingRef.current) {
@@ -417,7 +428,6 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
   };
   // Input handlers persist synchronously; effects only cover host-driven changes.
   useEffect(() => { saveDraftsRef.current(); }, [form, editing, mode, projectId, comment, reply, internal]);
-  useEffect(() => () => saveDraftsRef.current(), []);
   const [targetProject, setTargetProject] = useState('');
   const [targetQuery, setTargetQuery] = useState('');
   const [targetProjectResults, setTargetProjectResults] = useState<GitLabProject[]>([]);
@@ -446,7 +456,6 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
   editingNoteBodyRef.current = editingNoteBody;
   const [deletingNoteId, setDeletingNoteId] = useState<number | null>(null);
   const pendingAction = useRef<IssueAction | null>(null);
-  const pendingReplyDiscussion = useRef<string | null>(null);
   const pendingSubmission = useRef<NonNullable<IssueUncertainSubmission['submission']> | null>(null);
   const activeRequest = useRef<{ id: string; epoch: number }>();
   const sectionRequests = useRef(new Map<string, Set<IssueDetailSection>>());
@@ -488,6 +497,7 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
     const issueId = activeIssueId.current, taskId = selectedTaskIdRef.current;
     if (issueId === null || !taskId) return;
     const draft = { title: taskTitleRef.current, description: taskDescriptionRef.current, ...patch };
+    touchDraft(`task:${issueId}:${taskId}`);
     taskTitleRef.current = draft.title; taskDescriptionRef.current = draft.description;
     setTaskTitle(draft.title); setTaskDescription(draft.description); setTaskEditing(true);
     commitChildTaskDrafts(updateChildTaskState(childTaskDraftsRef.current, issueId, current => ({ ...current,
@@ -519,8 +529,9 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
       const resourceKey = submitted.resourceKey ?? (projectId && issueIid ? `issue:${projectId}:${issueIid}` : `issue:${submitted.issueId ?? projectId ?? 'current'}`);
       const id = submitted.operationId ?? requestId;
       actions.restorePending({ requestId: id, correlationId: requestId, resourceKey, action: 'issueRequest',
-        label: '處理 Issue 操作', scopeRevision: submitted.scopeRevision, lockKey: submitted.lockKey });
-      Object.assign(submitted, { operationId: id, resourceKey, ...(projectId ? { projectId } : {}), ...(issueIid ? { issueIid } : {}) });
+        label: '處理 Issue 操作' });
+      const target = submittedRequests.current.has(requestId) ? submittedRequests.current : uncertainSubmissions.current;
+      target.set(requestId, { ...submitted, operationId: id, resourceKey, ...(projectId ? { projectId } : {}), ...(issueIid ? { issueIid } : {}) });
       pendingIds.push(id);
     }
     if (pendingIds.length) { actions.dispatch({ type: 'reconcileOperations', pendingIds }); saveDraftsRef.current(); }
@@ -531,25 +542,34 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
     const current = displayedIssue.current;
     const issueContext = current && activeIssueId.current === current.id && request.type !== 'create' && request.type !== 'selectProject' &&
       (request.projectId === undefined || request.projectId === current.project_id) ? { projectId: current.project_id, issueIid: current.iid } : {};
-    const result = dispatchWithFeedback(actions, { type: 'issueRequest', request: { ...request, ...issueContext, requestId }, revision: navigation?.revision },
-      { title: 'Issue 操作', fallbackMessage: '此 Issue 正在處理另一項操作。', onBlocked: setError, context: feedbackContext });
-    if (result.status === 'started' && ['create', 'update', 'invoke', 'selectProject', 'refresh'].includes(request.type)) activeRequest.current = { id: requestId, epoch: viewEpoch.current };
-    if (result.status === 'started' && (request.type === 'create' || request.type === 'update' || request.type === 'invoke')) {
+    const draftWrite = !!durableDrafts && (request.type === 'create' || request.type === 'update' ||
+      request.type === 'invoke' && ['note', 'thread', 'reply'].includes(request.action));
+    const beforeSend = (operation: WorkspaceOperationState) => {
+      if (request.type !== 'create' && request.type !== 'update' && request.type !== 'invoke') return;
       const payload = request.type === 'invoke' ? request.payload : undefined;
-      const operation = result.operationId ? actions.get(result.operationId) : undefined;
-      submittedRequests.current.set(requestId, {
+      const submission: IssueUncertainSubmission = {
         issueId: request.type === 'create' ? null : request.issueId,
         projectId: issueContext.projectId ?? request.projectId ?? projectIdRef.current, issueIid: issueContext.issueIid ?? request.issueIid,
-        operationId: result.operationId, resourceKey: operation?.resourceKey, scopeRevision: operation?.scopeRevision, lockKey: operation?.lockKey,
+        operationId: operation.requestId, resourceKey: operation.resourceKey,
         action: request.type === 'invoke' ? request.action : null,
         replyId: typeof payload?.discussionId === 'string' ? payload.discussionId : null,
         submission: request.type === 'invoke' ? { body: typeof payload?.body === 'string' ? payload.body : undefined,
           taskId: request.action === 'updateChild' && typeof payload?.taskId === 'string' ? payload.taskId : undefined,
           taskTitle: taskTitleRef.current, taskDescription: taskDescriptionRef.current } : null,
         form: request.type === 'invoke' ? null : formRef.current, creating: request.type === 'create'
-      });
-      saveDraftsRef.current();
-    }
+      };
+      const field = issueDraftField(submission);
+      if (field) {
+        if (!draftVersions.current[field]) touchDraft(field);
+        submission.draftVersion = draftVersions.current[field];
+      }
+      submittedRequests.current.set(requestId, submission);
+      saveDraftsRef.current(draftWrite ? operation.requestId : undefined);
+    };
+    const result = dispatchWithFeedback(actions, { type: 'issueRequest', request: { ...request, ...issueContext, requestId }, revision: navigation?.revision,
+      ...(draftWrite ? { editorDraftWrite: true } : {}) },
+      { title: 'Issue 操作', fallbackMessage: '此 Issue 正在處理另一項操作。', onBlocked: setError, context: feedbackContext, beforeSend });
+    if (result.status === 'started' && ['create', 'update', 'invoke', 'selectProject', 'refresh'].includes(request.type)) activeRequest.current = { id: requestId, epoch: viewEpoch.current };
     if (result.status === 'started' && request.type === 'loadSection') sectionRequests.current.set(requestId, new Set(request.sections));
     return result;
   };
@@ -619,7 +639,6 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
     if (busyRef.current) return;
     if (!beginRequest({ type: 'invoke', issueId: detail?.issue.id ?? 0, action, payload })) return;
     pendingAction.current = action;
-    pendingReplyDiscussion.current = action === 'reply' && typeof payload.discussionId === 'string' ? payload.discussionId : null;
     pendingSubmission.current = { body: typeof payload.body === 'string' ? payload.body : undefined,
       taskId: action === 'updateChild' && typeof payload.taskId === 'string' ? payload.taskId : undefined, taskTitle, taskDescription };
   };
@@ -708,24 +727,27 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
     }
     for (const [requestId, submitted] of new Map([...submittedRequests.current, ...uncertainSubmissions.current])) {
       const operation = actions.findByCorrelation(requestId);
-      if (!operation || !['none', 'applied'].includes(operation.effect ?? '') || operation.status === 'queued' || operation.status === 'running') continue;
+      if (!operation || !['none', 'applied', 'partial'].includes(operation.effect ?? '') || operation.status === 'queued' || operation.status === 'running') continue;
       uncertainSubmissions.current.delete(requestId);
       submittedRequests.current.delete(requestId);
-      if (operation.effect !== 'applied') { saveDraftsRef.current(); continue; }
+      const field = issueDraftField(submitted);
+      if (operation.effect !== 'applied' || field && draftVersions.current[field] !== submitted.draftVersion) {
+        saveDraftsRef.current(); continue;
+      }
       settleChildTaskSubmission(submitted, operation.refreshError);
       const body = submitted.submission?.body;
       const conversation = submitted.issueId === null ? undefined : conversationDrafts.current.get(submitted.issueId);
       if (body !== undefined && (submitted.action === 'note' || submitted.action === 'thread')) {
-        if (conversation?.comment === body) conversationDrafts.current.set(submitted.issueId!, { ...conversation, comment: '' });
-        if (activeIssueId.current === submitted.issueId && commentRef.current === body) { commentRef.current = ''; setComment(''); }
+        if (conversation?.comment.trim() === body.trim()) conversationDrafts.current.set(submitted.issueId!, { ...conversation, comment: '' });
+        if (activeIssueId.current === submitted.issueId && commentRef.current.trim() === body.trim()) { commentRef.current = ''; setComment(''); }
       }
       if (body !== undefined && submitted.action === 'reply' && submitted.replyId) {
         const replyId = submitted.replyId;
-        if (conversation?.reply[replyId] === body) {
+        if (conversation?.reply[replyId]?.trim() === body.trim()) {
           const next = { ...conversation.reply }; delete next[replyId];
           conversationDrafts.current.set(submitted.issueId!, { ...conversation, reply: next });
         }
-        if (activeIssueId.current === submitted.issueId && replyRef.current[replyId] === body) {
+        if (activeIssueId.current === submitted.issueId && replyRef.current[replyId]?.trim() === body.trim()) {
           const next = { ...replyRef.current }; delete next[replyId]; replyRef.current = next; setReply(next);
         }
       }
@@ -733,7 +755,12 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
         const matches = (value: FormState | undefined) => JSON.stringify(value) === JSON.stringify(submitted.form);
         if (submitted.creating) {
           if (matches(createDrafts.current.get(submitted.projectId))) createDrafts.current.delete(submitted.projectId);
-          if (modeRef.current === 'create' && projectIdRef.current === submitted.projectId && matches(formRef.current)) { formRef.current = blankForm(); setForm(formRef.current); }
+          if (modeRef.current === 'create' && projectIdRef.current === submitted.projectId && matches(formRef.current)) {
+            formRef.current = blankForm(); setForm(formRef.current);
+          }
+          if (field) {
+            const versions = { ...draftVersions.current }; delete versions[field]; draftVersions.current = versions;
+          }
         } else if (submitted.issueId !== null) {
           if (matches(issueDrafts.current.get(submitted.issueId))) issueDrafts.current.delete(submitted.issueId);
           if (activeIssueId.current === submitted.issueId && matches(formRef.current)) { editingRef.current = false; setEditing(false); }
@@ -745,7 +772,7 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
 
   useEffect(() => {
     if (!navigation || routeRevision.current === navigation.revision) return;
-    if (modeRef.current === 'create' && projectIdRef.current > 0) createDrafts.current.set(projectIdRef.current, formRef.current);
+    rememberCreateDraft();
     routeRevision.current = navigation.revision;
     viewEpoch.current++;
     resetImageReads();
@@ -828,49 +855,33 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
         requestEpoch.current.delete(message.requestId);
         editorPreviewTargets.current.delete(message.requestId);
         const submitted = submittedRequests.current.get(message.requestId);
-        submittedRequests.current.delete(message.requestId);
-        if (message.effect === 'applied' && submitted) settleChildTaskSubmission(submitted, message.refreshError);
         if (message.effect === 'unknown' && submitted) {
+          submittedRequests.current.delete(message.requestId);
           uncertainSubmissions.current.set(message.requestId, submitted);
+          saveDraftsRef.current();
         }
-        if (submitted) saveDraftsRef.current();
         if (activeRequest.current?.id !== message.requestId || activeRequest.current.epoch !== viewEpoch.current) return;
         activeRequest.current = undefined;
-        if (message.effect === 'applied' || message.effect === 'partial') {
-          const submission = pendingSubmission.current;
-          if ((pendingAction.current === 'note' || pendingAction.current === 'thread') && submission?.body !== undefined) setComment(current => current === submission.body ? '' : current);
-          if (pendingAction.current === 'reply' && pendingReplyDiscussion.current) {
-            const discussionId = pendingReplyDiscussion.current;
-            setReply(current => { if (current[discussionId] !== submission?.body) return current; const next = { ...current }; delete next[discussionId]; return next; });
-          }
-        }
-        pendingAction.current = null; pendingReplyDiscussion.current = null; pendingSubmission.current = null;
-        pendingIssueSave.current = false; submittedIssueForm.current = null;
+        pendingAction.current = null; pendingSubmission.current = null;
         busyRef.current = message.effect === 'unknown'; setBusy(false);
         if (message.refreshError) setError('操作已完成，但畫面更新失敗：' + message.refreshError + '。請重新整理確認。');
         else if (message.effect === 'unknown') setError(message.error ?? '操作結果尚未確認，請先到 GitLab 核對，勿重複送出。');
         return;
       }
       if (activeRequest.current?.epoch === viewEpoch.current && ['createData', 'projectData', 'detailData', 'error', 'cancelled', 'deleted'].includes(message.type)) {
-        // A detail refresh can precede the terminal write receipt. Child drafts
-        // remain pending until that receipt confirms the submitted task itself.
-        const childDetailRefresh = message.type === 'detailData' && submittedRequests.current.get(activeRequest.current.id)?.action === 'updateChild';
-        if (!childDetailRefresh) finishDomainAction(actions, activeRequest.current.id, {
+        if (!submittedRequests.current.has(activeRequest.current.id)) finishDomainAction(actions, activeRequest.current.id, {
           status: message.type === 'error' ? 'failed' : message.type === 'cancelled' ? 'cancelled' : 'succeeded',
           error: message.type === 'error' ? message.message : undefined,
-          effect: message.effect ?? (submittedRequests.current.has(activeRequest.current.id) && ['detailData', 'deleted'].includes(message.type) ? 'applied' : undefined), refreshError: message.refreshError
+          effect: message.effect, refreshError: message.refreshError
         });
       }
       if (message.type === 'createData') {
-        if (modeRef.current === 'create' && projectIdRef.current > 0) createDrafts.current.set(projectIdRef.current, formRef.current);
+        rememberCreateDraft();
         if (activeIssueId.current !== null && editingRef.current) issueDrafts.current.set(activeIssueId.current, formRef.current);
-        if (activeIssueId.current !== null) conversationDrafts.current.set(activeIssueId.current, { comment: commentRef.current, reply: replyRef.current, internal: internalRef.current });
+        rememberConversation();
         viewEpoch.current++;
         resetImageReads();
         activeIssueId.current = null;
-        pendingIssueSave.current = false;
-        submittedIssueForm.current = null;
-        pendingReplyDiscussion.current = null;
         pendingSubmission.current = null;
         busyRef.current = false;
         latestPreviewRequest.current = null;
@@ -911,12 +922,20 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
         latestSearchRequest.current = null;
         latestProjectSearchRequest.current = null;
         editorPreviewTargets.current.clear(); latestEditorPreview.current.clear(); uploadTargets.current.clear(); setEditorHtml({});
+        const unassigned = projectIdRef.current === 0;
+        rememberCreateDraft();
         projectIdRef.current = message.projectId;
         setOptions(message.options); setProjectId(message.projectId); setSimilar([]); setPreviewHtml(''); setBusy(false);
         setCanCreateIssue(message.canCreateIssue); setCreateAvailability(message.createAvailability);
         setOptionsLoading(message.optionsLoading === true);
         const projectDraft = createDrafts.current.get(message.projectId);
         const nextForm = projectDraft ?? { ...blankForm(), ...formRef.current, assigneeId: '', labels: [], milestoneId: '' };
+        if (unassigned && !projectDraft && createDrafts.current.delete(0)) {
+          const versions = { ...draftVersions.current };
+          if (versions['create:0']) versions['create:' + message.projectId] = versions['create:0'];
+          delete versions['create:0'];
+          draftVersions.current = versions;
+        }
         formRef.current = nextForm;
         setForm(nextForm);
         setError('');
@@ -925,49 +944,37 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
         const sameIssue = activeIssueId.current === message.data.issue.id;
         resetImageReads(sameIssue);
         if (!sameIssue && activeIssueId.current !== null && editingRef.current) issueDrafts.current.set(activeIssueId.current, formRef.current);
-        const editedAfterSubmit = pendingIssueSave.current && submittedIssueForm.current !== null && JSON.stringify(formRef.current) !== JSON.stringify(submittedIssueForm.current);
-        const preserveIssueDraft = sameIssue && editingRef.current && (!pendingIssueSave.current || editedAfterSubmit);
-        if (sameIssue && pendingIssueSave.current && !editedAfterSubmit && !conflictDraft.current) issueDrafts.current.delete(message.data.issue.id);
+        const preserveIssueDraft = sameIssue && editingRef.current;
         latestPreviewRequest.current = null;
         latestSearchRequest.current = null;
         latestProjectSearchRequest.current = null;
         if (activeIssueId.current !== message.data.issue.id) {
-          if (activeIssueId.current !== null) conversationDrafts.current.set(activeIssueId.current, { comment: commentRef.current, reply: replyRef.current, internal: internalRef.current });
+          rememberConversation();
           const conversation = conversationDrafts.current.get(message.data.issue.id);
           noteRenderVersion.current.clear(); latestNoteRequests.current.clear(); setNoteHtml({}); setImages({});
-          setComment(conversation?.comment ?? ''); setReply(conversation?.reply ?? {});
+          commentRef.current = conversation?.comment ?? ''; replyRef.current = conversation?.reply ?? {};
+          setComment(commentRef.current); setReply(replyRef.current);
           internalRef.current = conversation?.internal ?? false; setInternal(internalRef.current);
           setNoteEmoji({}); setEditingNoteId(null); setDeletingNoteId(null);
           setTargetProject(''); setTargetQuery(''); setTargetProjectResults([]);
         }
         editorPreviewTargets.current.clear(); latestEditorPreview.current.clear(); uploadTargets.current.clear(); setEditorHtml({});
         activeIssueId.current = message.data.issue.id;
-        if (createPending.current?.projectId === message.data.issue.project_id && createPending.current.title === message.data.issue.title) {
-          createDrafts.current.delete(message.data.issue.project_id);
-          createPending.current = null;
-        }
         const submission = pendingSubmission.current;
-        if ((pendingAction.current === 'note' || pendingAction.current === 'thread') && submission?.body !== undefined) {
-          setComment((current) => current === submission.body ? '' : current);
-        }
-        if (pendingAction.current === 'reply' && pendingReplyDiscussion.current) {
-          const discussionId = pendingReplyDiscussion.current;
-          setReply((current) => { if (current[discussionId] !== submission?.body) return current; const next = { ...current }; delete next[discussionId]; return next; });
-        }
-        pendingReplyDiscussion.current = null;
         if (pendingAction.current === 'editNote' && editingNoteBodyRef.current === submission?.body) setEditingNoteId(null);
         pendingAction.current = null;
         pendingSubmission.current = null;
         const restoredConflict = conflictDraft.current !== null;
         const draft = conflictDraft.current ?? (preserveIssueDraft ? formRef.current : issueDrafts.current.get(message.data.issue.id) ?? null);
         conflictDraft.current = null;
-        pendingIssueSave.current = false;
-        submittedIssueForm.current = null;
+        formRef.current = draft ?? formFromIssue(message.data.issue, message.data.startDate);
+        modeRef.current = 'detail';
+        editingRef.current = !!draft;
         busyRef.current = false;
         const tasksStatus = message.data.sections?.tasks;
         const tasks = observeChildTasks(message.data.issue.id, message.data.tasks, tasksStatus === undefined || tasksStatus === 'ready');
         if (message.data.sections?.tasks === 'idle') loadedRelationKey.current = '';
-        setMode('detail'); setDetail({ ...message.data, tasks }); setProjects(message.data.projects); setOptions(message.data.options); setForm(draft ?? formFromIssue(message.data.issue, message.data.startDate));
+        setMode('detail'); setDetail({ ...message.data, tasks }); setProjects(message.data.projects); setOptions(message.data.options); setForm(formRef.current);
         setEditing(!!draft); setPreviewHtml('');
         if (restoredConflict) localFeedback('Latest GitLab issue loaded. Review your preserved draft before saving again.', message.operationId);
         else setError('');
@@ -1061,18 +1068,14 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
           else if (uploadTarget.startsWith('task:') && selectedTaskIdRef.current === uploadTarget.slice('task:'.length)) editChildTask({ description: append(taskDescriptionRef.current) });
         }
       } else if (message.type === 'error') {
-        createPending.current = null;
         pendingAction.current = null;
-        pendingReplyDiscussion.current = null;
         pendingSubmission.current = null;
-        pendingIssueSave.current = false;
-        submittedIssueForm.current = null;
         busyRef.current = false;
         if (message.message.includes('changed in GitLab')) conflictDraft.current = formRef.current;
         if (!message.notificationOnly) setError(message.message);
         setBusy(false);
       }
-      else if (message.type === 'cancelled') { pendingAction.current = null; pendingReplyDiscussion.current = null; pendingSubmission.current = null; busyRef.current = false; setBusy(false); }
+      else if (message.type === 'cancelled') { pendingAction.current = null; pendingSubmission.current = null; busyRef.current = false; setBusy(false); }
       else if (message.type === 'busy') { busyRef.current = message.value; setBusy(message.value); }
       else if (message.type === 'deleted') { busyRef.current = false; setMode('deleted'); setBusy(false); }
     };
@@ -1161,7 +1164,7 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
       {createProjectsPage && <div class="toolbar wrap" role="status"><span>{createProjectsLoading ? '正在載入專案…' : `已載入 ${createProjectsPage.items.length} 個專案${createProjectsPage.complete ? '' : '，尚有更多結果'}`}</span>{!createProjectsPage.complete && <button type="button" disabled={createProjectsLoading} onClick={() => loadCreationProjects(true)}>載入更多專案</button>}</div>}
       {searchLoading && <p role="status">正在搜尋相似 Issue…</p>}
       <IssueFields key={`create:${projectId}`} form={form} setForm={updateFormDraft} options={options} projectId={projectId} baseUrl={markdownBaseUrl} images={images} onImage={requestImage} templateEnabled startDateEnabled={startDateEnabled} onPreview={() => requestPreview(form.description)} onUpload={upload} onSearch={() => searchSimilar()} onSearchMore={() => { if (!searchLoading) searchSimilar(true); }} similarPage={similarPage} onTemplate={selectTemplate} onLoadOptions={(section, mode) => post({ type: 'loadFormOptions', projectId, section, mode })} similar={similar} previewHtml={previewHtml} onLink={openLink} editing={false} />
-      <div class="actions"><button class="primary" type="button" {...availabilityProps(noticeScope + '-create', createBlocked)} onClick={() => { if (!beginRequest({ type: 'create', projectId, input: createPayload(form) })) return; createDrafts.current.set(projectId, formRef.current); createPending.current = { projectId, title: form.title }; }}>建立 Issue</button></div><FeatureNotices id={noticeScope + '-create'} items={{ '建立 Issue': createBlocked }}>{createAvailability?.status === 'unknown' && projectId > 0 && !busy && <button type="button" onClick={() => beginRequest({ type: 'selectProject', projectId })}>重新檢查建立權限</button>}</FeatureNotices>
+      <div class="actions"><button class="primary" type="button" {...availabilityProps(noticeScope + '-create', createBlocked)} onClick={() => { beginRequest({ type: 'create', projectId, input: createPayload(formRef.current) }); }}>建立 Issue</button></div><FeatureNotices id={noticeScope + '-create'} items={{ '建立 Issue': createBlocked }}>{createAvailability?.status === 'unknown' && projectId > 0 && !busy && <button type="button" onClick={() => beginRequest({ type: 'selectProject', projectId })}>重新檢查建立權限</button>}</FeatureNotices>
     </section> : issue && detail && <>
       {!!detail.notices?.length && <div class="alert subtle" role="status"><strong>部分欄位未儲存</strong><ul>{detail.notices.map((notice) => <li>{notice}</li>)}</ul></div>}
       {detail.permissionNotice && <p class="subtle permission-notice" role="note">{detail.permissionNotice}</p>}
@@ -1171,7 +1174,7 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
       <Tabs prefix="issue-detail" sharedPanel label="Issue 工作區分頁" items={[[ 'content', '內容與討論' ], [ 'relations', '關聯與子工作' ], [ 'time', '工時' ]]} selected={detailTab} onChange={updateDetailTab} />
       <div class="layout" {...tabPanelProps('issue-detail', detailTab, true)}><div class="main-column">
         <section class="card issue-section" hidden={detailTab !== 'content'}><div class="section-head"><div><span class={`state ${issue.state}`}>{issue.state === 'closed' ? '已結案' : '未結案'}</span><span class="muted">{issue.references?.full ?? `#${issue.iid}`}</span></div><div class="toolbar"><button type="button" {...availabilityProps(noticeScope + '-content', contentBlockers['編輯需求／變更狀態'])} onClick={toggleIssueEditing}>{editing ? '取消編輯' : '編輯需求'}</button><button type="button" {...availabilityProps(noticeScope + '-content', contentBlockers['編輯需求／變更狀態'])} onClick={() => invoke(issue.state === 'opened' ? 'close' : 'reopen')}>{issue.state === 'opened' ? '結案 Issue' : '重新開啟'}</button></div></div>
-          {editing ? <><IssueFields form={form} setForm={updateFormDraft} options={options} projectId={issue.project_id} baseUrl={markdownBaseUrl} images={images} onImage={requestImage} templateEnabled={false} startDateEnabled={detail.canSetStartDate} startDateAvailability={detail.availability?.canSetStartDate} onPreview={() => requestPreview(form.description)} onUpload={upload} onSearch={() => undefined} onLoadOptions={(section, mode) => post({ type: 'loadFormOptions', projectId: issue.project_id, section, mode })} similar={[]} previewHtml={previewHtml} onLink={openLink} editing /><div class="actions"><button class="primary" {...availabilityProps(noticeScope + '-content', contentBlockers['儲存變更'])} onClick={() => { if (!beginRequest({ type: 'update', issueId: issue.id, expectedUpdatedAt: issue.updated_at, input: updatePayload(form) })) return; pendingIssueSave.current = true; submittedIssueForm.current = formRef.current; }}>儲存變更</button></div></> : <><div class="description">{issue.description ? previewHtml ? <Markdown html={previewHtml} baseUrl={markdownBaseUrl} images={images} onImage={requestImage} onLink={openLink} /> : <pre class="note-body">{issue.description}</pre> : <p class="muted">尚未提供描述。</p>}</div><p class="muted small">建立於 {issue.created_at ? new Date(issue.created_at).toLocaleString() : '—'} · 更新於 {issue.updated_at ? new Date(issue.updated_at).toLocaleString() : '—'}</p></>}
+          {editing ? <><IssueFields form={form} setForm={updateFormDraft} options={options} projectId={issue.project_id} baseUrl={markdownBaseUrl} images={images} onImage={requestImage} templateEnabled={false} startDateEnabled={detail.canSetStartDate} startDateAvailability={detail.availability?.canSetStartDate} onPreview={() => requestPreview(form.description)} onUpload={upload} onSearch={() => undefined} onLoadOptions={(section, mode) => post({ type: 'loadFormOptions', projectId: issue.project_id, section, mode })} similar={[]} previewHtml={previewHtml} onLink={openLink} editing /><div class="actions"><button class="primary" {...availabilityProps(noticeScope + '-content', contentBlockers['儲存變更'])} onClick={() => { beginRequest({ type: 'update', issueId: issue.id, expectedUpdatedAt: issue.updated_at, input: updatePayload(formRef.current) }); }}>儲存變更</button></div></> : <><div class="description">{issue.description ? previewHtml ? <Markdown html={previewHtml} baseUrl={markdownBaseUrl} images={images} onImage={requestImage} onLink={openLink} /> : <pre class="note-body">{issue.description}</pre> : <p class="muted">尚未提供描述。</p>}</div><p class="muted small">建立於 {issue.created_at ? new Date(issue.created_at).toLocaleString() : '—'} · 更新於 {issue.updated_at ? new Date(issue.updated_at).toLocaleString() : '—'}</p></>}
           {!editing && <div class="toolbar wrap"><button class="quiet small" type="button" {...availabilityProps(noticeScope + '-content', contentBlockers['複製描述'])} aria-label="複製 Issue 描述" onClick={() => postReplyRequest({ type: 'copyDescription', requestId: `copy-description-${issue.id}-${stamp()}`, issueId: issue.id })}>複製描述</button></div>}
         </section>
         <FeatureNotices id={noticeScope + '-content'} items={detailTab === 'content' ? contentBlockers : {}}><button type="button" disabled={busy} onClick={() => post({ type: 'refresh' })}>重新檢查</button></FeatureNotices>
@@ -1190,11 +1193,11 @@ export function IssueView({ active = true, onBack, snapshot, navigation, actions
               })}{!detail.noteReactions[note.id]?.length && <span class="muted">尚無表情。</span>}<input aria-label={`留言表情 ${note.id}`} value={noteEmoji[note.id] ?? ''} onInput={(event) => setNoteEmoji((current) => ({ ...current, [note.id]: event.currentTarget.value }))} /><button disabled={!noteEmoji[note.id]?.trim() || busy} onClick={() => invoke('reactNote', { noteId: note.id, name: noteEmoji[note.id].trim() })}>回應留言</button></div></ReactionDemand>}
               {deletingNoteId === note.id && <div class="toolbar alert"><span>要永久刪除此留言嗎？</span><button class="danger" disabled={busy} onClick={() => { invoke('deleteNote', { discussionId: discussion.id, noteId: note.id }); setDeletingNoteId(null); }}>刪除</button><button onClick={() => setDeletingNoteId(null)}>取消</button></div>}
             </div>)}
-            {detail.canComment && !discussion.notes[0]?.system && <div class="reply-row"><textarea aria-label="回覆內容" rows={3} placeholder="回覆這則討論" value={reply[discussion.id] ?? ''} onInput={(event) => updateReplyDraft({ ...replyRef.current, [discussion.id]: event.currentTarget.value })} /><div class="toolbar wrap"><button type="button" disabled={!reply[discussion.id]?.trim()} onClick={() => previewEditor(`reply:${discussion.id}`, reply[discussion.id] ?? '')}>預覽 Markdown</button><button type="button" onClick={() => upload(`reply:${discussion.id}`)}>上傳附件</button><button type="button" disabled={!reply[discussion.id]?.trim() || busy} onClick={() => invoke('reply', { discussionId: discussion.id, body: reply[discussion.id] })}>送出回覆</button></div>{editorHtml[`reply:${discussion.id}`] && <Markdown html={editorHtml[`reply:${discussion.id}`]} baseUrl={markdownBaseUrl} images={images} onImage={requestImage} onLink={openLink} />}</div>}
+            {detail.canComment && !discussion.notes[0]?.system && <div class="reply-row"><textarea aria-label="回覆內容" rows={3} placeholder="回覆這則討論" value={reply[discussion.id] ?? ''} onInput={(event) => updateReplyDraft({ ...replyRef.current, [discussion.id]: event.currentTarget.value })} /><div class="toolbar wrap"><button type="button" disabled={!reply[discussion.id]?.trim()} onClick={() => previewEditor(`reply:${discussion.id}`, reply[discussion.id] ?? '')}>預覽 Markdown</button><button type="button" onClick={() => upload(`reply:${discussion.id}`)}>上傳附件</button><button type="button" disabled={!reply[discussion.id]?.trim() || busy} onClick={() => invoke('reply', { discussionId: discussion.id, body: replyRef.current[discussion.id] })}>送出回覆</button></div>{editorHtml[`reply:${discussion.id}`] && <Markdown html={editorHtml[`reply:${discussion.id}`]} baseUrl={markdownBaseUrl} images={images} onImage={requestImage} onLink={openLink} />}</div>}
           </div>)}
           {!detail.canComment && <div class="toolbar wrap"><button {...availabilityProps(noticeScope + '-comment', commentBlocked)}>送出留言</button><button {...availabilityProps(noticeScope + '-comment', commentBlockers['開始討論'])}>開始討論</button></div>}{detail.canComment && <><label class="field"><span>新增留言或討論（GitLab quick actions 會送至 GitLab）</span><textarea rows={5} value={comment} onInput={(event) => updateCommentDraft(event.currentTarget.value)} /></label>
           <label class="check"><input type="checkbox" {...availabilityProps(noticeScope + '-comment', commentBlockers['內部留言'])} checked={internal} onChange={(event) => updateInternalDraft(event.currentTarget.checked)} /> 內部留言</label>
-          <div class="toolbar wrap"><button disabled={!comment.trim()} onClick={() => previewEditor('comment', comment)}>預覽 Markdown</button><button onClick={() => upload('comment')}>上傳附件</button><button class="primary" {...availabilityProps(noticeScope + '-comment', commentBlockers['送出留言'])} onClick={() => invoke('note', { body: comment, internal })}>送出留言</button><button {...availabilityProps(noticeScope + '-comment', commentBlockers['開始討論'])} onClick={() => invoke('thread', { body: comment, internal })}>開始討論</button></div>{internal && <p class="muted small">此 GitLab 執行個體的內部留言無法建立討論串。</p>}{editorHtml.comment && <Markdown html={editorHtml.comment} baseUrl={markdownBaseUrl} images={images} onImage={requestImage} onLink={openLink} />}</>}
+          <div class="toolbar wrap"><button disabled={!comment.trim()} onClick={() => previewEditor('comment', comment)}>預覽 Markdown</button><button onClick={() => upload('comment')}>上傳附件</button><button class="primary" {...availabilityProps(noticeScope + '-comment', commentBlockers['送出留言'])} onClick={() => invoke('note', { body: commentRef.current, internal: internalRef.current })}>送出留言</button><button {...availabilityProps(noticeScope + '-comment', commentBlockers['開始討論'])} onClick={() => invoke('thread', { body: commentRef.current, internal: internalRef.current })}>開始討論</button></div>{internal && <p class="muted small">此 GitLab 執行個體的內部留言無法建立討論串。</p>}{editorHtml.comment && <Markdown html={editorHtml.comment} baseUrl={markdownBaseUrl} images={images} onImage={requestImage} onLink={openLink} />}</>}
         </section>
         {detailTab === 'content' && <FeatureNotices id={noticeScope + '-comment'} items={commentBlockers} />}
         <section class="card issue-section" hidden={detailTab !== 'relations'}><h2>子工作 <span class="muted small">{detail.tasks.length}</span></h2>

@@ -36,6 +36,8 @@ export interface WorkspaceSectionState { status: 'idle' | 'loading' | 'ready' | 
 
 /** These identities have different formats and must not be used interchangeably. */
 export type ConnectedScope = string & { readonly __connectedScope: unique symbol };
+export const ISSUE_DRAFT_EDITOR = 'issue';
+export const mergeRequestDraftEditor = (projectId: number, iid: number): string => `mr:${projectId}:${iid}`;
 export type LoadedWorkspaceIdentity = string & { readonly __loadedWorkspaceIdentity: unique symbol };
 
 export type IssueNavigation =
@@ -272,6 +274,7 @@ export interface CloneOperationState {
 export type OperationRecoveryMetadata = Pick<WorkspaceOperationState, 'requestId' | 'resourceKey' | 'action' | 'label' | 'correlationId' | 'lockKey' | 'kind'>;
 
 export type WorkspaceRequest = (NotificationRequest
+  | import('./editorDraftProtocol').EditorDraftRequest
   | { type: 'runCodexCli'; source: import('../codex/cliProtocol').CodexCliSource }
   | { type: 'resetCodexCliRun'; runId: string }
   | { type: 'showCodexCliTerminal'; runId: string }
@@ -366,10 +369,11 @@ export type WorkspaceRequest = (NotificationRequest
   | { type: 'selectWorkflowKitInstallRoot' }
   | { type: 'resetWorkflowKitInstallRoot' }
   | { type: 'installWorkflowKit'; releaseId: string }
-) & { projectRevision?: string; operationId?: string; operationScope?: string; hostSessionId?: string; scopeEpoch?: number }
+) & { projectRevision?: string; operationId?: string; operationScope?: string; hostSessionId?: string; scopeEpoch?: number; editorDraftWrite?: boolean }
   & import('./uiIntentProtocol').UiIntentMetadata;
 
 export type WorkspaceResponse =
+  | import('./editorDraftProtocol').EditorDraftResult
   | import('./uiIntentProtocol').UiIntentResult
   | import('./uiIntentProtocol').HostNavigation
   | { type: 'requestWorkspaceReady' }

@@ -4,16 +4,19 @@ import { workflowNavigation } from '../workspace/workflowNavigation';
 import { Tabs, tabPanelProps } from './Tabs';
 import { compareVersions } from '../workspace/workflowKitVersion';
 import { render, type ComponentChildren } from 'preact';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { GitLabIssue, GitLabMergeRequest, GitLabProject } from '../api/types';
 import type { IssueFormOptions, IssueRelationAction, IssueRelationsData } from '../issues/protocol';
 import type { AnalysisIntent, IssueDraftBundle, IssueNavigation, ToolSource, CloneOperationState, WorkspaceMode, WorkspaceRequest, WorkspaceResponse, WorkspaceSection, WorkspaceSectionState, WorkspaceSnapshot, WorkspaceTimerEntry } from '../workspace/workspaceProtocol';
-import { createActionController, createUiSelectionIntents, initializeWorkspaceCore, normalizeWorkspaceMode, projectSelection, selectIssueGraphIndices, skillGuide, SnapshotReceiver, type UiSelectionIntents } from './workspaceCore';
+import { createActionController, createUiSelectionIntents, initializeWorkspaceCore, IssueGraphSelectionIndex, normalizeWorkspaceMode, projectSelection, skillGuide, SnapshotReceiver, type UiSelectionIntents } from './workspaceCore';
 import type { TimeEdit } from './issue-workflow';
 import type { GraphCamera, GraphPosition } from './IssueGraph';
-import { applyIssueGraphPatch, issueGraphNodeKey, selectIssueGraph } from '../workspace/issueGraph';
+import { applyIssueGraphPatch, issueGraphNodeKey, selectIssueGraph, type IssueGraphSnapshot } from '../workspace/issueGraph';
 import { VirtualRows } from './VirtualRows';
-import { IssueView, type IssueEditorDraftState } from './main';
+import { IssueView } from './main';
+import { ISSUE_DRAFT_EDITOR, mergeRequestDraftEditor } from '../workspace/workspaceProtocol';
+import type { MergeRequestEditorDraft } from '../workspace/editorDraftProtocol';
+import { useEditorDraft } from './editorDraft';
 import { restoreManualTimeState, type ManualTimeDraft } from './dashboardState';
 import type { WikiGuideInputValues } from './codebaseWikiGuideData';
 import { legacyWikiInputs, restoreSkillGuideState, type SkillGuideState } from './skillsGuideData';
@@ -63,9 +66,7 @@ interface SavedState {
   gitUi?: GitPanelUiState;
   issueNavigation?: IssueNavigation | null;
   reviewerTab?: 'changes' | 'discussion' | 'report';
-  mrReplyDrafts?: Record<string, string>;
   mrExpandedFiles?: Record<string, string[]>;
-  issueEditorDrafts?: Record<string, IssueEditorDraftState>;
   mode: WorkspaceMode;
   projectSource?: 'gitlab' | 'local';
   filters: Partial<Record<WorkspaceMode, string>>;
@@ -186,9 +187,9 @@ let requestProjectSource: 'gitlab' | 'local' = initial?.projectSource ?? 'gitlab
 const projectRequests = new Set(['selectProjectFolder', 'selectProjectRoot', 'resetProjectRoot', 'clone', 'syncRepos', 'openLocalWorkspace', 'installWorkflowKit']);
 const actions = createActionController(message => vscode.postMessage({ ...message,
   ...(projectRequests.has(message.type) && projectRevision ? { projectRevision } : {}) }));
-function post(message: WorkspaceRequest): DispatchResult {
+function post(message: WorkspaceRequest, beforeSend?: (operation: WorkspaceOperationState) => void): DispatchResult {
   const request = message.type === 'refresh' ? { ...message, mode: requestMode, projectSource: requestProjectSource } : message;
-  return dispatchWithFeedback(actions, request, { publish: notice => vscode.postMessage(notice), onBlocked: message => window.dispatchEvent(new CustomEvent('workspaceActionBlocked', { detail: { message, mode: requestMode, scope: effectiveOperationScope(request, { scopeRevision: operationScope, localOperationScope }), action: request.type } })) });
+  return dispatchWithFeedback(actions, request, { beforeSend, publish: notice => vscode.postMessage(notice), onBlocked: message => window.dispatchEvent(new CustomEvent('workspaceActionBlocked', { detail: { message, mode: requestMode, scope: effectiveOperationScope(request, { scopeRevision: operationScope, localOperationScope }), action: request.type } })) });
 }
 
 function issueKey(projectId: number, iid: number): string { return `${projectId}#${iid}`; }
@@ -396,7 +397,6 @@ function App() {
   const bmadUiRef = useRef(bmadUiByRoot); bmadUiRef.current = bmadUiByRoot;
   const bmadBoundRoot = useRef<string>();
   const unresolvedBmadEdits = useRef<ExplicitStateEdits>({});
-  const issueEditorDrafts = useRef<Record<string, IssueEditorDraftState>>(initial?.issueEditorDrafts ?? {});
   const [mode, setMode] = useState<WorkspaceMode>(normalizeWorkspaceMode(initial?.mode));
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -449,7 +449,6 @@ function App() {
   const [reviewFilter, setReviewFilter] = useState<'all' | 'reviewer' | 'assigned'>(initialScopedState?.reviewFilter ?? initial?.reviewFilter ?? 'all');
   const unresolvedReviewFilter = useRef<UiIntentValues['mergeRequestFilter']>();
   const [reviewerTab, setReviewerTab] = useState<'changes' | 'discussion' | 'report'>(initial?.reviewerTab ?? 'changes');
-  const [mrReplyDrafts, setMrReplyDrafts] = useState<Record<string, string>>(initial?.mrReplyDrafts ?? {});
   const [mrExpandedFiles, setMrExpandedFiles] = useState<Record<string, string[]>>(initial?.mrExpandedFiles ?? {});
   const [toolDrawer, setToolDrawer] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'tools' | 'accounts'>('tools');
@@ -611,25 +610,6 @@ function App() {
   const unresolvedScopedEdits = useRef<ExplicitStateEdits>({});
   const saveStatePatch = (patch: Partial<SavedState>): void => vscode.setState({ ...emptySaved(), ...vscode.getState(), ...patch });
   const updateReviewerTab = (tab: NonNullable<SavedState['reviewerTab']>): void => { saveStatePatch({ reviewerTab: tab }); setReviewerTab(tab); };
-  const updateIssueDrafts = (scope: string, state: IssueEditorDraftState): void => {
-    const current = issueEditorDrafts.current;
-    if (current[scope] === state) return;
-    issueEditorDrafts.current = { ...current, [scope]: state };
-    // Keep the last input durable without re-rendering every workspace panel.
-    saveStatePatch({ issueEditorDrafts: issueEditorDrafts.current });
-  };
-  const updateMrReplyDraft = (key: string, value: string): void => {
-    setMrReplyDrafts(current => { const next = { ...current, [key]: value }; saveStatePatch({ mrReplyDrafts: next }); return next; });
-  };
-  const updateMrNoteDraft = (key: string, text: string): void => {
-    setReports(current => {
-      const next = { ...current, [key]: { text } };
-      const saved = vscode.getState();
-      const scope = scopeRef.current;
-      saveStatePatch({ reports: next, ...(scope ? { scopedData: { ...savedScopesRef.current, ...saved?.scopedData, [scope]: { ...currentScopeStateRef.current, reports: next } } } : {}) });
-      return next;
-    });
-  };
   const projectsRef = useRef<GitLabProject[]>([]);
 
   useEffect(() => {
@@ -1029,7 +1009,7 @@ function App() {
 
   useEffect(() => {
     const state: SavedState = {
-      ...vscode.getState(), issueNavigation, reviewerTab, mrReplyDrafts, mrExpandedFiles,
+      ...vscode.getState(), issueNavigation, reviewerTab, mrExpandedFiles,
       bmadUiByRoot,
       version: 3, scopeKey: scopeRef.current, scopedData: { ...savedScopesRef.current, ...(scopeRef.current ? { [scopeRef.current]: scopedState } : {}) }, appliedCloneOperationIds,
       instanceUserScope: snapshot?.instanceUserScope,
@@ -1041,10 +1021,10 @@ function App() {
       mode, projectSource: projectTab, filters, selectedIds, selectedProjectIds, analysisProjectIds, issueBoardId, developerView, graphBoardId, graphCamera, graphNodePositions, graphAnimationEnabled, selectedGraphNodeId, issueProjectFilter, issueLabelFilter, issueMilestoneFilter, reviewFilter, analysisIntent: intent, requirement, importText,
       importedBundle: bundle, draftChecked, issueDetailSearch, draftAssignees: initial?.draftAssignees ?? {}, draftMilestones: initial?.draftMilestones ?? {},
       draftLabels: initial?.draftLabels ?? {}, draftChoices, reports, workflowKitSource, recoveredBundle,
-      manualTimes, recoveredManualTime, timeEdits, issueEditorDrafts: issueEditorDrafts.current
+      manualTimes, recoveredManualTime, timeEdits
     };
     vscode.setState(state);
-  }, [bmadUiByRoot, mode, projectTab, filters, selectedIds, selectedProjectIds, appliedCloneOperationIds, analysisProjectIds, issueBoardId, developerView, graphBoardId, graphCamera, graphNodePositions, graphAnimationEnabled, selectedGraphNodeId, issueDetailSearch, issueProjectFilter, issueLabelFilter, issueMilestoneFilter, reviewFilter, intent, requirement, importText, bundle, recoveredBundle, draftChecked, draftChoices, reports, workflowKitSource, manualTimes, recoveredManualTime, timeEdits, skillsGuide, snapshot?.workflowKitSource, issueNavigation, reviewerTab, mrReplyDrafts, mrExpandedFiles]);
+  }, [bmadUiByRoot, mode, projectTab, filters, selectedIds, selectedProjectIds, appliedCloneOperationIds, analysisProjectIds, issueBoardId, developerView, graphBoardId, graphCamera, graphNodePositions, graphAnimationEnabled, selectedGraphNodeId, issueDetailSearch, issueProjectFilter, issueLabelFilter, issueMilestoneFilter, reviewFilter, intent, requirement, importText, bundle, recoveredBundle, draftChecked, draftChoices, reports, workflowKitSource, manualTimes, recoveredManualTime, timeEdits, skillsGuide, snapshot?.workflowKitSource, issueNavigation, reviewerTab, mrExpandedFiles]);
 
   useEffect(() => {
     if (toolDrawer && settingsSection === 'tools') post({ type: 'refreshWorkflowKit' });
@@ -1110,9 +1090,64 @@ function App() {
     selectedMr?.sections?.diffs?.status, selectedMr?.sections?.discussions?.status, selectedMr?.sections?.diffs?.refreshing, selectedMr?.sections?.discussions?.refreshing]);
   const currentSha = selectedMr?.sourceSha ?? mr?.diff_refs?.head_sha ?? mr?.sha ?? '';
   const currentMrKey = mr ? mrKey(mr.project_id, mr.iid) : '';
-  const mrNoteKey = 'note:' + currentMrKey;
-  const savedMrDraft = reports[mrNoteKey] ?? reports[currentMrKey];
-  const currentMrNote = savedMrDraft?.taskId ? '' : savedMrDraft?.text ?? '';
+  const draftScope = snapshot?.connectedScope && { connectedScope: snapshot.connectedScope, epoch: snapshot.scopeEpoch ?? 0 };
+  const issueDraft = useEditorDraft(draftScope ? { ...draftScope, editor: ISSUE_DRAFT_EDITOR } : undefined,
+    !!issueNavigation && mode === 'developer', message => vscode.postMessage(message));
+  const issueDraftData = issueDraft.current();
+  const mrEditor = mr && mergeRequestDraftEditor(mr.project_id, mr.iid);
+  const mrDraft = useEditorDraft(draftScope && mrEditor ? { ...draftScope, editor: mrEditor } : undefined,
+    mode === 'reviewer' && !issueNavigation && (reviewerTab === 'report' || reviewerTab === 'discussion'), message => vscode.postMessage(message));
+  const getMrDraft = (): MergeRequestEditorDraft => {
+    const stored = mrDraft.current();
+    return stored?.kind === 'mr' ? stored.value : { note: '', replies: {}, versions: {}, pending: {} };
+  };
+  const currentMrNote = getMrDraft().note;
+  const updateMrDraft = (text: string, discussionId?: string): void => {
+    const value = getMrDraft(), field = discussionId ? 'reply:' + discussionId : 'note';
+    const versions = { ...value.versions, [field]: crypto.randomUUID() };
+    mrDraft.save({ kind: 'mr', value: discussionId
+      ? { ...value, replies: { ...value.replies, [discussionId]: text }, versions } : { ...value, note: text, versions } });
+  };
+  const publishMrDraft = (request: Extract<WorkspaceRequest, { type: 'postMergeRequestNote' | 'replyMergeRequest' }>) => {
+    const field = request.type === 'replyMergeRequest' ? 'reply:' + request.discussionId : 'note';
+    const submitted = getMrDraft();
+    const body = request.type === 'replyMergeRequest' ? submitted.replies[request.discussionId] : submitted.note;
+    const version = submitted.versions[field];
+    return post({ ...request, body: body?.trim() ?? '', editorDraftWrite: true }, operation => {
+      if (!version) throw new Error('請先輸入要發布的內容。');
+      mrDraft.save({ kind: 'mr', value: { ...submitted, pending: { ...submitted.pending, [operation.requestId]: { field, version } } } }, operation.requestId);
+    });
+  };
+  useEffect(() => {
+    if (!mrDraft.ready || !mrEditor) return;
+    const restored: string[] = [];
+    for (const [id, entry] of Object.entries(getMrDraft().pending)) {
+      if (actions.get(id)) continue;
+      actions.restorePending({ requestId: id, resourceKey: mrEditor,
+        action: entry.field === 'note' ? 'postMergeRequestNote' : 'replyMergeRequest', label: '核對 MR 留言' });
+      restored.push(id);
+    }
+    const settle = () => {
+      const value = getMrDraft();
+      let note = value.note;
+      const replies = { ...value.replies }, pending = { ...value.pending };
+      let changed = false;
+      for (const [id, entry] of Object.entries(pending)) {
+        const outcome = actions.get(id);
+        if (!outcome || isActiveOperation(outcome) || !outcome.effect || outcome.effect === 'unknown') continue;
+        delete pending[id]; changed = true;
+        if (outcome.effect === 'applied' && value.versions[entry.field] === entry.version) {
+          if (entry.field === 'note') note = '';
+          else delete replies[entry.field.slice('reply:'.length)];
+        }
+      }
+      if (changed) mrDraft.save({ kind: 'mr', value: { ...value, note, replies, pending } });
+    };
+    const subscription = actions.subscribe(settle);
+    settle();
+    if (restored.length) actions.dispatch({ type: 'reconcileOperations', pendingIds: restored });
+    return subscription;
+  }, [mrDraft.key, mrDraft.ready]);
   const issueLabels = useMemo(() => [...new Set(issues.flatMap((issue) => issue.labels ?? []))].sort((a, b) => a.localeCompare(b)), [issues]);
   const issueBoards = snapshot?.groupIssueBoards ?? [];
   const issueBoardNameCounts = useMemo(() => {
@@ -1150,17 +1185,45 @@ function App() {
     filterText('developer', `${issue.title} ${projectById.get(issue.project_id)?.path_with_namespace ?? ''} #${issue.iid} ${(issue.labels ?? []).join(' ')}`);
   const visibleIssues = useMemo(() => issues.filter((issue) => (issueBoardId === 'all' || issueBoardContentKnown && issueBoardIssueIds.has(issue.id)) && matchesSharedIssueFilters(issue)),
     [issues, issueBoardId, issueBoardContentKnown, issueBoardIssueIds, issueProjectFilter, issueLabelFilter, issueMilestoneFilter, filters.developer, projectById]);
-  const matchingGraphRootIds = useMemo(() => new Set(issues.filter(matchesSharedIssueFilters).map((issue) =>
-    issueGraphNodeKey(issue.project_id, projectById.get(issue.project_id)?.path_with_namespace ?? '', issue.iid))),
-    [issues, issueProjectFilter, issueLabelFilter, issueMilestoneFilter, filters.developer, projectById]);
   const issueGraphSnapshot = snapshot && snapshot.issueGraph?.connectedScope === snapshot.connectedScope ? snapshot.issueGraph : undefined;
+  const graphScope = mode === 'developer' && developerView === 'graph' ? issueGraphSnapshot?.connectedScope : undefined;
+  const activeGraph = graphScope !== undefined && !issueNavigation ? issueGraphSnapshot : undefined;
+  const graphNodes = activeGraph?.nodes;
+  const graphEdges = activeGraph?.edges;
+  const [graphBinding, setGraphBinding] = useState<Pick<IssueGraphSnapshot, 'connectedScope' | 'nodes' | 'edges'> & { index: IssueGraphSelectionIndex }>();
+  useLayoutEffect(() => {
+    if (graphScope === undefined || !graphNodes || !graphEdges) {
+      setGraphBinding(undefined);
+      return;
+    }
+    const index = new IssueGraphSelectionIndex(graphNodes, graphEdges);
+    setGraphBinding({ connectedScope: graphScope, nodes: graphNodes, edges: graphEdges, index });
+    return () => index.free();
+  }, [graphScope, graphNodes, graphEdges]);
+  const graphIndex = graphBinding && graphBinding.connectedScope === graphScope && graphBinding.nodes === graphNodes && graphBinding.edges === graphEdges
+    ? graphBinding.index : undefined;
+  const matchingGraphRootIds = useMemo(() => new Set(graphIndex ? issues.filter(matchesSharedIssueFilters).map((issue) =>
+    issueGraphNodeKey(issue.project_id, projectById.get(issue.project_id)?.path_with_namespace ?? '', issue.iid)) : []),
+    [graphIndex, issues, issueProjectFilter, issueLabelFilter, issueMilestoneFilter, filters.developer, projectById]);
   const effectiveGraphBoardId = graphBoardId;
-  const graphSelection = useMemo(() => issueGraphSnapshot
-    ? selectIssueGraph(issueGraphSnapshot, matchingGraphRootIds, effectiveGraphBoardId, selectIssueGraphIndices)
-    : { nodes: [], edges: [], rootCount: 0 }, [issueGraphSnapshot, matchingGraphRootIds, effectiveGraphBoardId]);
-  const selectedGraphNode = graphSelection.nodes.find((node) => node.id === selectedGraphNodeId);
-  const graphMatchingRoots = useMemo(() => new Set(issueGraphSnapshot?.nodes.filter((node) => node.isRoot && matchingGraphRootIds.has(node.id) &&
-    (effectiveGraphBoardId === 'all' || node.boardIds.includes(effectiveGraphBoardId))).map((node) => node.id) ?? []), [issueGraphSnapshot?.nodes, matchingGraphRootIds, effectiveGraphBoardId]);
+  const lastGraphDisplay = useRef<{ connectedScope: string; selection: ReturnType<typeof selectIssueGraph>; matchingRoots: Set<string> }>();
+  const graphDisplay = useMemo(() => {
+    if (graphScope === undefined) return undefined;
+    if (!graphIndex || !graphNodes || !graphEdges) {
+      // Keep the view mounted while a same-Group index is replaced or the Issue detail covers it.
+      const previous = lastGraphDisplay.current;
+      return previous?.connectedScope === graphScope ? previous : undefined;
+    }
+    return {
+      connectedScope: graphScope,
+      selection: selectIssueGraph({ nodes: graphNodes, edges: graphEdges }, matchingGraphRootIds, effectiveGraphBoardId,
+        (_nodes, _edges, matching, board) => graphIndex.select(matching, board)),
+      matchingRoots: new Set(graphNodes.filter((node) => node.isRoot && matchingGraphRootIds.has(node.id) &&
+        (effectiveGraphBoardId === 'all' || node.boardIds.includes(effectiveGraphBoardId))).map((node) => node.id))
+    };
+  }, [graphScope, graphIndex, graphNodes, graphEdges, matchingGraphRootIds, effectiveGraphBoardId]);
+  useLayoutEffect(() => { lastGraphDisplay.current = graphDisplay; }, [graphDisplay]);
+  const selectedGraphNode = graphDisplay?.selection.nodes.find((node) => node.id === selectedGraphNodeId);
 
   function sendGraphRelationRequest(action?: IssueRelationAction): void {
     const connectedScope = snapshot?.connectedScope;
@@ -1365,12 +1428,15 @@ function App() {
           {snapshot.sections?.milestones?.status === 'ready' && <WorkspaceSectionNotice section="milestones" label="Milestone" status={snapshot.sections.milestones} onRetry={() => ensureFilterOptions('milestones')} />}
           {developerView === 'graph' && <WorkspaceSectionNotice section="graph" label="Issue 圖譜" status={snapshot.sections?.graph} onRetry={retryIssueGraph} />}
         </>}
-        {snapshot.connectedScope && mode === 'reviewer' && <WorkspaceSectionNotice section="mergeRequests" label="待審查 MR" status={snapshot.sections?.mergeRequests} onRetry={() => post({ type: 'retryWorkspaceSection', section: 'mergeRequests', connectedScope: snapshot.connectedScope! })} />}        <div ref={issueVisual} class="issue-embed" key={snapshot.instanceUserScope ?? 'disconnected'} hidden={!issueNavigation}>
-          <IssueView active={!!issueNavigation && mode === 'developer'} actions={actions} snapshot={snapshot} navigation={issueNavigation ?? undefined} relationResponses={issueRelationResponses} issueSearch={issueDetailSearch} onIssueSearchChange={setIssueDetailSearch} draftState={snapshot.instanceUserScope ? issueEditorDrafts.current[snapshot.instanceUserScope] : undefined} onDraftStateChange={state => {
-            const scope = snapshot.instanceUserScope;
-            if (scope) updateIssueDrafts(scope, state);
-          }} onBack={closeIssue} onWorkspaceRequest={(request) => post({ type: 'issueRequest', request, revision: issueNavigationRef.current?.revision })} onWorkspaceAction={request => { if (request.type === 'openRelatedMergeRequest' && issueNavigation?.mode === 'detail') setRelatedIssueReturn(issueNavigation); return post(request); }}
+        {snapshot.connectedScope && mode === 'reviewer' && <WorkspaceSectionNotice section="mergeRequests" label="待審查 MR" status={snapshot.sections?.mergeRequests} onRetry={() => post({ type: 'retryWorkspaceSection', section: 'mergeRequests', connectedScope: snapshot.connectedScope! })} />}
+        <div ref={issueVisual} class="issue-embed" key={issueDraft.key ?? 'disconnected'} hidden={!issueNavigation}>
+          <DraftStatus draft={issueDraft} />
+          {issueDraft.ready ? <IssueView active={!!issueNavigation && mode === 'developer'} actions={actions} snapshot={snapshot} navigation={issueNavigation ?? undefined} relationResponses={issueRelationResponses} issueSearch={issueDetailSearch} onIssueSearchChange={setIssueDetailSearch}
+            durableDrafts draftState={issueDraftData?.kind === 'issue' ? issueDraftData.value : undefined}
+            onDraftStateChange={(value, id) => issueDraft.save({ kind: 'issue', value }, id)}
+            onBack={closeIssue} onWorkspaceRequest={(request) => post({ type: 'issueRequest', request, revision: issueNavigationRef.current?.revision })} onWorkspaceAction={request => { if (request.type === 'openRelatedMergeRequest' && issueNavigation?.mode === 'detail') setRelatedIssueReturn(issueNavigation); return post(request); }}
             onOpenSettings={() => setToolDrawer(true)} manualTime={manualTime} onManualTimeChange={setManualTime} recoveredManualTime={recoveredManualTime} onRecoverManualTime={recoverManualTime} timeEdits={timeEdits} onTimeEdit={(id, edit) => setTimeEdits((current) => ({ ...current, [id]: edit }))} />
+            : issueNavigation && <button type="button" class="quiet" onClick={closeIssue}>返回</button>}
         </div>
         <div ref={workspaceVisual} class="workspace-tasks" hidden={!!issueNavigation}>
         {(mode === 'sa' || mode === 'bmad') && <CodexCliRuns
@@ -1538,10 +1604,10 @@ function App() {
                   {issueGraphSnapshot.status === 'loading' && <button class="quiet small" type="button" onClick={() => post({ type: 'loadIssueGraph', connectedScope: snapshot.connectedScope!, cancel: true })}>取消本批載入</button>}
                 </div>}
                 {issueGraphSnapshot && issueGraphSnapshot.errors.length > 0 && <div class="graph-load-message warning" role="alert"><div class="graph-load-content"><span>{issueGraphSnapshot.errors.length} 項圖譜資料未能完整載入，已保留可用節點與連線。</span><details class="graph-load-errors"><summary>查看失敗原因</summary><ul>{issueGraphSnapshot.errors.map((error) => <li key={error}>{error}</li>)}</ul></details></div><button class="quiet small" type="button" disabled={issueGraphSnapshot.status === 'loading'} onClick={retryIssueGraph}>重試</button></div>}
-                {!issueGraphSnapshot ? <div class="graph-loading-placeholder" role="status">正在準備 Issue 圖譜…</div> : <IssueGraphView
+                {!issueGraphSnapshot || !graphDisplay ? <div class="graph-loading-placeholder" role="status">正在準備 Issue 圖譜…</div> : <IssueGraphView
                   key={snapshot.connectedScope ?? 'disconnected'}
-                  nodes={graphSelection.nodes} edges={graphSelection.edges} boards={issueBoards} boardStatuses={issueGraphSnapshot.boardStatus} boardLoadError={snapshot.groupIssueBoardsError} projects={projects}
-                  matchingRoots={graphMatchingRoots} selectedId={selectedGraphNodeId}
+                  nodes={graphDisplay.selection.nodes} edges={graphDisplay.selection.edges} boards={issueBoards} boardStatuses={issueGraphSnapshot.boardStatus} boardLoadError={snapshot.groupIssueBoardsError} projects={projects}
+                  matchingRoots={graphDisplay.matchingRoots} selectedId={selectedGraphNodeId}
                   initialPositions={graphNodePositions} initialCamera={graphCamera} animationEnabled={graphAnimationEnabled} active={!issueNavigation}
                   onAnimationEnabledChange={(enabled) => { if (scopeRef.current === snapshot.connectedScope) setGraphAnimationEnabled(enabled); }}
                   onPositionsChange={(positions) => { if (scopeRef.current === snapshot.connectedScope) setGraphNodePositions(positions); }}
@@ -1608,19 +1674,25 @@ function App() {
                 </section>
                 <section class="section-card" {...tabPanelProps('mr-detail', 'report')} hidden={reviewerTab !== 'report'}><h3>MR 留言</h3>
                   {currentMrNote.length > 50000 && <p class="warning" role="status">留言草稿超過 50,000 字。</p>}
-                  <label class="field">MR 留言草稿<textarea rows={8} value={currentMrNote} onInput={(event) => {
-                    const text = event.currentTarget.value;
-                    updateMrNoteDraft(mrNoteKey, text);
-                  }} placeholder="輸入留言內容" /></label>
+                  <DraftStatus draft={mrDraft} />
+                  <label class="field">MR 留言草稿<textarea rows={8} value={currentMrNote} disabled={!mrDraft.ready}
+                    onInput={event => updateMrDraft(event.currentTarget.value)} placeholder="輸入留言內容" /></label>
                   <div class="button-row">
-                    <button class="quiet" {...availabilityProps('mr-actions', mrBlockers['發布留言'])} type="button" onClick={() => post({ type: 'postMergeRequestNote', projectId: mr.project_id, iid: mr.iid, body: currentMrNote })}>發布留言</button>
+                    <button class="quiet" {...availabilityProps('mr-actions', mrBlockers['發布留言'])} type="button" onClick={() => publishMrDraft({ type: 'postMergeRequestNote', projectId: mr.project_id, iid: mr.iid, body: currentMrNote })}>發布留言</button>
                     <button class="secondary" {...availabilityProps('mr-actions', mrBlockers['核准'])} type="button" onClick={() => post({ type: 'approveMergeRequest', projectId: mr.project_id, iid: mr.iid, sha: currentSha })}>核准</button>
                     <button class="primary" {...availabilityProps('mr-actions', mrBlockers['合併 MR'])} type="button" onClick={() => post({ type: 'mergeMergeRequest', projectId: mr.project_id, iid: mr.iid, sha: currentSha })}>合併 MR</button>
                   </div>
 
 
                 </section>
-                <section class="section-card" {...tabPanelProps('mr-detail', 'discussion')} hidden={reviewerTab !== 'discussion'}><h3>討論串</h3><WorkspaceSectionNotice section="mergeRequests" label="MR 討論串" status={selectedMr.sections.discussions} onRetry={() => post({ type: 'loadMergeRequestSection', section: 'discussions', projectId: mr.project_id, iid: mr.iid })} />{selectedMr.sections.discussions.status === 'ready' && selectedMr.discussions.map((discussion) => <Discussion disabled={mrBusy} key={discussion.id} discussion={discussion} reply={mrReplyDrafts[snapshot.instanceUserScope + ':' + mr.project_id + ':' + mr.iid + ':' + discussion.id] ?? ''} onReplyChange={value => updateMrReplyDraft(snapshot.instanceUserScope + ':' + mr.project_id + ':' + mr.iid + ':' + discussion.id, value)} onReply={(body) => post({ type: 'replyMergeRequest', projectId: mr.project_id, iid: mr.iid, discussionId: discussion.id, body })} />)}</section>
+                <section class="section-card" {...tabPanelProps('mr-detail', 'discussion')} hidden={reviewerTab !== 'discussion'}><h3>討論串</h3>
+                  <DraftStatus draft={mrDraft} />
+                  <WorkspaceSectionNotice section="mergeRequests" label="MR 討論串" status={selectedMr.sections.discussions} onRetry={() => post({ type: 'loadMergeRequestSection', section: 'discussions', projectId: mr.project_id, iid: mr.iid })} />
+                  {selectedMr.sections.discussions.status === 'ready' && selectedMr.discussions.map(discussion =>
+                    <Discussion disabled={mrBusy || !mrDraft.ready} ready={mrDraft.ready} key={discussion.id} discussion={discussion}
+                      reply={getMrDraft().replies[discussion.id] ?? ''} onReplyChange={value => updateMrDraft(value, discussion.id)}
+                      onReply={body => publishMrDraft({ type: 'replyMergeRequest', projectId: mr.project_id, iid: mr.iid, discussionId: discussion.id, body })} />)}
+                </section>
               </> : <Empty title="選取一張指派給你的 MR" detail="查看分支同步、變更與討論，再將審查交給 Codex CLI。" />}</article></div>)}
         </div>
       </section>
@@ -1659,24 +1731,18 @@ function Empty({ title, detail, action, onAction }: { title: string; detail: str
   return <div class="empty"><div class="empty-mark">◇</div><h2>{title}</h2><p>{detail}</p>{action && onAction && <button class="primary" type="button" onClick={onAction}>{action}</button>}</div>;
 }
 
-function Discussion({ disabled, discussion, reply, onReplyChange, onReply }: { disabled?: boolean; discussion: NonNullable<WorkspaceSnapshot['selectedMergeRequest']>['discussions'][number]; reply: string; onReplyChange: (value: string) => void; onReply: (body: string) => DispatchResult }) {
-  const controller = useContext(ActionContext) ?? actions;
-  const latestReply = useRef(reply); latestReply.current = reply;
-  const [submitted, setSubmitted] = useState<{ operationId: string; text: string; clear: (value: string) => void }>();
-  const outcome = useActionSelector(controller, operations => {
-    const operation = submitted && operations.find(item => item.requestId === submitted.operationId);
-    return operation ? `${operation.status}:${operation.effect ?? ''}` : '';
-  });
-  useEffect(() => {
-    const operation = submitted && controller.get(submitted.operationId);
-    if (!submitted || !operation || isActiveOperation(operation) || operation.effect === 'unknown') return;
-    if (operation.effect === 'applied' && latestReply.current === submitted.text) submitted.clear('');
-    setSubmitted(undefined);
-  }, [controller, submitted, outcome]);
-  return <div class="discussion"><strong>{discussion.notes[0]?.author?.name ?? 'GitLab 使用者'}</strong>{discussion.notes.map((note) => <p>{note.body}</p>)}<div class="reply-row"><input aria-label="討論回覆" value={reply} onInput={(event) => onReplyChange(event.currentTarget.value)} placeholder="回覆這則討論…" /><button class="quiet small" type="button" {...availabilityProps('mr-reply-' + discussion.id, firstBlocker(blockedWhen(disabled, 'MR 操作正在處理，請稍候。'), blockedWhen(!reply.trim(), '請先填寫回覆內容。')))} onClick={() => {
-    const result = onReply(reply.trim());
-    if (result.status !== 'blocked' && result.operationId) setSubmitted({ operationId: result.operationId, text: reply, clear: onReplyChange });
-  }}>回覆</button><FeatureNotices id={'mr-reply-' + discussion.id} items={{ '回覆': firstBlocker(blockedWhen(disabled, 'MR 操作正在處理，請稍候。'), blockedWhen(!reply.trim(), '請先填寫回覆內容。')) }} /></div></div>;
+function DraftStatus({ draft }: { draft: ReturnType<typeof useEditorDraft> }) {
+  return <><p class="muted small" role="status" hidden={!draft.status}>{draft.status}</p>
+    {draft.loadFailed && <button type="button" class="quiet" onClick={draft.retryLoad}>重新載入草稿</button>}</>;
+}
+
+function Discussion({ disabled, ready, discussion, reply, onReplyChange, onReply }: { disabled?: boolean; ready: boolean; discussion: NonNullable<WorkspaceSnapshot['selectedMergeRequest']>['discussions'][number]; reply: string; onReplyChange: (value: string) => void; onReply: (body: string) => DispatchResult }) {
+  const blocker = firstBlocker(blockedWhen(!ready, '正在載入草稿。'), blockedWhen(disabled, 'MR 操作正在處理，請稍候。'), blockedWhen(!reply.trim(), '請先填寫回覆內容。'));
+  return <div class="discussion"><strong>{discussion.notes[0]?.author?.name ?? 'GitLab 使用者'}</strong>{discussion.notes.map(note => <p>{note.body}</p>)}
+    <div class="reply-row"><input aria-label="討論回覆" disabled={!ready} value={reply} onInput={event => onReplyChange(event.currentTarget.value)} placeholder="回覆這則討論…" />
+      <button class="quiet small" type="button" {...availabilityProps('mr-reply-' + discussion.id, blocker)} onClick={() => onReply(reply.trim())}>回覆</button>
+      <FeatureNotices id={'mr-reply-' + discussion.id} items={{ '回覆': blocker }} />
+    </div></div>;
 }
 
 function ToolDrawer({ actions, snapshot, operationBusy, source, onSource, onInstall, onOpenDownload, onSelectProjectRoot, onRefresh, onRetryInstance, onSelectGroup, onConnect, onOpenLogs, onClose, section, onSection, accountIntent, post, open, presence, focusSection }: {

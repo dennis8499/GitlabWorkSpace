@@ -8,7 +8,7 @@ import { repositorySelection } from '../workspace/repositorySelection';
 import type { WorkspaceMode } from '../workspace/workspaceProtocol';
 import type { UiIntentField, UiIntentId, UiIntentMetadata, UiIntentValues } from '../workspace/uiIntentProtocol';
 
-export { SnapshotReceiver, selectIssueGraphIndices } from 'gitlab-workspace-wasm';
+export { SnapshotReceiver, IssueGraphSelectionIndex } from 'gitlab-workspace-wasm';
 export const projectSelection = repositorySelection({ reconcileProjectSelection, toggleProjectSelection });
 export const bmadPolicy = bmadEntrypointPolicy({ bmadAutoBuildIssue, bmadEntrySkills, bmadRequestSkill });
 export const skillGuide = skillGuideCommands(reviewerRepositoryIndex);

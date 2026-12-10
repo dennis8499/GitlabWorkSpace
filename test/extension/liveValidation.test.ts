@@ -1,6 +1,6 @@
 import { prepareWebviewHtml } from '../../src/webviewSecurity';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { chromium, errors, type CDPSession, type Page } from 'playwright-core';
@@ -12,6 +12,7 @@ import type { IssuePanelRequest } from '../../src/issues/protocol';
 import type { NotificationSnapshot } from '../../src/notifications/notificationProtocol';
 import type { WorkspaceRequest, WorkspaceSnapshot } from '../../src/workspace/workspaceProtocol';
 import type { IssueGraphSnapshot } from '../../src/workspace/issueGraph';
+import { observeGitLabApi, type ApiMetric } from './liveApiMetrics';
 
 interface TestExtensionApi {
   session: GitLabSession;
@@ -26,15 +27,25 @@ interface TestExtensionApi {
   setGitWarningPromptHandlerForTesting(handler: (message: string, options: vscode.MessageOptions, ...items: string[]) => Promise<string | undefined>): void;
   setGitActionTraceHandlerForTesting(handler: (event: { phase: 'start' | 'complete' | 'error'; repositoryId: string; action: string; error?: string }) => void): void;
 }
-interface ApiMetric { path: string; method: string; status: number; bytes: number | null; elapsedMs: number; }
 interface TestWarningPrompt { message: string; modal: boolean; items: string[]; result?: string; }
 interface TestGitActionTrace { phase: 'start' | 'complete' | 'error'; repositoryId: string; action: string; error?: string; }
 type ExternalGitChangeCheck = (phase: string, mutate: () => void) => Promise<void>;
 
-const enabled = process.env.GLW_LIVE_ENVIRONMENT === 'ce19' || process.env.GLW_LIVE_ENVIRONMENT === 'ce16';
+const enabled = process.env.GLW_LIVE_ENVIRONMENT === 'current';
 const localGitGuiEnabled = process.env.GLW_LOCAL_GIT_GUI === '1';
 const localGraphWorkerOnly = process.env.GLW_LOCAL_GRAPH_WORKER === '1';
 const localGraphWorkerDisabled = process.env.GLW_LOCAL_GRAPH_WORKER === '0';
+
+function liveFixtureProjectPaths(): string[] {
+  const fixture = JSON.parse(readFileSync(process.env.GLW_LIVE_MANIFEST!, 'utf8')) as { resources: { projects: Array<{ path: string }> } };
+  return fixture.resources.projects.map((project) => project.path);
+}
+
+function fixtureRepositoryPath(...parts: string[]): string {
+  const resolved = path.resolve(...parts);
+  return process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved;
+}
+
 suite('Live GitLab Workspace Webview validation', function () {
   this.timeout(240_000);
 
@@ -362,7 +373,8 @@ suite('Live GitLab Workspace Webview validation', function () {
   if (!enabled) this.skip();
   assert.equal(vscode.version, process.env.GLW_LIVE_VSCODE_VERSION ?? '1.140.0', 'the real Extension Host uses the pinned local VS Code version');
   const environment = process.env.GLW_LIVE_ENVIRONMENT!;
-  const expectedGitLabVersion = process.env.GLW_LIVE_EXPECTED_GITLAB_VERSION ?? (environment === 'ce19' ? '19.4.1' : '16.11.10');
+  const expectedGitLabVersion = process.env.GLW_LIVE_EXPECTED_GITLAB_VERSION;
+  assert.ok(expectedGitLabVersion, 'the live validation runner supplies the pinned GitLab version');
   assert.match(expectedGitLabVersion, /^\d+\.\d+\.\d+$/, 'the live target is an exact major.minor.patch version');
   assert.equal(expectedGitLabVersion.trim(), expectedGitLabVersion, 'the exact target version contains no surrounding whitespace');
   const baseUrl = process.env.GLW_LIVE_BASE_URL!;
@@ -377,6 +389,8 @@ suite('Live GitLab Workspace Webview validation', function () {
   const expectedRepoCount = acceptanceFixture ? 1 : fixture === 'load' ? 20 : 3;
   const benchmarkRun = process.env.GLW_LIVE_BENCHMARK === '1';
   const baselineBenchmark = process.env.GLW_LIVE_BENCHMARK_BASELINE === '1';
+  const heapDiagnostic = process.env.GLW_LIVE_HEAP_DIAGNOSTIC === '1';
+  if (heapDiagnostic) this.timeout(480_000);
   let token = process.env.GLW_LIVE_TOKEN!;
   assert.ok(token && new URL(baseUrl).hostname === '127.0.0.1');
 
@@ -386,23 +400,20 @@ suite('Live GitLab Workspace Webview validation', function () {
   const api = await extension.activate() as TestExtensionApi | undefined;
   assert.ok(api?.session, 'test mode exposes only the live GitLab session handle');
 
-  const metrics: ApiMetric[] = [];
   const originalFetch = globalThis.fetch;
-  api.setFetchForTesting(async (input, init) => {
-    const requestUrl = new URL(typeof input === 'string' || input instanceof URL ? input.toString() : input.url);
-    const started = performance.now();
-    const response = await originalFetch(input, init);
-    if (requestUrl.origin === baseUrl) metrics.push({
-      path: requestUrl.pathname.replace(/^\/api\/(?:v\d+\/)?/, ''), method: init?.method ?? 'GET', status: response.status,
-      bytes: Number(response.headers.get('content-length')) || (await response.clone().arrayBuffer()).byteLength,
-      elapsedMs: Number((performance.now() - started).toFixed(2))
-    });
-    return response;
+  let gitLabOffline = false;
+  const { fetch: recordFetch, metrics, requestCount } = observeGitLabApi(baseUrl, async (input, init) => {
+    if (gitLabOffline) throw new TypeError('The isolated GitLab transport is offline.');
+    return originalFetch(input, init);
   });
+  api.setFetchForTesting(recordFetch);
 
   let browser;
   let ui: WebviewCdp | undefined;
-  const memorySamples: { extensionHostRssBytes: number; extensionHostHeapUsedBytes: number; rendererHeapUsedBytes: number; rendererHeapTotalBytes: number }[] = [];
+  const memorySamples: Array<{
+    stage: 'interactive' | 'warm-navigation' | 'graph-rendered'; operation?: number;
+    extensionHostRssBytes: number; extensionHostHeapUsedBytes: number; rendererHeapUsedBytes: number; rendererHeapTotalBytes: number;
+  }> = [];
   try {
     await assert.rejects(api.session.connect(baseUrl, 'invalid-live-validation-token'), (error: unknown) => {
       assert.ok(error instanceof Error);
@@ -416,12 +427,14 @@ suite('Live GitLab Workspace Webview validation', function () {
     assert.ok(connected.id > 0, 'GitLab validated the token against the requested localhost server');
     assert.equal(api.session.metadata?.version, expectedGitLabVersion, `the live server is the exact ${environment} target version`);
     assert.equal(api.session.metadata?.enterprise, false, 'the live target identifies itself as GitLab CE');
-    const initialSchemaRequests = metrics.filter((item) => item.path === 'graphql' && item.method === 'POST').length;
-    assert.ok(initialSchemaRequests > 0, `the real Schema detection reached the GitLab GraphQL endpoint (requests: ${JSON.stringify(metrics.map(({ path, method, status }) => ({ path, method, status })))})`);
-    const schemaByteLengths = metrics.filter((item) => item.path === 'graphql' && item.method === 'POST').map((item) => item.bytes).filter((item): item is number => item !== null);
+    const initialSchema = metrics.filter((item) => item.path === 'graphql' && item.method === 'POST');
+    const initialSchemaRequests = initialSchema.length;
+    if (!initialSchemaRequests) {
+      assert.fail(`the real Schema detection reached the GitLab GraphQL endpoint (requests: ${JSON.stringify(metrics.map(({ path, method, status }) => ({ path, method, status })))})`);
+    }
     const firstCapabilitySnapshot = (api.session as unknown as { state: { get<T>(key: string): T } }).state.get<{ scope: string }>('gitlabWorkspace.issueCapabilities.v1');
     const expectedCapabilityScope = JSON.stringify([baseUrl, connected.id, api.session.metadata?.version ?? null, api.session.metadata?.revision ?? null, api.session.metadata?.enterprise ?? null]);
-    if (!baselineBenchmark) {
+    if (!baselineBenchmark && firstCapabilitySnapshot?.scope !== expectedCapabilityScope) {
       assert.equal(firstCapabilitySnapshot?.scope, expectedCapabilityScope, `GitLab's live capability probe was cached under its instance and account scope (${JSON.stringify({ metadata: api.session.metadata, currentUserId: (api.session as unknown as { state: { get<T>(key: string): T } }).state.get('gitlabWorkspace.currentUserId'), cachedScope: firstCapabilitySnapshot?.scope, capabilities: api.session.issueCapabilities, diagnostics: api.session.capabilityDiagnostics, graphql: metrics.filter((item) => item.path === 'graphql').map(({ status, elapsedMs }) => ({ status, elapsedMs })) })})`);
     }
 
@@ -429,8 +442,8 @@ suite('Live GitLab Workspace Webview validation', function () {
     await api.session.ensureInstanceChecked();
     token = '';
     const reconnectSchemaRequests = metrics.filter((item) => item.path === 'graphql' && item.method === 'POST').length;
-    const cachedCapabilities = (api.session as unknown as { state: { get<T>(key: string): T } }).state.get('gitlabWorkspace.issueCapabilities.v1');
-    if (!baselineBenchmark) {
+    if (!baselineBenchmark && reconnectSchemaRequests !== initialSchemaRequests) {
+      const cachedCapabilities = (api.session as unknown as { state: { get<T>(key: string): T } }).state.get('gitlabWorkspace.issueCapabilities.v1');
       assert.equal(reconnectSchemaRequests, initialSchemaRequests,
         `same-account reconnect reuses the persistent, version-scoped capability cache (${JSON.stringify({ metadata: api.session.metadata, capabilities: api.session.issueCapabilities, diagnostics: api.session.capabilityDiagnostics, cachedCapabilities, graphql: metrics.filter((item) => item.path === 'graphql') })})`);
     }
@@ -450,16 +463,37 @@ suite('Live GitLab Workspace Webview validation', function () {
     assert.ok(context, 'the isolated VS Code Chromium context is available over CDP');
     const page = await waitForWorkbenchPage(context.pages());
     await page.locator('iframe.webview').waitFor({ state: 'attached', timeout: 20_000 });
-    ui = await connectWorkspaceWebview(browser, cdpPort, path.join(path.dirname(reportPath), `${environment}-cdp-targets.json`), path.join(path.dirname(reportPath), `${environment}-webview-cdp-debug.json`), originalFetch);
+    const evidenceStem = benchmarkRun ? path.basename(reportPath, '.json') : environment;
+    ui = await connectWorkspaceWebview(browser, cdpPort, path.join(path.dirname(reportPath), `${evidenceStem}-cdp-targets.json`), path.join(path.dirname(reportPath), `${evidenceStem}-webview-cdp-debug.json`), originalFetch);
     const screenshotDir = path.join(path.dirname(reportPath), 'screenshots');
+    const screenshots: string[] = [];
     mkdirSync(screenshotDir, { recursive: true });
-    if (process.env.GLW_LIVE_ROUND === '1') await page.screenshot({ path: path.join(screenshotDir, `${environment}-clone.png`) });
+    const captureScreenshot = async (name: string): Promise<void> => {
+      if (process.env.GLW_LIVE_ROUND !== '1') return;
+      const location = path.join(screenshotDir, `${evidenceStem}-${name}.png`);
+      await page.screenshot({ path: location });
+      screenshots.push(path.relative(path.dirname(reportPath), location));
+    };
+    await captureScreenshot('clone');
     await ui.waitForVisible('.clone-list-column', 20_000);
     const visibleRepoCount = await ui.text('.clone-list-column .count');
     assert.match(visibleRepoCount ?? '', new RegExp(`^${expectedRepoCount} 個 Repo$`));
     const cloneText = await ui.text('body');
     if (acceptanceFixture) {
       assert.ok(cloneText?.includes(acceptanceFixture.project.path), 'the fixture Repo is visible in the real Webview');
+      const beforeSearch = requestCount();
+      const searchCases = [[acceptanceFixture.project.path, 1], [`missing-${runId}`, 0], ['', 1]] as const;
+      const offlineSearchResults: Array<{ text: string; elapsedMs: number }> = [];
+      gitLabOffline = true;
+      try {
+        for (const [term, expectedCount] of searchCases) {
+          const result = await ui.measureLocalFilter('input[aria-label="搜尋 Repo"]', term, '.clone-list-column .count');
+          assert.equal(result.text, `${expectedCount} 個 Repo`, 'the real Webview filters the loaded Repo list offline');
+          offlineSearchResults.push(result);
+        }
+      } finally { gitLabOffline = false; }
+      const offlineSearchRequests = requestCount() - beforeSearch;
+      assert.equal(offlineSearchRequests, 0, 'offline Repo search starts zero GitLab requests');
       const extensionEntry = path.resolve(extension.extensionPath, extension.packageJSON.main);
       const extensionRequire = createRequire(extensionEntry);
       const extensionModule = Object.values(require.cache).find(module => module && path.relative(extensionEntry, module.filename) === '');
@@ -468,34 +502,35 @@ suite('Live GitLab Workspace Webview validation', function () {
       writeFileSync(reportPath, JSON.stringify({
         schema: 'GitLabWorkspaceLiveExtensionEvidence/v1', status: 'PASS', environment, version: api.session.metadata?.version,
         vscodeVersion: vscode.version, selectedGroup: groupPath, runId, acceptance, verification, api: metrics,
+        offlineRepoSearch: { status: 'PASS', transport: 'rejected during local search', requestsStarted: offlineSearchRequests, samples: offlineSearchResults },
         testedArtifact: { vsix: process.env.GLW_LIVE_VSIX, sha256: process.env.GLW_LIVE_VSIX_SHA256 }
       }, null, 2) + '\n', 'utf8');
       return;
     }
-    const fixtureManifest = JSON.parse(readFileSync(process.env.GLW_LIVE_MANIFEST!, 'utf8')) as { resources: { projects: Array<{ path: string }> } };
-    const repoPaths = fixtureManifest.resources.projects.map((project) => project.path);
+    const repoPaths = liveFixtureProjectPaths();
     const repoSamples = [...new Set([repoPaths[0], repoPaths[Math.floor(repoPaths.length / 2)], repoPaths.at(-1)])].filter((item): item is string => !!item);
     for (const projectPath of repoSamples) assert.ok(cloneText?.includes(projectPath), `the GUI lists the isolated ${projectPath} Repo`);
     const coldInteractiveReadyMs = Date.now() - Number(process.env.GLW_LIVE_COLD_STARTED_AT);
-    const captureMemory = async (): Promise<void> => {
+    const captureMemory = async (stage: typeof memorySamples[number]['stage'], operation?: number): Promise<void> => {
       const host = process.memoryUsage();
       const renderer = await ui!.memoryUsage();
       memorySamples.push({
-        extensionHostRssBytes: host.rss, extensionHostHeapUsedBytes: host.heapUsed,
+        stage, operation, extensionHostRssBytes: host.rss, extensionHostHeapUsedBytes: host.heapUsed,
         rendererHeapUsedBytes: renderer.usedBytes, rendererHeapTotalBytes: renderer.totalBytes
       });
     };
-    await captureMemory();
+    await captureMemory('interactive');
 
     await ui.waitForProperty('.settings-trigger', 'disabled', false, 30_000);
     await ui.click('.settings-trigger');
+    await page.locator('.quick-input-widget .quick-input-list-entry').getByText('工具與環境', { exact: true }).click({ timeout: 20_000 });
     await ui.waitForVisible('.tool-drawer', 20_000);
     await ui.click('.instance-capabilities button');
     await ui.waitForProperty('.instance-capabilities button', 'disabled', true, 10_000);
     await ui.waitForProperty('.instance-capabilities button', 'disabled', false, 30_000);
     const refreshedSchemaRequests = metrics.filter((item) => item.path === 'graphql' && item.method === 'POST').length;
     assert.ok(refreshedSchemaRequests > reconnectSchemaRequests, 'the settings panel manual-detection action reaches GraphQL again');
-    const refreshedSchemaByteLengths = metrics.filter((item) => item.path === 'graphql' && item.method === 'POST').slice(initialSchemaRequests).map((item) => item.bytes).filter((item): item is number => item !== null);
+    const refreshedSchema = metrics.filter((item) => item.path === 'graphql' && item.method === 'POST').slice(initialSchemaRequests);
     await ui.click('.drawer-heading button');
 
     const localSearchMs: number[] = [];
@@ -503,7 +538,7 @@ suite('Live GitLab Workspace Webview validation', function () {
     if (fixture === 'load') {
       const selectedPath = repoPaths.at(-1);
       assert.ok(selectedPath, 'the load manifest contains the selected test Repo');
-      const apiRequestsBeforeSearch = metrics.length;
+      const apiRequestsBeforeSearch = requestCount();
       for (let index = 0; index < 30; index++) {
         const expectedCount = index % 2 === 0 ? 1 : 0;
         const term = expectedCount ? selectedPath : `${runId}-missing-${index}`;
@@ -511,14 +546,14 @@ suite('Live GitLab Workspace Webview validation', function () {
         assert.match(sample.text, new RegExp(`^${expectedCount} 個 Repo$`), 'Repo search updates local results without a GitLab read');
         localSearchMs.push(sample.elapsedMs);
       }
-      localSearchApiRequests = metrics.length - apiRequestsBeforeSearch;
+      localSearchApiRequests = requestCount() - apiRequestsBeforeSearch;
       if (!benchmarkRun) assert.equal(localSearchApiRequests, 0, 'local Repo filtering makes no GitLab requests');
       await ui.measureLocalFilter('input[aria-label="搜尋 Repo"]', '', '.clone-list-column .count');
     }
 
     const latencyMs: number[] = [];
     const navigationBreakdown: Array<{ index: number; mode: string; commandMs: number; visibleWaitMs: number; gitCommands: number | null; webviewMessages: { sent: number; received: number } | null }> = [];
-    const navigationApiRequestStart = metrics.length;
+    const navigationApiRequestStart = requestCount();
     const modes = [
       { command: 'gitlabWorkspace.openCloneMode', mode: 'clone', selector: '.clone-list-column' },
       { command: 'gitlabWorkspace.openGitMode', mode: 'git', selector: '.git-workbench' }
@@ -528,8 +563,15 @@ suite('Live GitLab Workspace Webview validation', function () {
     await vscode.commands.executeCommand('gitlabWorkspace.openGitMode');
     await ui.waitForVisible('.git-workbench', 120_000);
     const gitInventoryDeadline = performance.now() + 120_000;
-    while ((await api.getGitRepositoryState()).repositories.length < expectedRepoCount + 1) {
-      assert.ok(performance.now() < gitInventoryDeadline, `Native Git discovers all ${expectedRepoCount} fixture Repos and the workspace Repo before warm navigation.`);
+    const fixtureRepos = repoPaths.map((repoPath) => fixtureRepositoryPath(workspaceRoot, path.posix.basename(repoPath)));
+    const discoveredFixtureRepos = async () => {
+      const { repositories } = await api.getGitRepositoryState();
+      if (fixture !== 'load') return repositories.length >= expectedRepoCount + 1;
+      const discovered = new Set(repositories.map((repo) => fixtureRepositoryPath(repo.path)));
+      return fixtureRepos.every((repo) => discovered.has(repo));
+    };
+    while (!await discoveredFixtureRepos()) {
+      assert.ok(performance.now() < gitInventoryDeadline, `Native Git discovers all ${expectedRepoCount} fixture Repos before warm navigation.`);
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     await ui.waitUntil(`!!document.querySelector('button.git-repo-picker') && document.querySelector('.git-refresh')?.disabled === false`,
@@ -550,11 +592,11 @@ suite('Live GitLab Workspace Webview validation', function () {
       const messagesBefore = measuredApi.getWebviewMessageCountsForTesting?.() ?? null;
       const commandStarted = performance.now();
       await vscode.commands.executeCommand(target.command);
-      const commandMs = Number((performance.now() - commandStarted).toFixed(2));
+      const commandMs = performance.now() - commandStarted;
       const visibleStarted = performance.now();
       await ui.waitForVisible(target.selector, 10_000);
-      const visibleWaitMs = Number((performance.now() - visibleStarted).toFixed(2));
-      latencyMs.push(Number((commandMs + visibleWaitMs).toFixed(2)));
+      const visibleWaitMs = performance.now() - visibleStarted;
+      latencyMs.push(commandMs + visibleWaitMs);
       const gitCommandsAfter = measuredApi.getGitCommandCountForTesting?.() ?? null;
       const messagesAfter = measuredApi.getWebviewMessageCountsForTesting?.() ?? null;
       navigationBreakdown.push({
@@ -564,46 +606,58 @@ suite('Live GitLab Workspace Webview validation', function () {
           sent: messagesAfter.sent - messagesBefore.sent, received: messagesAfter.received - messagesBefore.received
         }
       });
-      await captureMemory();
+      await captureMemory('warm-navigation', index + 1);
     }
-    const navigationApiRequests = metrics.length - navigationApiRequestStart;
+    const navigationApiRequests = requestCount() - navigationApiRequestStart;
     let renderedGraphNodes = 0;
     let narrowLayout: { viewport: number; content: number } | undefined;
+    let graphHeap: Awaited<ReturnType<typeof diagnoseLoadGraphHeap>> | undefined;
     if (fixture === 'load') {
       await vscode.commands.executeCommand('gitlabWorkspace.openDeveloperMode');
       await ui.waitForVisible('.developer-view-switch', 20_000);
-      await ui.click('.developer-view-switch button', 1);
-      await ui.waitUntil("document.querySelector('.issue-graph-svg')?.getAttribute('aria-label')?.includes('200 張主要 Issue')", 120_000,
-        'The assigned load fixture did not render all 200 graph nodes.');
-      renderedGraphNodes = await ui.count('.issue-graph-svg .graph-node.primary');
-      assert.equal(renderedGraphNodes, 200, 'the real Webview displays every primary graph node');
-      await captureMemory();
-      await vscode.commands.executeCommand('workbench.action.closeSidebar');
-      await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
-      await page.setViewportSize({ width: 430, height: 900 });
-      if (process.env.GLW_LIVE_ROUND === '1') await page.screenshot({ path: path.join(screenshotDir, `${environment}-narrow.png`) });
-      narrowLayout = await ui.evaluate<{ viewport: number; content: number }>(`({ viewport: document.documentElement.clientWidth, content: document.querySelector('.app-shell')?.scrollWidth ?? 0 })`);
-      if (!baselineBenchmark) assert.ok(narrowLayout.content <= narrowLayout.viewport + 1, `the load view fits a narrow 430 px window (${JSON.stringify(narrowLayout)})`);
+      const issueSection = "Array.from(document.querySelectorAll('.section-status')).find(section => section.textContent.trim().startsWith('指派 Issue'))";
+      const loadAll = `Array.from((${issueSection})?.querySelectorAll('button') ?? []).find(button => button.textContent.trim() === '完整載入／繼續')`;
+      const fullyLoaded = `(${issueSection})?.textContent.includes('200 筆')`;
+      await ui.waitUntil(`Boolean(${loadAll}) || ${fullyLoaded}`, 30_000, 'The assigned Issues can load the full fixture.');
+      await ui.evaluate(`(${loadAll})?.click()`);
+      await ui.waitUntil(fullyLoaded, 120_000, 'The complete assigned Issue list contains 200 fixture Issues.');
+      if (heapDiagnostic) {
+        graphHeap = await diagnoseLoadGraphHeap(ui, reportPath);
+        renderedGraphNodes = graphHeap.renderedGraphNodes;
+      } else {
+        renderedGraphNodes = await openLoadGraph(ui);
+        await captureMemory('graph-rendered');
+        await vscode.commands.executeCommand('workbench.action.closeSidebar');
+        await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+        await page.setViewportSize({ width: 430, height: 900 });
+        await captureScreenshot('narrow');
+        narrowLayout = await ui.evaluate<{ viewport: number; content: number }>(`({ viewport: document.documentElement.clientWidth, content: document.querySelector('.app-shell')?.scrollWidth ?? 0 })`);
+        if (!baselineBenchmark) assert.ok(narrowLayout.content <= narrowLayout.viewport + 1, `the load view fits a narrow 430 px window (${JSON.stringify(narrowLayout)})`);
+      }
     }
     const bytes = await ui.htmlBytes();
     const gitGui = process.env.GLW_LIVE_GIT_GUI === '1' ? await exerciseGitGui(ui, page, workspaceRoot, runId) : undefined;
     const gitCommandCount = typeof measuredApi.getGitCommandCountForTesting === 'function' ? measuredApi.getGitCommandCountForTesting() : null;
     const webviewMessageCounts = typeof measuredApi.getWebviewMessageCountsForTesting === 'function' ? measuredApi.getWebviewMessageCountsForTesting() : null;
-    const screenshotPath = gitGui ? path.join(screenshotDir, `${environment}-git-gui.png`) : undefined;
-    if (screenshotPath && process.env.GLW_LIVE_ROUND === '1') await page.screenshot({ path: screenshotPath });
+    if (gitGui) await captureScreenshot('git-gui');
 
     const report = {
       schema: 'GitLabWorkspaceLiveExtensionEvidence/v1', generatedAt: new Date().toISOString(),
       environment, baseUrl, expectedGitLabVersion, version: api.session.metadata?.version, revision: api.session.metadata?.revision ?? null,
       vscodeVersion: vscode.version, currentUserId: connected.id, selectedGroup: group.full_path,
-      testedArtifact: { vsix: process.env.GLW_LIVE_VSIX, sha256: process.env.GLW_LIVE_VSIX_SHA256 },
+      testedArtifact: { vsix: process.env.GLW_LIVE_VSIX, sha256: process.env.GLW_LIVE_VSIX_SHA256, version: extension.packageJSON.version },
       projects: groupPath, visibleRepoCount,
-      schemaBytes: { initial: schemaByteLengths.reduce((sum, value) => sum + value, 0), afterManualDetection: refreshedSchemaByteLengths.reduce((sum, value) => sum + value, 0) },
+      schemaBytes: {
+        initial: initialSchema.reduce((sum, request) => sum + (request.bytes ?? 0), 0),
+        afterManualDetection: refreshedSchema.reduce((sum, request) => sum + (request.bytes ?? 0), 0),
+        initialUnknownResponses: initialSchema.filter((request) => request.bytes === null).length,
+        afterManualDetectionUnknownResponses: refreshedSchema.filter((request) => request.bytes === null).length
+      },
       schemaGraphQlRequests: metrics.filter((item) => item.path === 'graphql' && item.method === 'POST').length,
       fixture: { kind: fixture, runId, expectedRepoCount, renderedGraphNodes },
       narrowLayout,
       status: 'PASS', coldInteractiveReadyMs,
-      api: metrics, webview: { viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight })), frameBytes: bytes },
+      api: metrics, webview: { targetId: ui.targetId, viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight })), frameBytes: bytes },
       operationCounts: {
         available: gitCommandCount !== null && webviewMessageCounts !== null,
         gitCommands: gitCommandCount,
@@ -622,7 +676,7 @@ suite('Live GitLab Workspace Webview validation', function () {
         rendererPeakHeapUsedBytes: Math.max(0, ...memorySamples.map((sample) => sample.rendererHeapUsedBytes)),
         rendererPeakHeapTotalBytes: Math.max(0, ...memorySamples.map((sample) => sample.rendererHeapTotalBytes))
       },
-      screenshots: [path.relative(path.dirname(reportPath), path.join(screenshotDir, `${environment}-clone.png`)), ...(screenshotPath ? [path.relative(path.dirname(reportPath), screenshotPath)] : [])]
+      graphHeap, screenshots
     };
     writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   } catch (error) {
@@ -1015,19 +1069,78 @@ export async function connectWorkspaceWebview(
   return WebviewCdp.connect(devtools.webSocketDebuggerUrl!, webviewTargets, debugEvidencePath, readyExpression);
 }
 
-type CdpMessage = { id?: number; result?: Record<string, unknown>; error?: { message?: string } };
+async function openLoadGraph(ui: WebviewCdp): Promise<number> {
+  await ui.click('.developer-view-switch button', 1);
+  const moreRoots = "Array.from(document.querySelectorAll('.developer-graph-panel button')).find(button => button.textContent.trim() === '顯示更多主要 Issue')";
+  const graphLoaded = "document.querySelector('.issue-graph-svg')?.getAttribute('aria-label')?.includes('200 張主要 Issue')";
+  await ui.waitUntil(`(Boolean(${moreRoots}) && !(${moreRoots}).disabled) || ${graphLoaded}`, 30_000, 'The graph exposes the next page of primary Issue nodes.');
+  await ui.evaluate(`(${moreRoots})?.click()`);
+  await ui.waitUntil(graphLoaded, 120_000, 'The assigned load fixture renders all 200 graph nodes.');
+  const rendered = await ui.count('.issue-graph-svg .graph-node.primary');
+  assert.equal(rendered, 200, 'the real Webview displays every primary graph node');
+  return rendered;
+}
+
+async function diagnoseLoadGraphHeap(ui: WebviewCdp, reportPath: string) {
+  const evidenceDir = path.dirname(reportPath);
+  const stem = path.basename(reportPath, '.json');
+  const started = performance.now();
+  const samples: Array<{ cycle: number; stage: string; elapsedMs: number; usedBytes: number; totalBytes: number }> = [];
+  const snapshots: Array<{ completedCycles: number; file: string; usedBytesAfterSnapshot: number }> = [];
+  const capture = async (cycle: number, stage: string): Promise<void> => {
+    samples.push({ cycle, stage, elapsedMs: Number((performance.now() - started).toFixed(2)), ...await ui.memoryUsage() });
+  };
+  const exercise = async (cycle: number): Promise<number> => {
+    await capture(cycle, 'before-open');
+    const rendered = await openLoadGraph(ui);
+    await capture(cycle, 'rendered');
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await capture(cycle, 'graph-idle');
+    await ui.click('.developer-view-switch button', 0);
+    await ui.waitUntil("!document.querySelector('.issue-graph-svg')", 10_000, 'Returned to the Issue list.');
+    await capture(cycle, 'returned-to-list');
+    return rendered;
+  };
+  const snapshot = async (completedCycles: number): Promise<void> => {
+    const file = `${stem}-list-after-${completedCycles}-cycles.heapsnapshot`;
+    await ui.writeHeapSnapshot(path.join(evidenceDir, file));
+    const { usedBytes } = await ui.memoryUsage();
+    snapshots.push({ completedCycles, file, usedBytesAfterSnapshot: usedBytes });
+  };
+
+  await ui.startHeapAllocationTracking();
+  const renderedGraphNodes = await exercise(0);
+  const allocationTimeline = `${stem}-allocation-timeline.heapsnapshot`;
+  await ui.writeHeapSnapshot(path.join(evidenceDir, allocationTimeline), true);
+  // The first open loads the graph module. Start comparisons with the loaded module and the Issue list visible.
+  await snapshot(0);
+  for (let cycle = 1; cycle <= 10; cycle++) {
+    await exercise(cycle);
+    if (cycle % 5 === 0) await snapshot(cycle);
+  }
+  return { targetId: ui.targetId, renderedGraphNodes, allocationTimeline, samples, snapshots };
+}
+
+type CdpMessage = {
+  id?: number; result?: Record<string, unknown>; error?: { message?: string };
+  method?: string; sessionId?: string; params?: Record<string, unknown>;
+};
 type CdpRemoteObject = { result?: { value?: unknown }; exceptionDetails?: { text?: string } };
 
 class RawCdpConnection {
   private sequence = 0;
   private closed = false;
   private readonly pending = new Map<number, { resolve: (value: Record<string, unknown>) => void; reject: (error: Error) => void }>();
+  private readonly listeners = new Map<string, (params: Record<string, unknown>) => void>();
 
   private constructor(private readonly socket: WebSocket) {
     socket.addEventListener('message', (event) => {
       let message: CdpMessage;
       try { message = JSON.parse(String(event.data)) as CdpMessage; } catch { return; }
-      if (message.id === undefined) return;
+      if (message.id === undefined) {
+        if (message.method && message.sessionId) this.listeners.get(`${message.sessionId}:${message.method}`)?.(message.params ?? {});
+        return;
+      }
       const pending = this.pending.get(message.id);
       if (!pending) return;
       this.pending.delete(message.id);
@@ -1057,6 +1170,13 @@ class RawCdpConnection {
     try { this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })); }
     catch (error) { this.pending.get(id)?.reject(error instanceof Error ? error : new Error('The VS Code CDP write failed.')); this.pending.delete(id); }
     return promise;
+  }
+
+  onEvent(sessionId: string, method: string, listener: (params: Record<string, unknown>) => void): () => void {
+    const key = `${sessionId}:${method}`;
+    assert.ok(!this.listeners.has(key), `One listener is allowed for ${method} in a CDP session.`);
+    this.listeners.set(key, listener);
+    return () => { this.listeners.delete(key); };
   }
 
   close(): void {
@@ -1188,6 +1308,34 @@ class WebviewCdp {
     return { usedBytes: response.usedSize!, totalBytes: response.totalSize! };
   }
 
+  async startHeapAllocationTracking(): Promise<void> {
+    await this.send('HeapProfiler.enable');
+    await this.send('HeapProfiler.startTrackingHeapObjects', { trackAllocations: true });
+  }
+
+  async writeHeapSnapshot(file: string, stopTracking = false): Promise<void> {
+    const descriptor = openSync(file, 'wx');
+    let chunks = 0;
+    let writeError: unknown;
+    const unsubscribe = this.connection.onEvent(this.sessionId, 'HeapProfiler.addHeapSnapshotChunk', ({ chunk }) => {
+      if (typeof chunk !== 'string' || writeError) return;
+      try {
+        writeFileSync(descriptor, chunk, 'utf8');
+        chunks++;
+      } catch (error) {
+        writeError = error;
+      }
+    });
+    try {
+      await this.send(stopTracking ? 'HeapProfiler.stopTrackingHeapObjects' : 'HeapProfiler.takeHeapSnapshot');
+      if (writeError) throw writeError;
+      assert.ok(chunks > 0, 'Chromium returned heap snapshot data.');
+    } finally {
+      unsubscribe();
+      closeSync(descriptor);
+    }
+  }
+
   async measureLocalFilter(selector: string, value: string, resultSelector: string): Promise<{ elapsedMs: number; text: string }> {
     return this.evaluate<{ elapsedMs: number; text: string }>(`(async () => {
       const input = document.querySelector(${JSON.stringify(selector)});
@@ -1199,7 +1347,7 @@ class WebviewCdp {
       input.dispatchEvent(new view.Event('input', { bubbles: true }));
       await new Promise(view.requestAnimationFrame.bind(view));
       await new Promise(view.requestAnimationFrame.bind(view));
-      return { elapsedMs: Number((view.performance.now() - started).toFixed(2)), text: document.querySelector(${JSON.stringify(resultSelector)})?.textContent?.trim() ?? '' };
+      return { elapsedMs: view.performance.now() - started, text: document.querySelector(${JSON.stringify(resultSelector)})?.textContent?.trim() ?? '' };
     })()`);
   }
 

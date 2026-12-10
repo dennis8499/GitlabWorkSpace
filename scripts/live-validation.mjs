@@ -151,8 +151,8 @@ function retryAfterMilliseconds(value, attempt) {
 }
 
 function getEnvironmentNames(selection) {
-  const names = selection === 'both' ? ['ce19', 'ce16'] : [selection];
-  if (names.some((name) => !ENVIRONMENTS[name])) throw new Error('Choose --environment ce19, ce16, or both.');
+  if (selection !== 'current') throw new Error('Choose --environment current.');
+  const names = [selection];
   return names;
 }
 
@@ -355,7 +355,7 @@ async function setupAcceptance(client, runId) {
     writeFileSync(path.join(directory, ownershipFile), manifest.ownerMarker, { encoding: 'utf8', flag: 'wx' });
   }
   writeFileSync(askPass, askPassBody, { encoding: 'utf8', flag: 'wx' });
-  const gitEnvironment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GIT_|GLW_(CE|LIVE))/i.test(name)));
+  const gitEnvironment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GIT_|GLW_(?:CURRENT|LIVE))/i.test(name)));
   Object.assign(gitEnvironment, {
     GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.followRedirects', GIT_CONFIG_VALUE_0: 'false'
@@ -363,6 +363,17 @@ async function setupAcceptance(client, runId) {
   const { initialSha, branchShas } = createRepository(client, project, path.join(seed, 'service'), 'service', askPass, client.token,
     ['review'], runId, undefined, gitEnvironment);
   const [source] = branchShas;
+  const branches = [{ branch: 'main', sha: initialSha }, source];
+  const deadline = Date.now() + 45_000;
+  for (;;) {
+    const visible = await Promise.all(branches.map(async ({ branch, sha }) => {
+      const ref = await client.request(`projects/${project.id}/repository/branches/${encodeURIComponent(branch)}`, { tolerate404: true });
+      return ref?.commit?.id === sha;
+    }));
+    if (visible.every(Boolean)) break;
+    if (Date.now() >= deadline) throw new Error('GitLab did not expose both pushed branch heads before MR setup.');
+    await new Promise(resolve => setTimeout(resolve, 350));
+  }
   const mergeRequest = await client.request(`projects/${project.id}/merge_requests`, { method: 'POST', body: {
     title: `Acceptance review ${runId}`, source_branch: source.branch, target_branch: 'main',
     reviewer_ids: [user.id], description: `${MARKER}\n\nRun: ${runId}`, remove_source_branch: false
@@ -746,12 +757,12 @@ async function verify(client, kind, runId) {
 async function main() {
   const [command = 'preflight', ...args] = process.argv.slice(2);
   const option = (name, fallback) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : fallback; };
-  const environments = getEnvironmentNames(option('--environment', 'both'));
+  const environments = getEnvironmentNames(option('--environment', 'current'));
   if (['setup-acceptance', 'cleanup-acceptance'].includes(command)) {
-    if (environments.length !== 1 || environments[0] !== 'ce16' || !args.includes('--run-id')) {
-      throw new Error(`${command} requires --environment ce16 and an explicit --run-id.`);
+    if (!args.includes('--run-id')) {
+      throw new Error(`${command} requires an explicit --run-id.`);
     }
-    assertAcceptanceTarget('ce16', ENVIRONMENTS.ce16.url, ENVIRONMENTS.ce16.version);
+    assertAcceptanceTarget('current', ENVIRONMENTS.current.url, ENVIRONMENTS.current.version);
   }
   const runId = option('--run-id', RUN_ID);
   if (!/^[a-z0-9][a-z0-9-]{3,39}$/.test(runId)) throw new Error('Run IDs may contain only 4–40 lowercase letters, digits, and hyphens.');
@@ -792,6 +803,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   process.stderr.write(`${redacted}\n`);
   process.exitCode = 1;
 }).finally(() => {
-  process.env.GLW_CE19_TOKEN = '';
-  process.env.GLW_CE16_TOKEN = '';
+  process.env.GLW_CURRENT_TOKEN = '';
 });

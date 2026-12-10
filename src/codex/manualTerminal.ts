@@ -9,10 +9,13 @@ import type * as VSCode from 'vscode';
 import { insideStorage } from '../storage/ownedStorage';
 import { GitLabReadCache } from '../api/gitLabReadCache';
 
-// Optional API on the extension's VS Code 1.90 baseline.
+interface ManualShellIntegration {
+  executeCommand(commandLine: string): object;
+}
+
 interface ShellIntegrationEvents {
   onDidChangeTerminalShellIntegration?: VSCode.Event<{ terminal: VSCode.Terminal }>;
-  onDidStartTerminalShellExecution?: unknown;
+  onDidEndTerminalShellExecution?: VSCode.Event<{ terminal: VSCode.Terminal; execution: object; exitCode: number | undefined }>;
 }
 
 interface NativeLaunch {
@@ -129,28 +132,48 @@ export async function resolveCodexPowerShell(configured: string, root: string): 
 }
 
 function initializeShell(onIntegration: NonNullable<ShellIntegrationEvents['onDidChangeTerminalShellIntegration']>,
-  terminal: VSCode.Terminal, ready: Promise<void>, signal: AbortSignal): Promise<void> {
+  onExecutionEnd: NonNullable<ShellIntegrationEvents['onDidEndTerminalShellExecution']>,
+  terminal: VSCode.Terminal & { shellIntegration?: ManualShellIntegration }, ready: Promise<void>, signal: AbortSignal,
+  report?: (phase: string) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     let sent = false;
+    let finished = false;
+    let execution: object | undefined;
     const finish = (error?: unknown) => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timeout);
       integration.dispose();
+      executionEnd.dispose();
       signal.removeEventListener('abort', cancelled);
       if (error) reject(error); else resolve();
     };
     const cancelled = () => finish(new Error('Codex CLI 工作終端已關閉。'));
     const start = () => {
-      if (sent) return;
+      const shell = terminal.shellIntegration;
+      if (finished || sent || !shell) return;
       sent = true;
-      try { terminal.sendText('& $env:GITLAB_WORKSPACE_CODEX_SCRIPT', true); }
-      catch (error) { finish(new Error('PowerShell 終端無法透過 Shell Integration 載入 Codex 啟動指令。', { cause: error })); }
+      report?.('PowerShell 已連線，正在等候 Codex 啟動腳本回應…');
+      try { execution = shell.executeCommand('& $env:GITLAB_WORKSPACE_CODEX_SCRIPT'); }
+      catch (error) { finish(new Error('PowerShell 終端無法透過 Shell Integration 執行 Codex 啟動腳本。', { cause: error })); }
     };
-    const timeout = setTimeout(() => finish(new Error('PowerShell 終端準備逾時。請確認已啟用 VS Code Terminal Shell Integration，且可載入本機 PowerShell 腳本。')), 10_000);
+    const timeout = setTimeout(() => finish(new Error(sent
+      ? 'Codex 啟動腳本在 30 秒內未回應，請重新開啟工作終端。'
+      : 'PowerShell 在 30 秒內未連接 VS Code Shell Integration，請檢查終端設定後重試。')), 30_000);
     const integration = onIntegration(event => { if (event.terminal === terminal) start(); });
+    const executionEnd = onExecutionEnd(event => {
+      if (event.terminal === terminal && execution === event.execution && event.exitCode) {
+        finish(new Error(`Codex 啟動腳本結束（${event.exitCode}），請重新開啟工作終端。`));
+      }
+    });
     signal.addEventListener('abort', cancelled, { once: true });
     void ready.then(() => finish());
     if (signal.aborted) cancelled();
-    else if ((terminal as VSCode.Terminal & { shellIntegration?: object }).shellIntegration) start();
+    else {
+      report?.('正在等候 PowerShell Shell Integration…');
+      terminal.show(true);
+      start();
+    }
   });
 }
 
@@ -160,6 +183,7 @@ export async function openManualCodexTerminal(vscode: typeof VSCode, options: {
   script: string;
   title?: string;
   beforeCreate?: () => void;
+  report?: (phase: string) => void;
 }): Promise<ManualCodexTerminal> {
   const window: typeof VSCode.window & ShellIntegrationEvents = vscode.window;
   if (process.platform !== 'win32' || vscode.env.remoteName) {
@@ -168,7 +192,7 @@ export async function openManualCodexTerminal(vscode: typeof VSCode, options: {
   const [major, minor] = vscode.version.split('.').map(Number);
   // Older hosts expose these event names as proposed APIs and throw on subscription.
   if (!(major > 1 || major === 1 && minor >= 93) || typeof window.onDidChangeTerminalShellIntegration !== 'function' ||
-    typeof window.onDidStartTerminalShellExecution !== 'function') {
+    typeof window.onDidEndTerminalShellExecution !== 'function') {
     throw new Error('等待 Enter 啟動 Codex CLI 需要支援 Terminal Shell Integration API 的 VS Code 1.93 以上版本。');
   }
   const shellPath = await resolveCodexPowerShell(options.powerShell, options.cwd);
@@ -254,7 +278,8 @@ export async function openManualCodexTerminal(vscode: typeof VSCode, options: {
       message: '請先在此終端開啟 Auto-Accept，再按 Enter 啟動 Codex。'
     });
     closed = window.onDidCloseTerminal(ended => { if (terminal === ended) terminalClosed(); });
-    await initializeShell(window.onDidChangeTerminalShellIntegration, terminal, ready, controller.signal);
+    await initializeShell(window.onDidChangeTerminalShellIntegration, window.onDidEndTerminalShellExecution,
+      terminal, ready, controller.signal, options.report);
     options.beforeCreate?.();
     controller.signal.throwIfAborted();
     armed = true;

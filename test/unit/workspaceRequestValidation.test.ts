@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isWorkspaceRequest, parseWorkspaceRequest } from '../../src/workspace/workspaceRequestValidation';
-import type { WorkspaceRequest } from '../../src/workspace/workspaceProtocol';
+import type { ConnectedScope, WorkspaceRequest } from '../../src/workspace/workspaceProtocol';
 
 const repo = 'a'.repeat(32), sha = 'b'.repeat(40);
 const issue = { projectId: 1, issueIid: 2 }, mr = { projectId: 1, iid: 2 };
 const review = { revision: 'root:1', requestId: 'review-1', tool: 'merge-reviewer' as const };
 /** Public UI contract examples, independent of validator implementation. */
 const requests = {
+  loadEditorDraft: { type: 'loadEditorDraft', connectedScope: 'a'.repeat(24) as ConnectedScope, epoch: 1, editor: 'issue', draftId: 'load-1' },
+  saveEditorDraft: { type: 'saveEditorDraft', connectedScope: 'a'.repeat(24) as ConnectedScope, epoch: 1, editor: 'mr:1:2', draftId: 'save-1', draftSessionId: 'load-1',
+    data: { kind: 'mr', value: { note: 'Keep this note', replies: {}, versions: { note: 'edit-1' }, pending: {} } } },
   gitPickRepository: { type: 'gitPickRepository', requestId: 'repo-pick-1' },
   gitPickBranch: { type: 'gitPickBranch', repositoryId: repo, requestId: 'branch-pick-1' },
   gitPickRemote: { type: 'gitPickRemote', repositoryId: repo, requestId: 'remote-pick-1' },

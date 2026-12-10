@@ -53,7 +53,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<unknow
   let navigation: NavigationViews | undefined;
   const workspacePanel = new WorkspacePanel(context, session, issuePanels, () => navigation?.refresh(), gitRepositories, notifications, operations);
   navigation = new NavigationViews(gitRepositories, workspacePanel, error => notifications.publish({ level: 'error', title: '側欄資料', message: readableError(error), origin: workspacePanel?.getNotificationOrigin() }));
-  shutdownCliTerminals = () => workspacePanel.shutdownCliTerminals();
+  shutdownCliTerminals = async () => {
+    await Promise.all([workspacePanel.shutdownCliTerminals(), workspacePanel.flushEditorDrafts()]);
+  };
   try { await workspacePanel.initializeStorageCleanup(); }
   catch { notifications.publish({ level: 'warn', title: '儲存區清理', message: '部分儲存資料尚未完成清理；已保留原件，下次啟動會重試。' }); }
   gitRepositories.setGitLabProjects(() => workspacePanel?.getGitLabProjects() ?? []);

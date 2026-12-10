@@ -73,7 +73,8 @@ test('a dead control owner that changes to an unconfirmed process state is never
       if (String(args[0]) === ownerPath && ++reads === 2) await fs.writeFile(ownerPath, JSON.stringify(replacement));
       return read(...args);
     });
-    await assert.rejects(acquireStorageControl(f.directory, 'test-control', { timeoutMs: 20 }), /Unconfirmed|previous network owner/);
+    // Allow filesystem round trips to finish so the ownership check decides the error.
+    await assert.rejects(acquireStorageControl(f.directory, 'test-control', { timeoutMs: 1_000 }), /Unconfirmed|previous network owner/);
     assert.deepEqual(JSON.parse(await read(ownerPath, 'utf8')), replacement); mock.mock.restore();
   }
 });
@@ -99,7 +100,7 @@ test('unconfirmed resource owners remain blocked while a proven dead reserved JS
   const reserved = { schema: LEASE_SCHEMA, nonce: 'a'.repeat(36), pid: 2147483647, kind: 'test-control', state: 'reserved', childPid: null };
   for (const state of ['quarantined', 'starting', 'running']) {
     const owner = { ...reserved, state }; await fs.writeFile(ownerPath, JSON.stringify(owner)); await fs.writeFile(f.guard, '');
-    await assert.rejects(acquireStorageControl(f.directory, 'test-control', { timeoutMs: 20 }), /Unconfirmed|previous network owner/);
+    await assert.rejects(acquireStorageControl(f.directory, 'test-control', { timeoutMs: 1_000 }), /Unconfirmed|previous network owner/);
     assert.deepEqual(JSON.parse(await fs.readFile(ownerPath, 'utf8')), owner); assert.equal(await fs.readFile(f.guard, 'utf8'), '');
   }
   await fs.unlink(f.guard); await fs.writeFile(ownerPath, JSON.stringify(reserved));

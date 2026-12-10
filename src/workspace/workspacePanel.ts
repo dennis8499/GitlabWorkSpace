@@ -58,6 +58,9 @@ import type { BmadEnvironmentCheck } from './bmadEnvironmentProtocol';
 import type { BmadCommandRequest, BmadWorkflowSnapshot } from './bmadProtocol';
 import { IssueTimeTracker, gitLabDuration } from './timeTracker';
 import { OperationTracker, isActiveOperation, type WorkspaceOperationState } from './operations';
+import { EditorDraftConflict, EditorDraftStore } from './editorDraftStore';
+import { ISSUE_DRAFT_EDITOR, mergeRequestDraftEditor } from './workspaceProtocol';
+import type { EditorDraftRequest, EditorDraftOutcome, EditorDraftResult } from './editorDraftProtocol';
 import { SnapshotTransport } from './snapshotTransport';
 import { HostUiIntents, type UiIntentTicket } from './hostUiIntents';
 import { uiIntentField, type UiIntentField, type UiIntentValues } from './uiIntentProtocol';
@@ -160,7 +163,7 @@ interface CliMergeRequestBinding {
 }
 const ALLOWED_MODES = new Set<WorkspaceMode>(['dashboard', 'clone', 'sa', 'bmad', 'developer', 'reviewer', 'git']);
 
-interface PendingMrWrite { key: string; marker: string; groupId: number; userId: number; projectId: number; iid: number; discussionId?: string; state: 'sending' | 'uncertain'; }
+interface PendingMrWrite { key: string; marker: string; connectedScope: ConnectedScope; operationId?: string; projectId: number; iid: number; discussionId?: string; state: 'sending' | 'uncertain'; }
 type ActionMetadata = Pick<WorkspaceRequest, 'operationId' | 'operationScope' | 'hostSessionId' | 'scopeEpoch'>;
 type ActionOutcome = Parameters<OperationTracker['noteOutcome']>[1];
 interface WorkspaceRefreshOptions {
@@ -307,6 +310,10 @@ export class WorkspacePanel implements vscode.Disposable {
   private workflowKitRefreshGeneration = 0;
   private workflowKitRefreshTask?: { signature: string; projects: GitLabProject[]; installing: boolean; signal?: AbortSignal; task: Promise<WorkflowKitStatusProof | undefined> };
   private workflowKitInstallRefreshGeneration?: number;
+  private readonly editorDraftStore: EditorDraftStore;
+  private readonly editorDraftSessions = new Map<string, { id: string; revision?: number; tail: Promise<void> }>();
+  private readonly editorDraftWrites = new Set<Promise<void>>();
+  private readonly editorDraftSubmissions = new Map<string, { key: string; ready: Promise<boolean> }>();
   private workflowKitInstallRefreshTask?: { signature: string; installing: boolean; signal?: AbortSignal; task: Promise<WorkflowKitStatusProof | undefined> };
   private operationTracker?: OperationTracker;
   private get operations(): OperationTracker { return this.operationTracker ??= new OperationTracker(operation => {
@@ -375,6 +382,7 @@ export class WorkspacePanel implements vscode.Disposable {
     private notificationCenter?: NotificationCenter,
     operationTracker?: OperationTracker
   ) {
+    this.editorDraftStore = new EditorDraftStore(context.globalStorageUri.fsPath);
     if (operationTracker) {
       this.operationTracker = operationTracker;
       context.subscriptions.push(operationTracker.subscribe(operation => this.post({ type: 'operationChanged', operation })));
@@ -1392,6 +1400,10 @@ export class WorkspacePanel implements vscode.Disposable {
 
   private async handleOperationMessage(value: unknown): Promise<void> {
     let request = parseWorkspaceRequest(value);
+    if (request.type === 'loadEditorDraft' || request.type === 'saveEditorDraft') {
+      await this.handleEditorDraft(request);
+      return;
+    }
     const choice = uiIntentField(request.type);
     if (choice) this.registerUiChoice(request, choice);
     if (request.operationId !== undefined && (typeof request.operationId !== 'string' || !/^[a-z0-9-]{1,100}$/i.test(request.operationId))) throw new Error('操作識別碼無效，請重新載入工作台。');
@@ -1403,6 +1415,19 @@ export class WorkspacePanel implements vscode.Disposable {
     }
     try { await this.runAction(request, async () => {
       if (normalizationError) { this.noteOutcome({ effect: 'none' }); throw normalizationError; }
+      if (request.editorDraftWrite) {
+        const operationId = request.operationId ?? '';
+        const submitted = this.editorDraftSubmissions.get(operationId);
+        this.editorDraftSubmissions.delete(operationId);
+        const editor = request.type === 'issueRequest' ? ISSUE_DRAFT_EDITOR :
+          request.type === 'postMergeRequestNote' || request.type === 'replyMergeRequest'
+            ? mergeRequestDraftEditor(request.projectId, request.iid) : undefined;
+        if (!editor || !submitted || submitted.key !== this.editorDraftKey(editor) || !await submitted.ready ||
+            submitted.key !== this.editorDraftKey(editor)) {
+          this.noteOutcome({ effect: 'none' });
+          throw new Error('草稿尚未儲存，GitLab 操作未送出。');
+        }
+      }
       await this.dispatchMessage(request);
       // Repository adapters already note the authoritative result, including
       // uncertainty after cancellation. A UI summary must not weaken it.
@@ -1414,6 +1439,72 @@ export class WorkspacePanel implements vscode.Disposable {
       if (choice) this.replyUiChoice(request, choice, false, readableError(error));
       throw error;
     }
+  }
+
+  async flushEditorDrafts(): Promise<void> {
+    while (this.editorDraftWrites.size) await Promise.allSettled(this.editorDraftWrites);
+  }
+
+  private editorDraftKey(editor: string): string {
+    return JSON.stringify([this.connectedScopeKey(), this.session.connectionEpoch, editor]);
+  }
+
+  private async handleEditorDraft(request: EditorDraftRequest): Promise<void> {
+    const { connectedScope, epoch, editor, draftId } = request;
+    const panel = this.panel;
+    const current = () => panel && panel === this.panel && connectedScope === this.connectedScopeKey() && epoch === this.session.connectionEpoch;
+    const send = (result: EditorDraftOutcome): void => {
+      if (current()) this.post({ ...result, type: 'editorDraftResult', connectedScope, epoch, editor, draftId } satisfies EditorDraftResult);
+    };
+    if (!current() || this.disposed || !vscode.workspace.isTrusted) return;
+    const key = this.editorDraftKey(editor);
+    let session = this.editorDraftSessions.get(key);
+    const selected = this.selectedMergeRequest?.request;
+    if (request.type === 'loadEditorDraft') {
+      if (editor !== ISSUE_DRAFT_EDITOR && (!selected || editor !== mergeRequestDraftEditor(selected.project_id, selected.iid))) {
+        send({ status: 'error', message: '草稿所屬的 MR 已切換。' });
+        return;
+      }
+      const prior = session?.tail;
+      session = { id: draftId, tail: Promise.resolve() };
+      this.editorDraftSessions.set(key, session);
+      const loading = session;
+      loading.tail = (async () => {
+        try {
+          await prior;
+          const stored = await this.editorDraftStore.load(request);
+          loading.revision = stored.revision;
+          send({ status: 'loaded', data: stored.data });
+        } catch { send({ status: 'error', message: '本機草稿讀取失敗。請重新開啟工作台。' }); }
+      })();
+      await loading.tail;
+      return;
+    }
+    if (session?.id !== request.draftSessionId || (request.data.kind === 'issue') !== (editor === ISSUE_DRAFT_EDITOR)) {
+      send({ status: 'error', message: '草稿尚未載入。' });
+      return;
+    }
+    const writing = session;
+    const ready = writing.tail.then(async () => {
+      try {
+        if (writing.revision === undefined) throw new Error('Draft load failed.');
+        writing.revision = await this.editorDraftStore.save(request, writing.revision, request.data);
+        send({ status: 'saved', revision: writing.revision });
+        return true;
+      } catch (error) {
+        send({ status: 'error', message: error instanceof EditorDraftConflict ? error.message : '本機草稿寫入失敗。請保留目前內容。' });
+        return false;
+      }
+    });
+    const work = ready.then(() => undefined);
+    writing.tail = work;
+    this.editorDraftWrites.add(work);
+    if (request.submittingOperationId) {
+      const operationId = request.submittingOperationId;
+      if (this.editorDraftSubmissions.size >= 200) this.editorDraftSubmissions.delete(this.editorDraftSubmissions.keys().next().value!);
+      this.editorDraftSubmissions.set(operationId, { key, ready });
+    }
+    try { await work; } finally { this.editorDraftWrites.delete(work); }
   }
 
   getOperationScope(): string { return this.operationScope(); }
@@ -2754,7 +2845,8 @@ export class WorkspacePanel implements vscode.Disposable {
 
   private openManualCodexTerminal(cwd: string, powerShell: string, check: () => void, title?: string): Promise<ManualCodexTerminal> {
     return openManualCodexTerminal(vscode, { cwd, powerShell, beforeCreate: check,
-      script: this.context.asAbsolutePath('resources/codex-manual-launch.ps1'), title });
+      script: this.context.asAbsolutePath('resources/codex-manual-launch.ps1'), title,
+      report: phase => this.operationPhase('runCodexCli', phase) });
   }
 
   private prepareCodexPowerShell(cwd: string, configured: string): Promise<string> {
@@ -5929,29 +6021,32 @@ export class WorkspacePanel implements vscode.Disposable {
       throw new Error('MR head SHA 已變更或審查內容已切換，請先重新整理。');
     }
     if (discussionId && !detail.discussions.some((item) => item.id === discussionId)) throw new Error('找不到這則 MR 討論，請重新整理。');
-    const groupId = this.session.selectedGroup!.id;
-    const userId = this.currentUser!.id;
-    const key = createHash('sha256').update([this.session.baseUrl, userId, projectId, iid, latest.diff_refs?.head_sha ?? '', discussionId ?? '', body.trim()].join('\0')).digest('hex');
+    const connectedScope = this.connectedScopeKey();
+    if (!connectedScope) throw new Error('請先確認 GitLab 帳號及 Group。');
+    const operationId = this.operationContext.getStore();
+    const key = createHash('sha256').update([connectedScope, projectId, iid, latest.diff_refs?.head_sha ?? '', discussionId ?? '', body.trim()].join('\0')).digest('hex');
     const marker = `<!-- gitlab-workspace:mr-write:${key} -->`;
     if (this.mrWritesInFlight.has(key)) throw new Error('此 MR 評論正在處理中。');
     this.mrWritesInFlight.add(key);
     try {
-    const pending = this.pendingMrWrites().find((item) => item.key === key && item.groupId === groupId && item.userId === userId);
+    const pending = this.pendingMrWrites().find(item => item.key === key && item.connectedScope === connectedScope);
     const hasMarker = async (): Promise<boolean> => {
       const discussions = await client.listMergeRequestDiscussions(projectId, iid);
       return discussions.some((discussion) => discussion.notes.some((note) => note.body.includes(marker)));
     };
     if (await hasMarker()) {
       await this.savePendingMrWrite(undefined, key);
+      this.noteOutcome({ effect: 'applied' });
       this.post({ type: 'message', message: '已在 GitLab 找到這筆評論，已完成對帳。' });
-      await this.refreshMergeRequestData(projectId, iid, 'discussions');
+      await this.reconcileAfterWrite(() => this.refreshMergeRequestData(projectId, iid, 'discussions'));
       return;
     }
     if (pending) {
       const confirm = await vscode.window.showWarningMessage('先前的評論送出結果仍不確定。已查詢 GitLab 但尚未找到標記；請先人工確認此 MR，確認不存在後才可重試。', { modal: true }, '我已確認不存在，重試');
       if (confirm !== '我已確認不存在，重試') { this.noteOutcome({ status: 'cancelled', effect: 'none' }); return; }
     }
-    await this.savePendingMrWrite({ key, marker, groupId, userId, projectId, iid, discussionId, state: 'sending' }, key);
+    const journal = { key, marker, connectedScope, operationId, projectId, iid, discussionId };
+    await this.savePendingMrWrite({ ...journal, state: 'sending' }, key);
     const markedBody = `${body.trim()}\n\n${marker}`;
     try {
       await beforePublish?.();
@@ -5965,7 +6060,7 @@ export class WorkspacePanel implements vscode.Disposable {
     } catch (error) {
       const found = await hasMarker().catch(() => false);
       if (!found) {
-        await this.savePendingMrWrite({ key, marker, groupId, userId, projectId, iid, discussionId, state: 'uncertain' }, key);
+        await this.savePendingMrWrite({ ...journal, state: 'uncertain' }, key);
         this.noteOutcome({ effect: 'unknown' });
         throw new Error(`評論送出結果尚未確認；已保留對帳標記，請先檢查 GitLab，不會自動重送。${readableError(error)}`, { cause: error });
       }
@@ -6021,7 +6116,7 @@ export class WorkspacePanel implements vscode.Disposable {
     const scope = this.operationScope();
     const resourceKey = `mr:${projectId}:${iid}`;
     const pending = this.pendingMrWrites().filter(item => item.projectId === projectId && item.iid === iid &&
-      item.groupId === this.session.selectedGroup?.id && item.userId === this.currentUser?.id);
+      item.connectedScope === this.connectedScopeKey());
     const client = await this.session.getClient();
     this.operationPhase('reconcileMergeRequestWrite', '正在 GitLab 核對評論標記…');
     const discussions = await client.listMergeRequestDiscussions(projectId, iid);
@@ -6035,8 +6130,19 @@ export class WorkspacePanel implements vscode.Disposable {
       if (confirmed !== '已確認評論不存在') { this.noteOutcome({ status: 'cancelled', effect: 'none' }); return; }
       if (scope !== this.operationScope()) throw new Error('帳號或工作區已變更，請重新核對。');
     }
-    for (const item of pending) await this.savePendingMrWrite(undefined, item.key);
-    this.resolveUnknownFor(resourceKey, found.length ? 'applied' : 'none');
+    for (const item of pending) {
+      if (item.operationId) {
+        const effect = found.includes(item) ? 'applied' : 'none';
+        const outcome = { status: 'succeeded', effect, phase: '已核對 MR 留言' } as const;
+        if (this.operations.get(item.operationId)) this.operations.resolveUnknown(item.operationId, outcome);
+        else this.operations.recoverConfirmed({
+          requestId: item.operationId, resourceKey, action: item.discussionId ? 'replyMergeRequest' : 'postMergeRequestNote',
+          label: '核對 MR 留言', kind: 'write', scopeRevision: scope,
+          phase: '核對 MR 留言', status: 'failed', effect: 'unknown', startedAt: Date.now()
+        }, outcome);
+      }
+      await this.savePendingMrWrite(undefined, item.key);
+    }
     await this.refreshMergeRequestData(projectId, iid, 'discussions');
     this.post({ type: 'message', message: found.length ? '已在 GitLab 找到評論，完成寫入結果核對。' : '已確認評論不存在，現在可重新送出。' });
   }
@@ -6120,15 +6226,13 @@ export class WorkspacePanel implements vscode.Disposable {
 
   private pendingMrWrites(): PendingMrWrite[] {
     const entries = this.context.globalState.get<PendingMrWrite[]>(MR_WRITES_KEY, []) ?? [];
-    return Array.isArray(entries) ? entries.filter((item) => item && typeof item.key === 'string' && typeof item.marker === 'string' &&
-      Number.isSafeInteger(item.groupId) && Number.isSafeInteger(item.userId) && Number.isSafeInteger(item.projectId) &&
+    return Array.isArray(entries) ? entries.filter((item) => item && typeof item.key === 'string' && typeof item.marker === 'string' && typeof item.connectedScope === 'string' &&
+      Number.isSafeInteger(item.projectId) &&
       Number.isSafeInteger(item.iid) && (item.state === 'sending' || item.state === 'uncertain')) : [];
   }
 
   private async savePendingMrWrite(entry: PendingMrWrite | undefined, key: string): Promise<void> {
-    const groupId = this.session.selectedGroup?.id;
-    const userId = this.currentUser?.id;
-    const entries = this.pendingMrWrites().filter((item) => item.key !== key || item.groupId !== groupId || item.userId !== userId);
+    const entries = this.pendingMrWrites().filter(item => item.key !== key);
     if (entry && entries.length >= 250) throw new Error('待核對的 MR 寫入已達 250 筆，請先核對既有結果後再發布。');
     if (entry) entries.unshift(entry);
     await this.context.globalState.update(MR_WRITES_KEY, entries);
@@ -6283,10 +6387,7 @@ export class WorkspacePanel implements vscode.Disposable {
     this.groupRoot = context.root; this.workspaceRootError = context.error ?? match.reason;
     this.cloneRoot = context.root;
     void this.watchRepositoryRemotes(signal);
-    const proof = await this.refreshWorkflowKitInstallState(publish, signal, { context, checked: context.root ? {
-      root: context.root, profile: match.profile, error: context.error ?? (match.status === 'error' ? match.reason : undefined),
-      remoteFingerprint: match.repositories.find(repo => sameLocalPath(repo.path, context.root!))?.remoteFingerprint
-    } : undefined });
+    const proof = await this.refreshWorkflowKitInstallState(publish, signal, context);
     if (!current()) return;
     if (this.activeMode === 'bmad' && this.panel?.visible !== false && this.webviewReady) {
       void this.refreshBmadWorkflow().catch(error => this.post({ type: 'error', message: readableError(error) }));
@@ -6295,8 +6396,7 @@ export class WorkspacePanel implements vscode.Disposable {
   }
 
   /** Settings and installation need only the selected target, never its child repositories. */
-  private refreshWorkflowKitInstallState(publish = true, signal?: AbortSignal,
-    prepared?: { context: ProjectRootContext; checked: Awaited<ReturnType<typeof inspectWorkflowKitInstallRoot>> | undefined }): Promise<WorkflowKitStatusProof | undefined> {
+  private refreshWorkflowKitInstallState(publish = true, signal?: AbortSignal, resolved?: ProjectRootContext): Promise<WorkflowKitStatusProof | undefined> {
     if (signal?.aborted) return Promise.resolve(undefined);
     const signature = this.projectContextSignature(), installing = this.workflowKit.snapshot.installing;
     const pending = this.workflowKitInstallRefreshTask;
@@ -6304,9 +6404,9 @@ export class WorkspacePanel implements vscode.Disposable {
         (!pending.signal || pending.signal === signal) && !pending.signal?.aborted) return pending.task;
     const generation = this.workflowKitInstallRefreshGeneration = (this.workflowKitInstallRefreshGeneration ?? 0) + 1;
     const current = () => !signal?.aborted && !this.disposed && signature === this.projectContextSignature() &&
-      (!signal || generation === this.workflowKitInstallRefreshGeneration);
-    const task = Promise.resolve().then(() => this.refreshWorkflowKitInstallStateNow(publish, signal, prepared, current)).catch(error => {
-      if (signal && !current()) return undefined;
+      generation === this.workflowKitInstallRefreshGeneration && installing === this.workflowKit.snapshot.installing;
+    const task = Promise.resolve().then(() => this.refreshWorkflowKitInstallStateNow(publish, signal, current, resolved)).catch(error => {
+      if (!current()) return undefined;
       throw error;
     });
     const entry = { signature, installing, signal, task };
@@ -6316,13 +6416,11 @@ export class WorkspacePanel implements vscode.Disposable {
   }
 
   private async refreshWorkflowKitInstallStateNow(publish: boolean, signal: AbortSignal | undefined,
-    prepared: { context: ProjectRootContext; checked: Awaited<ReturnType<typeof inspectWorkflowKitInstallRoot>> | undefined } | undefined,
-    current: () => boolean): Promise<WorkflowKitStatusProof | undefined> {
+    current: () => boolean, resolved?: ProjectRootContext): Promise<WorkflowKitStatusProof | undefined> {
     if (!current()) return;
-    const context = prepared?.context ?? await this.resolveProjectContext();
+    const context = resolved ?? await this.resolveProjectContext();
     if (!current()) return;
-    const checked = prepared ? prepared.checked
-      : context.root && !context.error ? await inspectWorkflowKitInstallRoot(context.root, signal) : undefined;
+    const checked = context.root && !context.error ? await inspectWorkflowKitInstallRoot(context.root, signal) : undefined;
     if (!current()) return;
     if (context.folders.length === 1 && this.context.workspaceState.get<string>(PROJECT_FOLDER_KEY) !== context.selectedFolderUri) {
       await this.context.workspaceState.update(PROJECT_FOLDER_KEY, context.selectedFolderUri);
@@ -6340,7 +6438,7 @@ export class WorkspacePanel implements vscode.Disposable {
       profile: checked?.profile, error: context.error ?? checked?.error, remoteFingerprint: checked?.remoteFingerprint });
     this.skillsContextCache = undefined;
     if (publish) this.sendSnapshot();
-    const proof = await this.workflowKit.refreshStatus(signal);
+    const proof = await this.workflowKit.refreshStatus(signal, false, current);
     if (!current()) return;
     const state = this.workflowKit.snapshot.state;
     const requestId = this.operationContext.getStore();

@@ -29,7 +29,7 @@ const dictionary = (rule: Check, max = 1000): Check => ({ kind: 'dictionary', ru
 const strings = array(key), ids = array(id, 10000), tool = one('merge-reviewer', 'release-reviewer');
 const source = one('gitea', 'github'), mode = one('dashboard', 'clone', 'sa', 'bmad', 'developer', 'reviewer', 'git');
 const metadata: Shape = { operationId: optional({ kind: 'operationId' }),
-  operationScope: optional(string(500)), hostSessionId: optional(identity), scopeEpoch: optional(integer), projectRevision: optional(key),
+  operationScope: optional(string(500)), hostSessionId: optional(identity), scopeEpoch: optional(integer), projectRevision: optional(key), editorDraftWrite: optional(boolean),
   uiIntentId: optional(object({ viewId: identity, sequence: integer })), hostNavigationGeneration: optional(integer) };
 const issueMetadata: Shape = { requestId: optional(identity), operationId: optional(identity), operationScope: optional(string(500)),
   projectId: optional(id), issueIid: optional(id) };
@@ -58,6 +58,31 @@ const invokeSchemas = {
 const invoke = variant(Object.fromEntries(Object.entries(invokeSchemas).map(([action, fields]) =>
   [action, { payload: { kind: 'defaultObject', rule: object(fields) } }])),
 { ...issueMetadata, type: one('invoke'), issueId: id }, 'action');
+const draftText = string(1_100_000);
+const draftForm = object({
+  title: draftText, description: draftText, assigneeId: string(80), labels: array(string(255)),
+  milestoneId: string(80), dueDate: string(32), startDate: string(32), confidential: boolean, discussionLocked: boolean
+});
+const draftSubmission = object({
+  issueId: nullable(id), projectId: id, action: nullable(one(...Object.keys(invokeSchemas))), replyId: nullable(key),
+  issueIid: optional(id), operationId: optional(identity), resourceKey: optional(key), scopeRevision: optional(key),
+  lockKey: optional(key), draftVersion: optional(identity), creating: boolean, form: nullable(draftForm),
+  submission: nullable(object({ body: optional(draftText), taskId: optional(key), taskTitle: draftText, taskDescription: draftText }))
+});
+const draftData = variant({
+  issue: { value: object({
+    create: dictionary(draftForm), issues: dictionary(draftForm),
+    conversations: dictionary(object({ comment: draftText, reply: dictionary(draftText), internal: optional(boolean) })),
+    childTasks: optional(dictionary(object({ selectedId: optional(key), drafts: dictionary(object({ title: draftText, description: draftText })) }))),
+    tabs: optional(dictionary(object({ tab: one('content', 'relations', 'time'), revision: integer }))),
+    pending: optional(dictionary(draftSubmission)), uncertain: optional(dictionary(draftSubmission)), versions: optional(dictionary(identity, 10_000))
+  }) },
+  mr: { value: object({
+    note: draftText, replies: dictionary(draftText), versions: dictionary(identity, 10_000),
+    pending: dictionary(object({ field: key, version: identity }))
+  }) }
+}, {}, 'kind');
+const draftAddress: Shape = { connectedScope: identity, epoch: integer, editor: string(80, 1), draftId: identity };
 const issueSchemas = {
   ready: {}, reconcileOperations: { pendingIds: optional(array(identity, 200)) }, confirmOperationResult: { targetOperationId: identity },
   cancelUpload: { targetRequestId: identity }, refresh: {},
@@ -111,6 +136,8 @@ const codexSourceSchemas: Record<string, Shape> = {
 };
 const codexCliSource = variant(codexSourceSchemas, {}, 'kind');
 export const workspaceRequestSchemas = {
+  loadEditorDraft: draftAddress,
+  saveEditorDraft: { ...draftAddress, draftSessionId: identity, data: draftData, submittingOperationId: optional({ kind: 'operationId' }) },
   runCodexCli: { source: codexCliSource },
   resetCodexCliRun: { runId: identity }, showCodexCliTerminal: { runId: identity },
   codexCliSettings: { action: one('check', 'login', 'executable') },

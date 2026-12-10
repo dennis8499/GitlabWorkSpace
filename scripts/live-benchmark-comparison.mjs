@@ -8,7 +8,42 @@ function metricChange(current, baseline, limitPercent) {
     return { current: current ?? null, baseline: baseline ?? null, increasePercent: null, status: 'BLOCKED' };
   }
   const increasePercent = Number(((current / baseline - 1) * 100).toFixed(2));
-  return { current, baseline, increasePercent, limitPercent, status: increasePercent <= limitPercent ? 'PASS' : 'FAIL' };
+  const withinLimit = current * 100 <= baseline * (100 + limitPercent);
+  return { current, baseline, increasePercent, limitPercent, status: withinLimit ? 'PASS' : 'FAIL' };
+}
+
+const sha256 = /^[a-f0-9]{64}$/;
+const memoryFields = ['extensionHostRssBytes', 'extensionHostHeapUsedBytes', 'rendererHeapUsedBytes', 'rendererHeapTotalBytes'];
+const isMeasurement = (value) => Number.isFinite(value) && value >= 0;
+const hasText = (value) => typeof value === 'string' && value.length > 0;
+
+function hasMeasurements(samples, count, isValid = isMeasurement) {
+  return Array.isArray(samples) && samples.length === count && samples.every(isValid);
+}
+
+function hasRequiredSamples(runs, report, reference) {
+  return runs.length === 10 && runs.every((run) =>
+    run.version === reference.version && run.expectedGitLabVersion === reference.version &&
+    run.selectedGroup === reference.selectedGroup && run.cdpBrowser === reference.cdpBrowser &&
+    run.vscodeVersion === report.vscodeVersion && run.testedArtifact?.sha256 === report.testedArtifact.sha256 &&
+    run.fixture?.kind === 'load' && run.fixture.runId === report.runId &&
+    run.fixture.expectedRepoCount === 20 && run.fixture.renderedGraphNodes === 200 &&
+    isMeasurement(run.coldInteractiveReadyMs) &&
+    Number.isSafeInteger(run.localSearchApiRequests) && run.localSearchApiRequests >= 0 &&
+    hasMeasurements(run.warmNavigationMs?.samples, 30) && hasMeasurements(run.localRepoSearchMs?.samples, 30) &&
+    hasMeasurements(run.memory?.samples, 32, (sample) => sample &&
+      memoryFields.every((field) => Number.isSafeInteger(sample[field]) && sample[field] > 0) &&
+      sample.rendererHeapUsedBytes <= sample.rendererHeapTotalBytes));
+}
+
+function followsPairOrder(runs, firstPosition) {
+  return runs.every((run, index) =>
+    run.round === index + 1 && run.pairPosition === (index % 2 === 0 ? firstPosition : 3 - firstPosition) &&
+    run.webview?.targetId && run.memory.samples.every((sample, point) => {
+      if (point === 0) return sample.stage === 'interactive';
+      if (point === 31) return sample.stage === 'graph-rendered';
+      return sample.stage === 'warm-navigation' && sample.operation === point;
+    }));
 }
 
 function collect(environmentResults) {
@@ -29,8 +64,14 @@ function collect(environmentResults) {
 export function compareLiveBenchmarks(current, baseline, limitPercent = 10) {
   const identityMatches = current?.schema === 'GitLabWorkspaceLiveVerification/v1' &&
     baseline?.schema === 'GitLabWorkspaceLiveVerification/v1' && current.mode === 'benchmark' && baseline.mode === 'benchmark' &&
-    current.fixture === baseline.fixture && current.fixture === 'load' && current.runId === baseline.runId &&
-    current.vscodeVersion === baseline.vscodeVersion && current.testedArtifact?.sha256 !== baseline.testedArtifact?.sha256;
+    current.fixture === baseline.fixture && current.fixture === 'load' && hasText(current.runId) && current.runId === baseline.runId &&
+    hasText(current.vscodeVersion) && current.vscodeVersion === baseline.vscodeVersion &&
+    sha256.test(current.testedArtifact?.sha256) && sha256.test(baseline.testedArtifact?.sha256) &&
+    current.testedArtifact.sha256 !== baseline.testedArtifact.sha256 &&
+    [current, baseline].every((report) => Array.isArray(report.environments) && report.environments.length > 0 &&
+      report.environments.every((run) => hasText(run?.environment)) &&
+      (report.failures === undefined || Array.isArray(report.failures))) &&
+    current.paired === baseline.paired;
   if (!identityMatches) return { status: 'BLOCKED', reason: 'Baseline and revision must use distinct VSIX files, the same load run, benchmark tool, and VS Code version.' };
 
   const currentNames = [...new Set((current.environments ?? []).map((result) => result.environment))];
@@ -39,16 +80,18 @@ export function compareLiveBenchmarks(current, baseline, limitPercent = 10) {
     const baselineRuns = (baseline.environments ?? []).filter((item) => item.environment === environment);
     const result = currentRuns[0];
     const old = baselineRuns[0];
-    const hasRequiredSamples = (runs) => runs.length === 10 && runs.every((run) =>
-      (run.warmNavigationMs?.samples?.length ?? 0) === 30 && (run.localRepoSearchMs?.samples?.length ?? 0) === 30);
-    const baselineHasOnlyMeasuredThresholdFailures = old?.status === 'FAIL' &&
-      !(baseline.failures ?? []).some((failure) => failure.environment === environment);
-    const baselineIsUsable = old?.status === 'PASS' || baselineHasOnlyMeasuredThresholdFailures;
-    if (!old || result.version !== old.version || result.selectedGroup !== old.selectedGroup || result.status !== 'PASS' || !baselineIsUsable) {
-      return { environment, status: 'BLOCKED', reason: 'The revision must PASS and the baseline must complete against the same GitLab version and Group; baseline test failures block comparison.' };
+    const runFailed = [baseline, current].some((report) =>
+      report.failures?.some((failure) => failure?.environment === environment));
+    if (!old || runFailed || !hasText(result.version) || !hasText(result.selectedGroup) || !hasText(result.cdpBrowser) ||
+      currentRuns.some((run) => run.status !== 'PASS') ||
+      baselineRuns.some((run) => run.status !== 'PASS' && run.status !== 'FAIL')) {
+      return { environment, status: 'BLOCKED', reason: 'Both artifacts must complete the same GitLab fixture without a test failure.' };
     }
-    if (!hasRequiredSamples(currentRuns) || !hasRequiredSamples(baselineRuns)) {
-      return { environment, status: 'BLOCKED', reason: 'Each side must contain 10 isolated cold sessions and 30 warm/search samples per session.' };
+    if (!hasRequiredSamples(currentRuns, current, result) || !hasRequiredSamples(baselineRuns, baseline, result)) {
+      return { environment, status: 'BLOCKED', reason: 'Each artifact requires 10 matching sessions with 30 warm, 30 search and 32 valid heap samples each.' };
+    }
+    if (current.paired && (!followsPairOrder(currentRuns, 2) || !followsPairOrder(baselineRuns, 1))) {
+      return { environment, status: 'BLOCKED', reason: 'Paired reports require alternating artifact order and ordered heap samples from the Webview.' };
     }
     const currentMetrics = collect(currentRuns);
     const baselineMetrics = collect(baselineRuns);

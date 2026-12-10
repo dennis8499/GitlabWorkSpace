@@ -8,13 +8,20 @@ import { fileURLToPath } from 'node:url';
 import acceptance from './live-acceptance-fixture.cjs';
 import { cleanupAcceptance } from './live-validation.mjs';
 
-const { acceptanceTarget, acceptanceSchema, ownershipFile, acceptancePaths, readAcceptanceManifest, assertAcceptanceReport, assertAcceptanceRemote } = acceptance;
+const { acceptanceTarget, acceptanceSchema, ownershipFile, acceptancePaths, readAcceptanceManifest, assertAcceptanceReport, assertAcceptanceRemote, assertFixturePath } = acceptance;
 const runId = 'fixture-1';
 
 function fixture(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'glw-acceptance-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const locations = acceptancePaths(root, runId);
+  t.after(() => {
+    const checkoutOwner = path.dirname(locations.checkout);
+    if (existsSync(checkoutOwner)) {
+      assertFixturePath(checkoutOwner, checkoutOwner, true);
+      rmSync(checkoutOwner, { recursive: true, force: true });
+    }
+  });
   const ownerMarker = locations.slug + '-unique';
   const manifest = {
     ...acceptanceTarget, schema: acceptanceSchema, phase: 'ready', runId, checkoutRoot: locations.checkout,
@@ -33,7 +40,7 @@ function fixture(t) {
   const projects = [{ id: 4, path_with_namespace: locations.group + '/service', description }];
   const requests = [];
   const client = {
-    key: 'ce16', url: new URL(acceptanceTarget.url),
+    key: acceptanceTarget.environment, url: new URL(acceptanceTarget.url),
     async request(route, options) {
       requests.push({ route, method: options?.method ?? 'GET' });
       if (route === 'user') return { id: 2 };
@@ -162,15 +169,15 @@ test('a passing smoke report cannot stand in for executed acceptance checks', ()
   assert.throws(() => assertAcceptanceReport({ status: 'PASS', acceptance: { ...acceptance, 'merge-request': 'SKIPPED' } }), /required live acceptance/);
 });
 
-test('acceptance commands reject a nonfixture endpoint before making an authenticated request', () => {
+test('acceptance commands reject an unpinned environment before making an authenticated request', () => {
   const entry = fileURLToPath(new URL('./live-validation.mjs', import.meta.url));
   const blockNetwork = 'data:text/javascript,' + encodeURIComponent("globalThis.fetch = () => { throw new Error('Unexpected validation fetch'); };");
   for (const command of ['setup-acceptance', 'cleanup-acceptance']) {
-    const invocation = spawnSync(process.execPath, ['--import', blockNetwork, entry, command, '--environment', 'ce16', '--run-id', runId], {
-      encoding: 'utf8', env: { ...process.env, GLW_CE16_URL: 'https://invalid.example.test', GLW_CE16_TOKEN: 'fixture-credential' }
+    const invocation = spawnSync(process.execPath, ['--import', blockNetwork, entry, command, '--environment', 'unpinned', '--run-id', runId], {
+      encoding: 'utf8', env: { ...process.env, GLW_CURRENT_TOKEN: 'fixture-credential' }
     });
     assert.equal(invocation.status, 1);
-    assert.match(invocation.stderr, /requires the isolated CE 16\.11\.10 instance/);
+    assert.match(invocation.stderr, /Choose --environment current/);
     assert.doesNotMatch(invocation.stderr, /Unexpected validation fetch|fixture-credential/);
   }
 });

@@ -99,11 +99,12 @@ export async function secureRuntimeDirectory(directory: string): Promise<void> {
   const info = await lstat(directory);
   if (!info.isDirectory() || info.isSymbolicLink()) throw new NetworkLeaseError('Network coordination directory must be a local directory, not a link.', 'unsafe-path');
 }
-export async function atomicNetworkJson(file: string, value: unknown, options: Pick<NetworkLeaseOptions, 'signal' | 'deadline'> = {}): Promise<void> {
+export async function atomicNetworkJson(file: string, value: unknown,
+  options: Pick<NetworkLeaseOptions, 'signal' | 'deadline'> & { flush?: boolean } = {}): Promise<void> {
   checkNetworkBudget(options);
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
-    await writeFile(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600, flag: 'wx', signal: options.signal });
+    await writeFile(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600, flag: 'wx', signal: options.signal, flush: options.flush });
     const deadline = Math.min(Date.now() + 2_000, options.deadline ?? Infinity);
     for (;;) {
       checkNetworkBudget(options);

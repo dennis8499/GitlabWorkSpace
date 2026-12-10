@@ -397,6 +397,12 @@ export class GitRepositoryService implements vscode.Disposable {
   }
 
   /** Unsolicited UI updates must never start Git reads or expose unread revisions. */
+  getCachedAvailability(): { available: boolean; message?: string } {
+    return getWorkspaceCapabilities(vscode.workspace?.workspaceFolders).isVirtualWorkspace
+      ? { available: false, message: VIRTUAL_WORKSPACE_REASON }
+      : { available: this.enabled, message: this.error };
+  }
+
   getCachedSummaryState(): { repositories: GitRepositorySummary[]; available: boolean; message?: string; revision: number } {
     if (getWorkspaceCapabilities(vscode.workspace?.workspaceFolders).isVirtualWorkspace) return {
       repositories: [], available: false, message: VIRTUAL_WORKSPACE_REASON, revision: this.repositoriesRevision

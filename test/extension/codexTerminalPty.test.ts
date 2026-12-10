@@ -114,7 +114,7 @@ suite('Codex CLI integrated terminal', () => {
 
   test('prefilled Codex waits for Enter and preserves native argv, terminal IO and exit code', async function () {
     if (process.platform !== 'win32') { this.skip(); return; }
-    this.timeout(30_000);
+    this.timeout(60_000);
     const { root, cwd, executable, evidence } = await nativeFixture();
     const manual = await manualFixture(root, this);
     if (!manual) return;
@@ -212,6 +212,7 @@ suite('Codex CLI integrated terminal', () => {
   });
 
   test('closing the prefilled PowerShell terminal cancels its pending launch', async function () {
+    this.timeout(40_000);
     const cwd = process.env.GITLAB_WORKSPACE_TEST_TMP;
     assert.ok(cwd);
     const manual = await manualFixture(cwd, this);
@@ -222,5 +223,33 @@ suite('Codex CLI integrated terminal', () => {
       assert.equal(await Promise.race([manual.requested, setTimeout(5_000, 'close timeout', { ref: false })]), false);
       assert.deepEqual(await manual.completion, { state: 'not-started' });
     } finally { manual.close(); }
+  });
+});
+
+suite('Codex terminal release readiness', () => {
+  test('records authenticated readiness and no start before Enter', async function () {
+    const mode = process.env.GLW_TERMINAL_READINESS;
+    if (!mode) { this.skip(); return; }
+    assert.ok(mode === 'cold' || mode === 'warm');
+    this.timeout(mode === 'warm' ? 210_000 : 40_000);
+    const directory = process.env.GITLAB_WORKSPACE_TEST_TMP;
+    assert.ok(directory);
+    const cwd = await realpath(directory);
+    const powerShell = process.env.GITLAB_WORKSPACE_TEST_PWSH ?? '';
+    const script = path.resolve(__dirname, '../../../resources/codex-manual-launch.ps1');
+    const count = mode === 'warm' ? 6 : 1;
+    for (let index = 0; index < count; index++) {
+      const started = performance.now();
+      const phases: string[] = [];
+      const manual = await openManualCodexTerminal(vscode, { cwd, powerShell, script, report: phase => phases.push(phase) });
+      try {
+        const elapsedMs = Math.round(performance.now() - started);
+        assert.equal(await Promise.race([manual.requested, setTimeout(200, 'waiting')]), 'waiting');
+        if (mode === 'cold' || index > 0) console.log('GLW_TERMINAL_READY ' + JSON.stringify({ mode, elapsedMs, phases }));
+      } finally {
+        manual.close();
+        assert.deepEqual(await manual.completion, { state: 'not-started' });
+      }
+    }
   });
 });

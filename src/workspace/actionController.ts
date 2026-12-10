@@ -117,7 +117,7 @@ export class ActionController {
     }
   }
 
-  dispatch(request: { type: string; [key: string]: any }): DispatchResult {
+  dispatch(request: { type: string; [key: string]: any }, beforeSend?: (operation: WorkspaceOperationState) => void): DispatchResult {
     if (this.context.workspaceCapabilities) {
       try { assertWorkspaceAction(this.context.workspaceCapabilities, request); }
       catch (error) { return { status: 'blocked', reason: error instanceof Error ? error.message : '此功能需要本機專案資料夾。' }; }
@@ -146,6 +146,7 @@ export class ActionController {
     this.publishChanges();
     try {
       const hostSessionId = this.replica.sessionId ?? this.context.hostSessionId;
+      beforeSend?.(state);
       this.send({ ...request, operationId, operationScope: state.scopeRevision,
         ...(hostSessionId ? { hostSessionId } : {}),
         ...(this.context.scopeEpoch !== undefined ? { scopeEpoch: this.context.scopeEpoch } : {}) });

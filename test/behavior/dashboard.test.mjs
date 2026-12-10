@@ -44,14 +44,14 @@ test('persistent navigation stays outside Issue details and retains the comment 
   const comment = document.querySelector('.issue-embed textarea');
   comment.value = 'Keep this comment while switching functions';
   comment.dispatchEvent(new view.dom.window.Event('input', { bubbles: true })); await view.tick();
-  const drafts = JSON.stringify(view.savedState.issueEditorDrafts);
+  const drafts = JSON.stringify(view.issueDraft());
   assert.match(drafts, /Keep this comment/);
   assert.equal(document.querySelector('.workspace-navigation').closest('.workbench'), null);
   assert.equal(document.querySelector('.mode-navigation [aria-current="page"]').dataset.mode, 'developer');
   document.querySelector('.mode-navigation [data-mode="sa"]').click(); await view.tick();
   assert.equal(view.requests.findLast(request => request.type === 'setMode').mode, 'sa');
   assert.ok(view.requests.some(request => request.type === 'closeIssue'));
-  assert.equal(JSON.stringify(view.savedState.issueEditorDrafts), drafts);
+  assert.equal(JSON.stringify(view.issueDraft()), drafts);
 });
 
 test('the project scan sends one request, follows the host local destination and preserves its progress and retry', async t => {
@@ -394,22 +394,24 @@ test('responsiveness: internal comment drafts preserve their visibility across I
   await open(view, 0, 1);
   comment(view).value = 'Internal conversation draft'; comment(view).dispatchEvent(new view.dom.window.Event('input', { bubbles: true }));
   checkbox(view).click();
-  assert.equal(view.savedState.issueEditorDrafts['instance-user'].conversations[101].internal, true, 'the final visibility change is saved synchronously');
+  assert.equal(view.issueDraft().conversations[101].internal, true, 'the final visibility change is saved synchronously');
   await open(view, 1, 2);
   assert.equal(checkbox(view).checked, false);
+  comment(view).value = 'Public conversation draft';
+  comment(view).dispatchEvent(new view.dom.window.Event('input', { bubbles: true }));
+  await view.tick();
   await open(view, 0, 3);
   assert.equal(comment(view).value, 'Internal conversation draft');
   assert.equal(checkbox(view).checked, true);
   const saved = structuredClone(view.savedState);
-  saved.issueEditorDrafts['instance-user'].conversations[102] = { comment: 'Legacy public draft', reply: {} };
   view.dom.window.close();
-  const restored = await mount(saved, data); t.after(() => restored.dom.window.close());
+  const restored = await mount(saved, data, {}, () => {}, { drafts: view.drafts }); t.after(() => restored.dom.window.close());
   await open(restored, 0, 4);
   assert.equal(comment(restored).value, 'Internal conversation draft');
   assert.equal(checkbox(restored).checked, true);
   await open(restored, 1, 5);
-  assert.equal(comment(restored).value, 'Legacy public draft');
-  assert.equal(checkbox(restored).checked, false, 'legacy drafts retain the public default');
+  assert.equal(comment(restored).value, 'Public conversation draft');
+  assert.equal(checkbox(restored).checked, false);
 });
 
 test('responsiveness: repeated Home and ArrowUp focus requests work after pointer or Tab focus', async t => {
@@ -434,11 +436,11 @@ test('responsiveness: cancel editing discards only the current Issue form and pr
   const data = snapshot(); data.issues[0].description = 'Server description';
   const otherForm = { title: 'Other draft', description: 'Keep other description', assigneeId: '', labels: [], milestoneId: '', dueDate: '', startDate: '', confidential: false, discussionLocked: false };
   const submission = { issueId: 102, projectId: 2, issueIid: 2, action: 'note', replyId: null, submission: { body: 'Verify previous write', taskTitle: '', taskDescription: '' }, form: null, creating: false, resourceKey: 'issue:2:2', scopeRevision: 'team-scope:root-team' };
-  const saved = { mode: 'developer', issueEditorDrafts: { 'instance-user': {
+  const issueDraft = {
     create: { 2: otherForm }, issues: { 102: otherForm }, conversations: { 101: { comment: 'Keep conversation', reply: { thread: 'Keep reply' }, internal: true } },
     uncertain: { 'unknown-prior': { ...submission, operationId: 'unknown-prior' } }, pending: { 'pending-prior': { ...submission, operationId: 'pending-prior' } }
-  } } };
-  const view = await mount(saved, data); t.after(() => view.dom.window.close());
+  };
+  const view = await mount({ mode: 'developer' }, data, {}, () => {}, { issueDraft }); t.after(() => view.dom.window.close());
   view.send({ type: 'issueNavigation', navigation: { mode: 'detail', projectId: 1, issueIid: 1, revision: 1 } }); await view.tick();
   view.send({ type: 'issueResponse', revision: 1, response: { type: 'detailData', data: { ...issueDetailData(data.issues[0], data.projects[0]), canEdit: true, canComment: true, canInternalComment: true } } }); await view.tick();
   const document = view.dom.window.document;
@@ -449,10 +451,10 @@ test('responsiveness: cancel editing discards only the current Issue form and pr
   title().value = 'Cancelled title'; title().dispatchEvent(new view.dom.window.Event('input', { bubbles: true }));
   await view.tick();
   description().value = 'Cancelled description'; description().dispatchEvent(new view.dom.window.Event('input', { bubbles: true }));
-  const before = structuredClone(view.savedState.issueEditorDrafts['instance-user']);
+  const before = structuredClone(view.issueDraft());
   assert.equal(before.issues[101].title, 'Cancelled title');
   edit().click();
-  const after = view.savedState.issueEditorDrafts['instance-user'];
+  const after = view.issueDraft();
   assert.equal(after.issues[101], undefined, 'explicit cancellation clears the current draft synchronously');
   assert.deepEqual(after.issues[102], before.issues[102]);
   assert.deepEqual(after.create, before.create);
@@ -654,6 +656,33 @@ test('responsiveness: progressive create options preserve the latest draft and p
   assert.equal([...view.dom.window.document.querySelectorAll('.issue-embed button')].find(button => button.textContent === '建立 Issue').disabled, false);
 });
 
+test('an Issue draft typed before project selection survives reopening and follows the chosen project', async t => {
+  const data = snapshot();
+  const initial = { mode: 'developer', scopeKey: data.connectedScope, instanceUserScope: data.instanceUserScope,
+    issueNavigation: { mode: 'create', revision: 1 } };
+  const original = await mount(initial, data);
+  const titleField = view => view.dom.window.document.querySelector('.issue-embed input[placeholder="簡要描述工作內容"]');
+  const options = { members: [], labels: [], milestones: [], templates: [] };
+  const receiveCreate = async view => {
+    view.send({ type: 'issueResponse', revision: 1, response: { type: 'createData', projects: data.projects, options, canCreateIssue: false } });
+    await view.tick();
+  };
+  await receiveCreate(original);
+  const title = 'Draft before project selection';
+  titleField(original).value = title;
+  titleField(original).dispatchEvent(new original.dom.window.Event('input', { bubbles: true }));
+  assert.equal(original.issueDraft().create[0].title, title);
+  original.dom.window.close();
+  const reopened = await mount(initial, data, {}, () => {}, { drafts: original.drafts });
+  t.after(() => reopened.dom.window.close());
+  await receiveCreate(reopened);
+  assert.equal(titleField(reopened).value, title);
+  reopened.send({ type: 'issueResponse', revision: 1, response: { type: 'projectData', projectId: 1, options, canCreateIssue: true } });
+  await reopened.tick();
+  assert.equal(reopened.issueDraft().create[1].title, title);
+  assert.equal(reopened.issueDraft().create[0], undefined);
+});
+
 test('responsiveness: lazy templates respect the latest selection and preserve edits made during loading', async t => {
   const data = snapshot(), view = await mount({ mode: 'developer' }, data); t.after(() => view.dom.window.close());
   view.send({ type: 'issueNavigation', navigation: { mode: 'create', revision: 1 } }); await view.tick();
@@ -694,10 +723,14 @@ test('responsiveness: the last Issue keystroke is durable once without rebuildin
   view.send({ type: 'issueNavigation', navigation: { mode: 'detail', projectId: 1, issueIid: 1, revision: 1 } }); await view.tick();
   view.send({ type: 'issueResponse', revision: 1, response: { type: 'detailData', data: { ...issueDetailData(data.issues[0], data.projects[0]), canComment: true } } }); await view.tick();
   const comment = view.dom.window.document.querySelector('.issue-embed textarea[rows="5"]'), before = view.stateSaves;
+  const saveCount = () => view.requests.filter(message => message.type === 'saveEditorDraft').length;
+  const prior = saveCount();
   comment.value = 'Last keystroke'; comment.dispatchEvent(new view.dom.window.Event('input', { bubbles: true }));
-  assert.equal(view.savedState.issueEditorDrafts['instance-user'].conversations[101].comment, 'Last keystroke');
-  assert.equal(view.stateSaves, before + 1);
-  await view.tick(); assert.equal(view.stateSaves, before + 1);
+  assert.equal(view.issueDraft().conversations[101].comment, 'Last keystroke');
+  assert.equal(saveCount(), prior + 1);
+  await view.tick();
+  assert.equal(saveCount(), prior + 1);
+  assert.equal(view.stateSaves, before);
 });
 
 test('native account operation receipts release metadata controls after a failed login', async t => {
@@ -1786,6 +1819,9 @@ async function mount(initialState, initialSnapshot, storage = {}, beforeMount = 
   dom.window.addEventListener('error', (event) => runtimeErrors.push(event.error?.stack ?? event.message));
   dom.window.structuredClone = structuredClone;
   const requests = [], rawRequests = [];
+  const drafts = options.drafts ?? new Map();
+  const keyForDraft = (connectedScope, editor) => JSON.stringify([connectedScope, editor]);
+  if (options.issueDraft) drafts.set(keyForDraft(initialSnapshot.connectedScope, 'issue'), { kind: 'issue', value: options.issueDraft });
   for (const [key, value] of Object.entries(storage)) dom.window.localStorage.setItem(key, JSON.stringify(value));
   let state = initialState;
   let stateSaves = 0;
@@ -1793,6 +1829,16 @@ async function mount(initialState, initialSnapshot, storage = {}, beforeMount = 
     postMessage: (message) => {
       const { operationId, operationScope, uiIntentId, hostNavigationGeneration, ...payload } = message;
       requests.push(payload); rawRequests.push(message);
+      if (message.type === 'loadEditorDraft' || message.type === 'saveEditorDraft') {
+        const { connectedScope, epoch, editor, draftId } = message;
+        const key = keyForDraft(connectedScope, editor);
+        if (message.type === 'saveEditorDraft') drafts.set(key, structuredClone(message.data));
+        const reply = message.type === 'loadEditorDraft'
+          ? { status: 'loaded', data: structuredClone(drafts.get(key)) } : { status: 'saved', revision: 1 };
+        queueMicrotask(() => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: {
+          type: 'editorDraftResult', connectedScope, epoch, editor, draftId, ...reply
+        } })));
+      }
       // The native picker is outside this DOM fixture; choose its tools item explicitly.
       if (message.type === 'pickWorkbenchControl' && message.kind === 'tools') queueMicrotask(() => {
         dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'openSettings' } }));
@@ -1834,6 +1880,9 @@ async function mount(initialState, initialSnapshot, storage = {}, beforeMount = 
     dom,
     requests,
     rawRequests,
+    drafts,
+    issueDraft: (scope = initialSnapshot.connectedScope) => drafts.get(keyForDraft(scope, 'issue'))?.value,
+    mrDraft: (editor, scope = initialSnapshot.connectedScope) => drafts.get(keyForDraft(scope, editor))?.value,
     receipt(request, patch = {}) {
       dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'operationChanged', operation: {
         requestId: request.operationId, scopeRevision: request.operationScope, resourceKey: operationResource(request),
@@ -1965,6 +2014,30 @@ test('partial graphs expose escaped failure details, force both retry paths and 
   assert.equal(document.querySelector('.graph-load-errors'), null);
   assert.equal(document.querySelectorAll('.graph-node').length, 2);
   assert.equal(document.querySelectorAll('.graph-edge').length, 1);
+
+  const zoom = document.querySelector('.graph-zoom-button');
+  zoom.focus();
+  view.sendSnapshot({ ...data, issueGraphVersion: 5,
+    issueGraph: { ...graph, status: 'ready', nodes: [root], edges: [], errors: [] } });
+  await view.waitFor(() => document.querySelectorAll('.graph-node').length === 1, 'the replacement graph uses its own node indices');
+  assert.equal(document.querySelectorAll('.graph-edge').length, 0);
+  assert.equal(document.activeElement, zoom, 'a same-scope graph replacement keeps toolbar focus');
+
+  view.send({ type: 'issueNavigation', navigation: { mode: 'detail', projectId: 1, issueIid: 1, revision: 20 } });
+  await view.tick();
+  assert.equal(document.querySelector('.workspace-tasks').hidden, true);
+  assert.equal(document.querySelector('.graph-zoom-button'), zoom, 'opening Issue details keeps the graph view mounted');
+  view.send({ type: 'issueNavigation', navigation: null });
+  await view.waitFor(() => !document.querySelector('.workspace-tasks').hidden, 'the graph is visible on returning from Issue details');
+  assert.equal(document.querySelector('.graph-zoom-button'), zoom);
+  assert.equal(document.querySelectorAll('.graph-node').length, 1);
+
+  document.querySelector('.developer-view-switch button:first-child').click();
+  await view.tick();
+  assert.equal(document.querySelector('.issue-graph-workspace'), null);
+  document.querySelector('.developer-view-switch button:last-child').click();
+  await view.waitFor(() => document.querySelectorAll('.graph-node').length === 1, 'the graph can be reopened after unmounting');
+  assert.equal(document.querySelectorAll('.graph-edge').length, 0);
 });
 
 test('account header delegates to the native picker and account management preserves identity actions', async (t) => {
@@ -2102,7 +2175,7 @@ test('Issue preview reports loading and retry states while the work list stays v
 test('Issue editing drafts remain separate across account changes and are restored when switching back', async (t) => {
   const first = { ...snapshot(), instanceUserScope: 'account-a' };
   const second = { ...snapshot(), instanceUserScope: 'account-b', connectedScope: 'second-scope', currentUser: { id: 8, username: 'second', name: 'Second' } };
-  const view = await mount({ mode: 'developer' }, first);
+  const view = await mount({ mode: 'developer' }, first, {}, () => {}, { autoOperations: false });
   t.after(() => view.dom.window.close());
   const document = view.dom.window.document;
   const open = async (data, revision) => {
@@ -2114,35 +2187,39 @@ test('Issue editing drafts remain separate across account changes and are restor
   const editor = () => document.querySelector('.issue-embed input[placeholder="簡要描述工作內容"]');
   const waitForDraft = async (scope, title) => {
     const deadline = Date.now() + 1500;
-    while (view.savedState.issueEditorDrafts?.[scope]?.issues?.[101]?.title !== title && Date.now() < deadline) await view.tick();
-    assert.equal(view.savedState.issueEditorDrafts?.[scope]?.issues?.[101]?.title, title);
+    while (view.issueDraft(scope)?.issues?.[101]?.title !== title && Date.now() < deadline) await view.tick();
+    assert.equal(view.issueDraft(scope)?.issues?.[101]?.title, title);
   };
   const edit = async title => {
     if (!editor()) [...document.querySelectorAll('.issue-embed button')].find(button => button.textContent === '編輯需求').click();
     await view.tick();
     editor().value = title;
     editor().dispatchEvent(new view.dom.window.Event('input', { bubbles: true }));
-    assert.equal(view.savedState.issueEditorDrafts[view.savedState.instanceUserScope].issues[101].title, title, 'the last keystroke is persisted before the next render');
+    assert.equal(view.rawRequests.findLast(request => request.type === 'saveEditorDraft').data.value.issues[101].title, title,
+      'the last keystroke is sent to the draft store before the next render');
     await view.tick();
   };
   await open(first, 1); await edit('First account draft');
-  await waitForDraft('account-a', 'First account draft');
+  await waitForDraft('team-scope', 'First account draft');
   view.sendSnapshot(second); await view.tick();
   await open(second, 2);
   assert.equal(editor(), null, 'another identity begins without the first account edit draft');
   await edit('Second account draft');
-  await waitForDraft('account-b', 'Second account draft');
+  await waitForDraft('second-scope', 'Second account draft');
   view.sendSnapshot(first); await view.tick();
   await open(first, 3);
   assert.equal(editor().value, 'First account draft');
-  assert.equal(view.savedState.issueEditorDrafts['account-b'].issues[101].title, 'Second account draft');
+  assert.equal(view.issueDraft('second-scope').issues[101].title, 'Second account draft');
   [...document.querySelectorAll('.issue-embed button')].find(button => button.textContent === '儲存變更').click();
   await view.tick();
   view.send({ type: 'issueResponse', revision: 3, response: { type: 'detailData', data: { ...issueDetailData({ ...first.issues[0], title: 'First account draft' }, first.projects[0]), canEdit: true } } });
   await view.tick();
+  const submitted = view.rawRequests.findLast(message => message.type === 'issueRequest' && message.request.type === 'update');
+  view.send({ type: 'issueResponse', revision: 3, response: { type: 'actionResult',
+    requestId: submitted.request.requestId, status: 'succeeded', effect: 'applied' } }); await view.tick();
   assert.equal(editor(), null, 'a saved form leaves editing mode');
-  await waitForDraft('account-a', undefined);
-  assert.equal(view.savedState.issueEditorDrafts['account-a'].issues[101], undefined, 'a successfully submitted draft is removed');
+  await waitForDraft('team-scope', undefined);
+  assert.equal(view.issueDraft('team-scope').issues[101], undefined, 'a successfully submitted draft is removed');
 });
 
 test('bounds the dashboard without a maximize control and keeps GitLab support details in settings', async (t) => {
@@ -2172,9 +2249,9 @@ test('retired Issue development navigation and saved tabs reopen on Content', as
   const data = snapshot(); data.instanceUserScope = 'retired-tab-scope';
   const issue = data.issues[0], project = data.projects.find(item => item.id === issue.project_id);
   const key = `${issue.project_id}:${issue.iid}`;
-  const view = await mount({ mode: 'developer', issueEditorDrafts: {
-    [data.instanceUserScope]: { tabs: { [key]: { tab: 'development', revision: 20 } } }
-  } }, data);
+  const view = await mount({ mode: 'developer' }, data, {}, () => {}, {
+    issueDraft: { create: {}, issues: {}, conversations: {}, tabs: { [key]: { tab: 'development', revision: 20 } } }
+  });
   t.after(() => view.dom.window.close());
   for (const revision of [20, 21]) {
     view.send({ type: 'issueNavigation', navigation: { mode: 'detail', projectId: issue.project_id,
@@ -3632,9 +3709,9 @@ test('MR discussion drafts and the selected tab survive Webview reconstruction a
   await view.tick();
   const input = view.dom.window.document.querySelector('input[aria-label="討論回覆"]');
   input.value = 'Unsubmitted discussion reply'; input.dispatchEvent(new view.dom.window.Event('input', { bubbles: true }));
-  assert.equal(view.savedState.mrReplyDrafts['instance-user:1:4:thread-1'], input.value, 'the reply is saved before the next render');
+  assert.equal(view.mrDraft('mr:1:4').replies['thread-1'], input.value, 'the reply is saved before the next render');
   await view.tick();
-  const restored = await mount(view.savedState, data); t.after(() => restored.dom.window.close());
+  const restored = await mount(view.savedState, data, {}, () => {}, { drafts: view.drafts }); t.after(() => restored.dom.window.close());
   assert.equal(restored.dom.window.document.querySelector('input[aria-label="討論回覆"]').value, input.value);
   assert.equal(restored.dom.window.document.querySelector('[role="tab"][aria-selected="true"]').textContent, '討論');
   assert.equal(restored.requests.some(request => request.type === 'replyMergeRequest'), false);
@@ -3652,8 +3729,8 @@ test('the selected Issue tab survives Webview reconstruction without changing it
   view.send({ type: 'issueResponse', revision: 7, response }); await view.tick();
   const tab = [...view.dom.window.document.querySelectorAll('.issue-embed [role=tab]')].find(button => button.textContent === '工時');
   assert.ok(tab); tab.click();
-  assert.equal(view.savedState.issueEditorDrafts['instance-user'].tabs['1:1'].tab, 'time');
-  const restored = await mount(view.savedState, data); t.after(() => restored.dom.window.close());
+  assert.equal(view.issueDraft().tabs['1:1'].tab, 'time');
+  const restored = await mount(view.savedState, data, {}, () => {}, { drafts: view.drafts }); t.after(() => restored.dom.window.close());
   assert.equal(restored.requests.filter(request => request.type === 'issueRequest' && request.request.type === 'ready').length, 1, 'a restored active Issue announces readiness once');
   restored.send({ type: 'issueNavigation', navigation });
   restored.send({ type: 'issueResponse', revision: 7, response });
@@ -3815,12 +3892,12 @@ test('Issue mutation receipts preserve newer drafts after a refresh failure and 
   assert.equal(comment.value, 'Newer draft'); assert.equal(submit().disabled, true);
   assert.equal(view.requests.filter(request => request.type === 'issueRequest' && request.request.type === 'invoke').length, 2);
   assert.equal([...document.querySelectorAll('.issue-heading-actions button')].find(button => button.textContent === '重新整理').disabled, false);
-  assert.equal(Object.keys(view.savedState.issueEditorDrafts['instance-user'].uncertain).length, 1);
+  assert.equal(Object.keys(view.issueDraft().uncertain).length, 1);
   const sent = view.dom.window.heldOperations.find(message => message.request?.requestId === second.request.requestId);
   view.send({ type: 'operationChanged', operation: { requestId: sent.operationId, scopeRevision: sent.operationScope, resourceKey: `issue:${issue.project_id}:${issue.iid}`,
     action: 'issueRequest', kind: 'write', status: 'succeeded', effect: 'none', correlationId: second.request.requestId, label: 'Confirmed', phase: 'Confirmed', startedAt: 1, finishedAt: 2 } }); await view.tick();
   assert.equal(comment.value, 'Newer draft'); assert.equal(submit().disabled, false);
-  assert.equal(Object.keys(view.savedState.issueEditorDrafts['instance-user'].uncertain).length, 0);
+  assert.equal(Object.keys(view.issueDraft().uncertain).length, 0);
 });
 
 async function showLifecycleIssue(view, issue, project, revision, extra = {}) {
@@ -3836,13 +3913,13 @@ test('Issue pending submissions survive reconstruction and reconcile the origina
   input.value = 'Original pending comment'; input.dispatchEvent(new view.dom.window.Event('input', { bubbles: true })); await view.tick();
   [...document.querySelectorAll('.issue-detail-column button')].find(button => button.textContent === '送出留言').click();
   const request = view.requests.findLast(message => message.type === 'issueRequest' && message.request.type === 'invoke'); assert.ok(request);
-  assert.ok(view.savedState.issueEditorDrafts['instance-user'].pending[request.request.requestId], 'submission metadata is durable before the next render');
+  assert.ok(view.issueDraft().pending[request.request.requestId], 'submission metadata is durable before the next render');
   const sent = view.dom.window.heldOperations.find(message => message.request?.requestId === request.request.requestId);
   await showLifecycleIssue(view, second, data.projects[1], 81);
   const secondInput = document.querySelector('.issue-detail-column textarea[rows="5"]');
   secondInput.value = 'Keep the second Issue draft'; secondInput.dispatchEvent(new view.dom.window.Event('input', { bubbles: true })); await view.tick();
   const saved = view.savedState; view.dom.window.close();
-  const restored = await mount(saved, data, {}, holdOperationReceipts); t.after(() => restored.dom.window.close());
+  const restored = await mount(saved, data, {}, holdOperationReceipts, { drafts: view.drafts }); t.after(() => restored.dom.window.close());
   restored.send({ type: 'issueResponse', revision: 81, response: { type: 'detailData', data: { ...issueDetailData(second, data.projects[1]), canComment: true } } }); await restored.tick();
   const restoredInput = restored.dom.window.document.querySelector('.issue-detail-column textarea[rows="5"]');
   assert.equal(restoredInput.value, 'Keep the second Issue draft');
@@ -3852,8 +3929,8 @@ test('Issue pending submissions survive reconstruction and reconcile the origina
   restored.send({ type: 'operationsSnapshot', snapshot: { sessionId: 'restored-host', revision: 1, operations: [operation] } }); await restored.tick();
   restored.send({ type: 'operationChanged', operation: { ...operation, revision: 2, status: 'succeeded', effect: 'applied', phase: 'Confirmed' } }); await restored.tick();
   assert.equal(restoredInput.value, 'Keep the second Issue draft');
-  const drafts = restored.savedState.issueEditorDrafts['instance-user'];
-  assert.equal(drafts.conversations[first.id].comment, ''); assert.equal(drafts.conversations[second.id].comment, 'Keep the second Issue draft');
+  const drafts = restored.issueDraft();
+  assert.equal(drafts.conversations[first.id]?.comment ?? '', ''); assert.equal(drafts.conversations[second.id].comment, 'Keep the second Issue draft');
   assert.equal(Object.hasOwn(drafts.pending, request.request.requestId), false);
   assert.equal(restored.requests.some(message => message.type === 'issueRequest' && message.request.type === 'invoke'), false, 'restoring never resends a write');
 });
@@ -3942,11 +4019,11 @@ test('Git reconstruction after a Host reset recovers both legacy and current pen
 test('Issue reconstruction after a Host reset restores missing pending receipts as confirmable unknown operations', async t => {
   const data = snapshot(), issue = data.issues[0], revision = 100, requestId = 'issue-before-host-reset', operationId = 'ui-before-host-reset';
   const saved = { mode: 'developer', scopeKey: 'team-scope', instanceUserScope: 'instance-user',
-    issueNavigation: { mode: 'detail', projectId: issue.project_id, issueIid: issue.iid, revision },
-    issueEditorDrafts: { 'instance-user': { create: {}, issues: {}, conversations: { [issue.id]: { comment: 'Verify this original comment', reply: {} } },
+    issueNavigation: { mode: 'detail', projectId: issue.project_id, issueIid: issue.iid, revision } };
+  const issueDraft = { create: {}, issues: {}, conversations: { [issue.id]: { comment: 'Verify this original comment', reply: {} } },
       pending: { [requestId]: { issueId: issue.id, projectId: issue.project_id, issueIid: issue.iid, operationId, resourceKey: `issue:${issue.project_id}:${issue.iid}`,
-        scopeRevision: 'team-scope:root-team', action: 'note', replyId: null, submission: { body: 'Verify this original comment', taskTitle: '', taskDescription: '' }, form: null, creating: false } } } } };
-  const view = await mount(saved, { ...data, operationSnapshot: { sessionId: 'new-issue-host', revision: 0, operations: [] } }, {}, holdOperationReceipts);
+        action: 'note', replyId: null, submission: { body: 'Verify this original comment', taskTitle: '', taskDescription: '' }, form: null, creating: false } } };
+  const view = await mount(saved, { ...data, operationSnapshot: { sessionId: 'new-issue-host', revision: 0, operations: [] } }, {}, holdOperationReceipts, { issueDraft });
   t.after(() => view.dom.window.close());
   view.send({ type: 'issueResponse', revision, response: { type: 'detailData', data: { ...issueDetailData(issue, data.projects[0]), canComment: true } } }); await view.tick();
   assert.ok(view.requests.some(message => message.type === 'reconcileOperations' && message.pendingIds?.includes(operationId)));
@@ -3961,7 +4038,7 @@ test('Issue reconstruction after a Host reset restores missing pending receipts 
   view.send({ type: 'operationChanged', operation: { requestId: operationId, correlationId: requestId, resourceKey: `issue:${issue.project_id}:${issue.iid}`, action: 'issueRequest', kind: 'write',
     scopeRevision: 'team-scope:root-team', status: 'succeeded', effect: 'none', label: 'Verified', phase: 'Verified', hostSessionId: 'new-issue-host', revision: 2, startedAt: 1, finishedAt: 2 } }); await view.tick();
   assert.equal(comment.value, 'Verify this original comment'); assert.equal(submit().disabled, false);
-  assert.equal(Object.hasOwn(view.savedState.issueEditorDrafts['instance-user'].pending, requestId), false);
+  assert.equal(Object.hasOwn(view.issueDraft().pending, requestId), false);
 });
 
 test('MR discussion replies retain failed and uncertain drafts and clear only confirmed submitted text', async t => {
@@ -3971,7 +4048,7 @@ test('MR discussion replies retain failed and uncertain drafts and clear only co
   const view = await mount({ mode: 'reviewer', scopeKey: 'team-scope' }, data, {}, holdOperationReceipts); t.after(() => view.dom.window.close());
   const document = view.dom.window.document;
   [...document.querySelectorAll('.review-tabs button')].find(button => button.textContent === '討論').click(); await view.tick();
-  const input = document.querySelector('input[aria-label="討論回覆"]'), button = input.parentElement.querySelector('button'), key = 'instance-user:1:4:thread-retain';
+  const input = document.querySelector('input[aria-label="討論回覆"]'), button = input.parentElement.querySelector('button'), key = 'thread-retain';
   const type = async text => { input.value = text; input.dispatchEvent(new view.dom.window.Event('input', { bubbles: true })); await view.tick(); };
   const submit = async () => { button.click(); await view.tick(); return view.dom.window.heldOperations.findLast(message => message.type === 'replyMergeRequest'); };
   const finish = async (sent, patch) => { view.send({ type: 'operationChanged', operation: { requestId: sent.operationId, scopeRevision: sent.operationScope, resourceKey: 'mr:1:4', action: 'replyMergeRequest', kind: 'write',
@@ -3979,7 +4056,7 @@ test('MR discussion replies retain failed and uncertain drafts and clear only co
   await type('Keep after failed send');
   const failed = await submit(); assert.ok(failed); assert.equal(input.value, 'Keep after failed send');
   await finish(failed, { status: 'failed', effect: 'none', error: 'GitLab rejected the reply' });
-  assert.equal(input.value, 'Keep after failed send'); assert.equal(view.savedState.mrReplyDrafts[key], input.value);
+  assert.equal(input.value, 'Keep after failed send'); assert.equal(view.mrDraft('mr:1:4').replies[key], input.value);
   const uncertain = await submit();
   await finish(uncertain, { status: 'failed', effect: 'unknown', error: 'Verify the posted reply' });
   assert.equal(input.value, 'Keep after failed send'); assert.equal(button.disabled, true);
@@ -3988,10 +4065,15 @@ test('MR discussion replies retain failed and uncertain drafts and clear only co
   await type('Submitted original'); const edited = await submit();
   await type('Newer draft typed while sending');
   await finish(edited, { status: 'succeeded', effect: 'applied', refreshError: 'Discussions unavailable' });
-  assert.equal(input.value, 'Newer draft typed while sending'); assert.equal(view.savedState.mrReplyDrafts[key], input.value);
+  assert.equal(input.value, 'Newer draft typed while sending'); assert.equal(view.mrDraft('mr:1:4').replies[key], input.value);
+  const sameText = await submit();
+  await type('Interim text');
+  await type('Newer draft typed while sending');
+  await finish(sameText, { status: 'succeeded', effect: 'applied' });
+  assert.equal(input.value, 'Newer draft typed while sending');
   await type('Confirmed exact text'); const applied = await submit();
   await finish(applied, { status: 'succeeded', effect: 'applied', refreshError: 'Discussions unavailable' });
-  assert.equal(input.value, ''); assert.equal(view.savedState.mrReplyDrafts[key], '');
+  assert.equal(input.value, ''); assert.equal(view.mrDraft('mr:1:4').replies[key], undefined);
 });
 
 test('Git dialog cancellation restores its trigger and focus stays inside until closure', async t => {

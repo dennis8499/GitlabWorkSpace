@@ -21,12 +21,11 @@ permissions:
 jobs:
   route:
     name: Select validation coverage
-    runs-on: windows-2022
+    runs-on: windows-2025
     outputs:
       mode: ${{ steps.coverage.outputs.mode }}
       matrix: ${{ steps.coverage.outputs.matrix }}
-    env:
-      FULL_MATRIX: '{"include":[{"cell":"windows-py3.11-1.90.0","os":"windows-2022","python-version":"3.11","vscode-version":"1.90.0"},{"cell":"windows-py3.11-stable","os":"windows-2022","python-version":"3.11","vscode-version":"stable"},{"cell":"windows-py3.14-stable","os":"windows-2022","python-version":"3.14","vscode-version":"stable"}]}'
+      python: ${{ steps.coverage.outputs.python }}
     steps:
       - name: Check out source for a complete merge-base diff
         uses: actions/checkout@v7
@@ -65,19 +64,26 @@ jobs:
               Write-Warning 'Coverage selection failed; running complete validation.'
             }
           }
-          $matrix = $env:FULL_MATRIX | ConvertFrom-Json
-          if ($mode -ne 'all') {
-            $matrix.include = @($matrix.include | Where-Object cell -eq 'windows-py3.11-stable')
+          $target = Get-Content -Raw -LiteralPath 'release-target.json' | ConvertFrom-Json
+          $package = Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json
+          if ($target.schema -ne 'gitlab-workspace/release-target/v1' -or $target.version -ne $package.version -or
+              $target.ci.cell -ne 'windows-current' -or $target.ci.runner -ne 'windows-2025' -or
+              $target.python -notmatch '^\d+\.\d+\.\d+$' -or $target.vscode -notmatch '^\d+\.\d+\.\d+$') {
+            throw 'Invalid pinned release target.'
           }
+          $matrix = @{ include = @(@{ cell = $target.ci.cell; os = $target.ci.runner;
+            'python-version' = $target.python; 'vscode-version' = $target.vscode }) }
           "mode=$mode" >> $env:GITHUB_OUTPUT
+          "python=$($target.python)" >> $env:GITHUB_OUTPUT
           "matrix=$($matrix | ConvertTo-Json -Depth 5 -Compress)" >> $env:GITHUB_OUTPUT
           Write-Output "Selected validation profile: $mode"
           exit 0
 
   select:
     name: Select exact main CI proof
+    needs: route
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    runs-on: windows-2022
+    runs-on: windows-2025
     outputs:
       reuse_run_id: ${{ steps.proof.outputs.reuse_run_id }}
     steps:
@@ -86,12 +92,15 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.14'
+          python-version: ${{ needs.route.outputs.python }}
       - name: Reuse only complete trusted main proof within seven days
         id: proof
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -X utf8 -B scripts/release_ci.py select --output "$env:GITHUB_OUTPUT"
+      - name: Require a prior verified main artifact
+        if: steps.proof.outputs.reuse_run_id == ''
+        run: throw 'Validate the exact commit on main and finish desktop verification of its VSIX before tagging.'
 
   build:
     needs: [route, select]
@@ -120,6 +129,27 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
+      - name: Prepare the pinned PowerShell for terminal verification
+        if: needs.route.outputs.mode == 'all'
+        run: |
+          $target = Get-Content -Raw -LiteralPath 'release-target.json' | ConvertFrom-Json
+          $version = $target.powerShell
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $target.powerShellSha256 -notmatch '^[a-f0-9]{64}$') {
+            throw 'Invalid pinned PowerShell release.'
+          }
+          $zip = Join-Path $env:RUNNER_TEMP "PowerShell-$version-win-x64.zip"
+          $destination = Join-Path $env:RUNNER_TEMP "PowerShell-$version"
+          Invoke-WebRequest -Uri "https://github.com/PowerShell/PowerShell/releases/download/v$version/PowerShell-$version-win-x64.zip" -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $target.powerShellSha256) {
+            throw 'PowerShell archive checksum differs.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $destination
+          if ((& (Join-Path $destination 'pwsh.exe') -NoProfile --version) -ne "PowerShell $version") {
+            throw 'PowerShell runtime version differs.'
+          }
+          $destination >> $env:GITHUB_PATH
+          "GITLAB_WORKSPACE_TEST_PWSH=$(Join-Path $destination 'pwsh.exe')" >> $env:GITHUB_ENV
+          'GITLAB_WORKSPACE_TEST_REQUIRE_MANUAL=1' >> $env:GITHUB_ENV
       - name: Set up Rust and wasm-bindgen
         run: |
           rustup show
@@ -233,9 +263,9 @@ jobs:
 
   publish:
     name: Promote verified bytes to formal Release
-    needs: [select, build]
-    if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.select.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.select.outputs.reuse_run_id != '')) }}
-    runs-on: windows-2022
+    needs: [route, select, build]
+    if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.select.result == 'success' && needs.select.outputs.reuse_run_id != '' }}
+    runs-on: windows-2025
     permissions:
       contents: write
       actions: read
@@ -245,12 +275,13 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.14'
+          python-version: ${{ needs.route.outputs.python }}
       - name: Verify proof and publish idempotently without rebuilding
         env:
           GH_TOKEN: ${{ github.token }}
           REUSE_RUN_ID: ${{ needs.select.outputs.reuse_run_id }}
-        run: python -X utf8 -B scripts/release_ci.py publish --run-id "$env:REUSE_RUN_ID" --fallback-current-run --output release-publication.json
+          GLW_DESKTOP_PROOF: ${{ vars.GLW_DESKTOP_PROOF }}
+        run: python -X utf8 -B scripts/release_ci.py publish --run-id "$env:REUSE_RUN_ID" --output release-publication.json
       - name: Save verified formal asset digests
         uses: actions/upload-artifact@v7
         with:

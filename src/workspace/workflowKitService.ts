@@ -138,23 +138,24 @@ export class WorkflowKitService {
     this.emit();
   }
 
-  async refreshStatus(signal?: AbortSignal, force = false): Promise<WorkflowKitStatusProof | undefined> {
-    if (signal?.aborted) return;
+  async refreshStatus(signal?: AbortSignal, force = false, accept?: () => boolean): Promise<WorkflowKitStatusProof | undefined> {
+    if (signal?.aborted || accept?.() === false) return;
     this.assertActive();
     const context = this.context;
     const generation = this.generation;
     if (!context) return;
     const contextKey = key(context);
     const pending = this.refreshTask;
-    if (!force && pending?.contextKey === contextKey && !pending.signal?.aborted && (!pending.signal || pending.signal === signal)) {
+    if (!force && pending?.contextKey === contextKey && pending.accept === accept &&
+        !pending.signal?.aborted && (!pending.signal || pending.signal === signal)) {
       return pending.promise;
     }
     let resolveTask!: (task: Promise<WorkflowKitStatusProof | undefined>) => void;
     const promise = new Promise<WorkflowKitStatusProof | undefined>(resolve => { resolveTask = resolve; });
-    const entry = { contextKey, signal, promise };
+    const entry = { contextKey, signal, promise, accept };
     this.refreshTask = entry;
     const current = () => !this.disposed && !signal?.aborted && generation === this.generation && this.context === context &&
-      (!signal || this.refreshTask === entry);
+      this.refreshTask === entry && accept?.() !== false;
     void promise.finally(() => { if (this.refreshTask === entry) this.refreshTask = undefined; }).catch(() => undefined);
     resolveTask((async () => {
       const target: WorkflowKitInstallTarget = this.installation && samePath(this.installation.root, context.root)
@@ -181,7 +182,7 @@ export class WorkflowKitService {
       this.emit();
       return current() ? result.proof : undefined;
     })().catch(error => {
-      if (signal && !current()) return undefined;
+      if (!current()) return undefined;
       throw error;
     }));
     return promise;
@@ -237,6 +238,8 @@ export class WorkflowKitService {
     const context = this.context;
     const target = this.target;
     if (!context || !target.root || target.error) throw new Error(target.error ?? '請先選擇技能包安裝資料夾。');
+    const profile = target.profile;
+    if (!profile) throw new Error('請先確認安裝資料夾的 Git 狀態。');
     if (['checking', 'installing', 'needs-cleanup'].includes(target.state.status)) {
       throw new Error(target.state.message ?? '請等候檢查完成，或先處理目前安裝位置的工作與衝突。');
     }
@@ -252,7 +255,6 @@ export class WorkflowKitService {
       if (this.context !== context || this.context.revision !== context.revision) throw new Error('工作區已變更，請重新確認安裝。');
     };
     const root = target.root;
-    const profile = target.profile ?? 'repository';
     let acquired: (WorkflowKitRelease & { release?(): Promise<void> }) | undefined;
     try {
       this.options.reportPhase('installWorkflowKit', '等待目前 Skills 檢查完成…');
@@ -340,7 +342,7 @@ export class WorkflowKitService {
     this.verifiedMarkers.clear();
   }
 
-  private refreshTask?: { contextKey: string; signal?: AbortSignal; promise: Promise<WorkflowKitStatusProof | undefined> };
+  private refreshTask?: { contextKey: string; signal?: AbortSignal; promise: Promise<WorkflowKitStatusProof | undefined>; accept?: () => boolean };
 
   private source(): ToolSource { return this.sourceBeforeWrite ?? (this.options.readSource() === 'gitea' ? 'gitea' : 'github'); }
 

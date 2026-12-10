@@ -57,6 +57,7 @@ test('work sections expose partial/error states; item commands bind the original
 test('native visibility reads once per scope; expand, background updates and hide never poll', async () => {
   views.length = 0; const changes = new Emitter(), repoChanges = new Emitter(); let current = state(), reads = 0, repoReads = 0;
   const git: any = { onDidChangeRepositories: repoChanges.event, getCachedSummaryState: () => ({ repositories: [], available: true }),
+    getCachedAvailability: () => ({ available: true }),
     getSummaryState: async () => { repoReads++; return { repositories: [] }; }, refresh: async () => { repoReads++; } };
   const host = { getNavigationSnapshot: () => current, onDidChangeNavigation: changes.event, loadNavigationData: async () => { reads++; } };
   const controller = new providers.NavigationViews(git, host, error => assert.fail(String(error)));
@@ -69,11 +70,34 @@ test('native visibility reads once per scope; expand, background updates and hid
   controller.dispose(); changes.fire(undefined); assert.equal(reads, 3); assert.equal(changes.listeners.size, 0);
 });
 
+test('sidebar status refresh reads availability without rebuilding repository summaries', () => {
+  const changes = new Emitter();
+  let message: string | undefined = 'Git unavailable';
+  let summaryReads = 0;
+  const git = {
+    onDidChangeRepositories: new Emitter().event,
+    getCachedSummaryState: () => { summaryReads++; return { repositories: [] }; },
+    getCachedAvailability: () => ({ available: message === undefined, message })
+  } as any;
+  const host = { getNavigationSnapshot: state, onDidChangeNavigation: changes.event, loadNavigationData: async () => undefined };
+  const controller = new providers.NavigationViews(git, host, error => assert.fail(String(error)));
+  try {
+    assert.equal(controller.repositoryView.message, 'Git unavailable');
+    message = undefined;
+    changes.fire(undefined);
+    assert.equal(controller.repositoryView.message, undefined);
+    assert.equal(summaryReads, 0);
+    controller.repositories.getChildren();
+    assert.equal(summaryReads, 1);
+  } finally { controller.dispose(); }
+});
+
 test('native entry failures expose recovery without polling and old-scope failures cannot overwrite the new view', async () => {
   views.length = 0;
   const changes = new Emitter(), repoChanges = new Emitter(); let current = state(), reads = 0;
   const errors: unknown[] = [], pending: Array<{ resolve(): void; reject(error: Error): void }> = [];
-  const git: any = { onDidChangeRepositories: repoChanges.event, getCachedSummaryState: () => ({ repositories: [] }), getSummaryState: async () => ({ repositories: [] }) };
+  const git: any = { onDidChangeRepositories: repoChanges.event, getCachedSummaryState: () => ({ repositories: [] }),
+    getCachedAvailability: () => ({ available: true }), getSummaryState: async () => ({ repositories: [] }) };
   const host = { getNavigationSnapshot: () => current, onDidChangeNavigation: changes.event,
     loadNavigationData: () => { reads++; return new Promise<void>((resolve, reject) => pending.push({ resolve, reject })); } };
   const controller = new providers.NavigationViews(git, host, error => errors.push(error));
@@ -105,7 +129,8 @@ test('My Work Quick Pick indexes projects once per snapshot and validates the se
     const events = new Emitter();
     const host = { loadNavigationData: async () => undefined, onDidChangeNavigation: events.event,
       getNavigationSnapshot: () => { snapshots++; return changedScope ? { ...initial, scope: 'epoch:other' } : initial; } };
-    const git = { onDidChangeRepositories: new Emitter().event, getCachedSummaryState: () => ({ repositories: [] }) } as any;
+    const git = { onDidChangeRepositories: new Emitter().event, getCachedSummaryState: () => ({ repositories: [] }),
+      getCachedAvailability: () => ({ available: true }) } as any;
     const controller = new providers.NavigationViews(git, host, error => assert.fail(String(error)));
     child.after(() => controller.dispose());
     snapshots = 0;

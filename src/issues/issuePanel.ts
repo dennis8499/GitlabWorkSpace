@@ -475,6 +475,9 @@ export class IssuePanels implements vscode.Disposable {
       return;
     }
     if (revision !== undefined && revision !== this.revision) {
+      if (request.type === 'create' || request.type === 'update' || request.type === 'invoke') {
+        throw Object.assign(new IssueValidationError('已切換 Issue，這次操作未送出。'), { effect: 'none' });
+      }
       if (request.type === 'copyDescription' && typeof request.requestId === 'string') {
         this.post({ type: 'reply', requestId: request.requestId, error: 'The displayed issue changed. Try copying the current issue again.' });
       }
@@ -486,8 +489,9 @@ export class IssuePanels implements vscode.Disposable {
       this.suspended = false;
       if (this.refreshAfterWrite) { this.refreshAfterWrite = false; return this.load(true); }
       if (this.loadingTask) {
+        const opened = this.revision;
         await this.loadingTask;
-        if (this.lastSnapshot && this.navigationReadController && !this.navigationReadController.signal.aborted) return;
+        if (opened !== this.revision || !this.hasNavigation) return;
       }
       if (this.lastSnapshot) {
         if (this.lastSnapshot.type === 'createData') {

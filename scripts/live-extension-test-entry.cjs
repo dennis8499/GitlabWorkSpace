@@ -12,9 +12,11 @@ if (typeof globalThis.WebSocket === 'undefined') {
 exports.run = function run() {
   const mocha = new Mocha({ ui: 'tdd', timeout: 120_000, color: false });
   const directory = path.join(__dirname, '..', 'out', 'test', 'extension');
-  const files = process.env.GLW_LIVE_FIXTURE === 'acceptance'
+  const benchmark = process.env.GLW_LIVE_BENCHMARK === '1';
+  const files = process.env.GLW_LIVE_FIXTURE === 'acceptance' || benchmark
     ? ['liveValidation.test.js']
     : ['activation.test.js', 'groupWorkflow.test.js', 'liveValidation.test.js', 'nativeDiff.test.js'];
+  if (benchmark) mocha.grep('authenticates in SecretStorage and renders the real GitLab Workspace Webview through CDP');
   for (const file of files) {
     mocha.addFile(path.join(directory, file));
   }

@@ -110,10 +110,14 @@ export async function inspectWorkspaceFolder(
   const stat = await lstat(absolutePath);
   if (!stat.isDirectory()) return { kind: 'unavailable', path: absolutePath, error: 'VSCode 工作區項目不是資料夾。' };
 
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' };
+  const overrides = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_PREFIX',
+    'GIT_INDEX_FILE', 'GIT_CEILING_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS']);
+  for (const key of Object.keys(env)) if (overrides.has(key.toUpperCase())) delete env[key];
   let topLevel: string;
   try {
     const result = await logGitCommand(['rev-parse'], absolutePath, () => execFileAsync('git', ['-C', absolutePath, 'rev-parse', '--show-toplevel'], {
-      windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024, signal
+      windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024, signal, env
     }));
     topLevel = await realpath(result.stdout.trim());
   } catch (error) {
@@ -121,15 +125,15 @@ export async function inspectWorkspaceFolder(
     if (error && typeof error === 'object' && 'code' in error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT') return { kind: 'unavailable', path: absolutePath, error: '找不到 Git，無法辨識 VSCode 工作區。' };
-      if (typeof code !== 'number') return { kind: 'unavailable', path: absolutePath, error: '無法讀取 VSCode 工作區的 Git 狀態。' };
+      if (typeof code !== 'number' || !/not a git repository/i.test(String((error as { stderr?: string }).stderr))) {
+        return { kind: 'unavailable', path: absolutePath, error: '無法讀取 VSCode 工作區的 Git 狀態。' };
+      }
     } else {
       return { kind: 'unavailable', path: absolutePath, error: '無法讀取 VSCode 工作區的 Git 狀態。' };
     }
     try {
-      const marker = await lstat(path.join(absolutePath, '.git'));
-      if (marker.isFile() || marker.isDirectory()) {
-        return { kind: 'unavailable', path: absolutePath, error: 'VSCode 工作區包含無法驗證的 Git Repo。' };
-      }
+      await lstat(path.join(absolutePath, '.git'));
+      return { kind: 'unavailable', path: absolutePath, error: 'VSCode 工作區包含無法驗證的 Git Repo。' };
     } catch (markerError) {
       if (!markerError || typeof markerError !== 'object' || !('code' in markerError) || (markerError as NodeJS.ErrnoException).code !== 'ENOENT') {
         return { kind: 'unavailable', path: absolutePath, error: '無法檢查 VSCode 工作區。' };
@@ -143,7 +147,7 @@ export async function inspectWorkspaceFolder(
   let remotes: string[];
   try {
     const result = await logGitCommand(['config'], absolutePath, () => execFileAsync('git', ['-C', absolutePath, 'config', '--null', '--get-all', 'remote.origin.url'], {
-      windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024, signal
+      windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024, signal, env
     }));
     remotes = result.stdout.split('\0').filter(Boolean);
   } catch (error) {

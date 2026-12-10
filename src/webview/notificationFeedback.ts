@@ -22,9 +22,9 @@ export function reportLocalFeedback(publish: Publisher, message: string, options
 export function dispatchWithFeedback(actions: Pick<ActionController, 'dispatch'>,
   request: { type: string; [key: string]: any }, options: {
     publish?: Publisher; title?: string; fallbackMessage?: string;
-    onBlocked?: (message: string) => void; context?: FeedbackContext;
+    onBlocked?: (message: string) => void; context?: FeedbackContext; beforeSend?: Parameters<ActionController['dispatch']>[1];
   } = {}): DispatchResult {
-  const result = actions.dispatch(request);
+  const result = actions.dispatch(request, options.beforeSend);
   if (result.status === 'blocked' && request.type !== 'publishNotification') {
     reportLocalFeedback(options.publish ?? (notice => actions.dispatch(notice)),
       result.reason ?? options.fallbackMessage ?? '另一個操作正在處理，請稍後再試。',

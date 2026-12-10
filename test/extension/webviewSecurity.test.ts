@@ -133,6 +133,10 @@ suite('Production Webview CSP without GitLab credentials', function () {
     const listener = panel.webview.onDidReceiveMessage((request: any) => {
       if (request.type === 'securityProbeResult') { pending.get(request.id)?.(request.result); pending.delete(request.id); return; }
       if (request.type === 'ready') { readyCount++; void post({ type: 'snapshot', snapshot }); }
+      if (request.type === 'loadEditorDraft' && request.editor === 'issue' && request.connectedScope === scope) {
+        const { connectedScope, epoch, editor, draftId } = request;
+        void post({ type: 'editorDraftResult', status: 'loaded', connectedScope, epoch, editor, draftId });
+      }
       if (request.type === 'loadIssueGraph') void post({ type: 'issueGraphChanged', connectedScope: scope, version: 2, graph: snapshot.issueGraph });
       if (request.type === 'gitReady') void post({ type: 'gitRepositories', available: true, revision: 1, repositories: [git] });
       if (request.type === 'gitAction') { void post({ type: 'gitSnapshot', snapshot: git, requestId: request.requestId });

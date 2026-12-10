@@ -9,10 +9,11 @@ import { parse } from 'yaml';
 const workflow = await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
 const helper = await readFile(new URL('./release_ci.py', import.meta.url), 'utf8');
 const configuration = parse(workflow);
+const target = JSON.parse(await readFile(new URL('../release-target.json', import.meta.url), 'utf8'));
 
-test('[BDD-REL-003] retains all three Windows cells and builds once per validation', () => {
-  const cells = JSON.parse(configuration.jobs.route.env.FULL_MATRIX).include.map(item => item.cell);
-  assert.deepEqual(cells, ['windows-py3.11-1.90.0', 'windows-py3.11-stable', 'windows-py3.14-stable']);
+test('[BDD-REL-003] uses one pinned Windows cell and builds once per validation', () => {
+  assert.equal(target.ci.cell, 'windows-current');
+  assert.match(workflow, /Get-Content -Raw -LiteralPath 'release-target\.json'/);
   assert.match(workflow, /npm ci/);
   assert.match(workflow, /npm run check:release/);
   assert.match(workflow, /VSCODE_TEST_VERSION/);
@@ -30,26 +31,24 @@ test('keeps validation read-only and grants write only to guarded tag promotion'
     assert.doesNotMatch(validation, /contents:\s*write/);
     assert.match(publish, /contents:\s*write/);
     assert.match(publish, /github.event_name == 'push' && startsWith\(github.ref, 'refs\/tags\/'\)/);
-    assert.match(publish, /needs: \[select, build\]/);
-    assert.match(publish, /needs.build.result == 'success'/);
+    assert.match(publish, /needs: \[route, select, build\]/);
     assert.match(publish, /needs.select.outputs.reuse_run_id != ''/);
     assert.doesNotMatch(publish, /npm test|npm run package|npm ci/);
   }
 });
 
-test('runs the full suite on all three full-profile cells and only canonical coverage for fast PRs', () => {
+test('runs the full suite on the pinned cell and retains scoped validation for fast PRs', () => {
   const steps = workflow.split(/\r?\n\s+- name:/).slice(1);
   const tests = steps.filter(step => /run: npm test(?:\r?\n|$)/.test(step));
   assert.equal(tests.length, 1);
   assert.match(tests[0], /if: runner\.os == 'Windows' && needs\.route\.outputs\.mode == 'all'/);
-  assert.match(configuration.jobs.route.steps.find(step => step.id === 'coverage').run,
-    /Where-Object cell -eq 'windows-py3\.11-stable'/);
+  assert.match(configuration.jobs.route.steps.find(step => step.id === 'coverage').run, /cell = \$target\.ci\.cell/);
   const scoped = configuration.jobs.build.steps.find(step => step.name === 'Run the scoped pull-request profile');
   assert.equal(scoped.if, "needs.route.outputs.mode != 'all'");
   assert.equal(scoped.env.VALIDATION_MODE, '${{ needs.route.outputs.mode }}');
   assert.equal(scoped.run, 'node scripts/run-validation.mjs "$env:VALIDATION_MODE"');
   assert.doesNotMatch(workflow, /ubuntu-latest|linux-py|xvfb-run/);
-  assert.match(workflow, /runs-on: windows-2022/);
+  assert.match(workflow, /runs-on: windows-2025/);
 });
 
 test('loads PR routing code from the trusted base and falls back to full coverage if unavailable', () => {
@@ -92,6 +91,8 @@ test('PowerShell routing ignores PR-owned selectors and every lookup failure fal
     await mkdir(path.dirname(trusted), { recursive: true });
     await mkdir(path.join(temporary, 'scripts'));
     await writeFile(path.join(temporary, 'scripts/validation-selection.mjs'), 'throw new Error("PR code must never execute");\n');
+    await writeFile(path.join(temporary, 'release-target.json'), JSON.stringify(target));
+    await writeFile(path.join(temporary, 'package.json'), JSON.stringify({ version: target.version }));
     const coverage = configuration.jobs.route.steps.find(step => step.id === 'coverage');
     const modernShell = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { windowsHide: true });
     const shell = modernShell.status === 0 ? 'pwsh.exe' :
@@ -103,7 +104,7 @@ test('PowerShell routing ignores PR-owned selectors and every lookup failure fal
       const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', coverage.run], {
         cwd: temporary, encoding: 'utf8', windowsHide: true,
         env: { ...process.env, GITHUB_EVENT_NAME: eventName, TRUSTED_BASE_OUTCOME: outcome,
-          FULL_MATRIX: configuration.jobs.route.env.FULL_MATRIX, GITHUB_OUTPUT: output }
+          GITHUB_OUTPUT: output }
       });
       assert.equal(result.status, 0, result.error?.message || result.stderr);
       const bytes = await readFile(output);
@@ -114,7 +115,7 @@ test('PowerShell routing ignores PR-owned selectors and every lookup failure fal
     }
     const ui = await route({ code: 'console.log(JSON.stringify({ mode: "ui" }));' });
     assert.equal(ui.mode, 'ui');
-    assert.deepEqual(ui.cells, ['windows-py3.11-stable']);
+    assert.deepEqual(ui.cells, ['windows-current']);
     for (const options of [{ code: 'console.log(JSON.stringify({ mode: "none" }));', outcome: 'failure' },
       { code: 'console.log("invalid JSON");' }, { code: 'process.exit(1);' },
       { code: 'console.log(JSON.stringify({ mode: "unknown" }));' },
@@ -123,16 +124,17 @@ test('PowerShell routing ignores PR-owned selectors and every lookup failure fal
       { code: 'console.log(JSON.stringify({ mode: "none" }));', eventName: 'workflow_call' }]) {
       const result = await route(options);
       assert.equal(result.mode, 'all');
-      assert.equal(result.cells.length, 3);
+      assert.deepEqual(result.cells, ['windows-current']);
     }
   });
 
-test('promotes exact proof-bound artifacts with complete fallback and bounded retention', () => {
+test('promotes the exact main artifacts after matching desktop proof with bounded retention', () => {
   assert.match(workflow, /release_ci.py select/);
   assert.match(workflow, /release_ci.py record/);
   assert.match(workflow, /release_ci.py publish/);
   assert.match(workflow, /retention-days: 14/);
-  assert.match(workflow, /--fallback-current-run/);
+  assert.match(workflow, /GLW_DESKTOP_PROOF/);
+  assert.doesNotMatch(workflow, /--fallback-current-run/);
   assert.doesNotMatch(workflow, /--clobber/);
   assert.match(helper, /MAX_AGE = dt.timedelta\(days=7\)/);
   assert.match(helper, /Existing release asset conflicts/);

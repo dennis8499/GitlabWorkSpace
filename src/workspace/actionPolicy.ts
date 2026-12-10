@@ -19,6 +19,7 @@ export interface ActionPolicy {
 export const workspaceActionKinds = {
   runCodexCli: 'write', codexCliSettings: 'read', resetCodexCliRun: 'control', showCodexCliTerminal: 'control',
   ready: 'control',
+  loadEditorDraft: 'control', saveEditorDraft: 'control',
   reconcileOperations: 'control',
   gitReady: 'control',
   gitAcknowledgeResult: 'control',
