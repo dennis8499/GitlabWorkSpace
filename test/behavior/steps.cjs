@@ -52,8 +52,29 @@ class IssueWorld {
     await new Promise(done => this.dom.window.requestAnimationFrame(() => this.dom.window.setTimeout(done, 0)));
     await new Promise(done => setImmediate(done));
   }
-  async send(data, expected) {
+  issueRequest(type, action) {
+    const request = this.messages.findLast(item => item.type === type && (action === undefined || item.action === action));
+    assert.ok(request?.requestId && request.operationId, `Missing Issue request for ${action ?? type}`);
+    return request;
+  }
+  deliver(data) {
     this.dom.window.dispatchEvent(new this.dom.window.MessageEvent('message', { data }));
+  }
+  async completeIssueAction(request, data, effect = 'none') {
+    const { requestId, operationId } = request;
+    const status = data.type === 'error' ? 'failed' : data.type === 'cancelled' ? 'cancelled' : 'succeeded';
+    const result = { type: 'actionResult', requestId, operationId, status, effect, error: data.message };
+    const reply = { ...data, operationId, effect };
+    // The host reports a thrown failure before its outer handler sends the error.
+    for (const message of status === 'failed' ? [result, reply] : [reply, result]) this.deliver(message);
+    await this.waitForResponse(reply);
+    await this.afterPaint();
+  }
+  async send(data, expected) {
+    this.deliver(data);
+    await this.waitForResponse(data, expected);
+  }
+  async waitForResponse(data, expected) {
     const visible = expected ?? (() => {
       if (data.type === 'createData') return this.root.querySelector('select')?.value === String(data.selectedProjectId);
       if (data.type === 'detailData') return this.root.querySelector('h1')?.textContent.includes(data.data.issue.title) && !this.root.querySelector('.loading');
@@ -103,9 +124,11 @@ class IssueWorld {
     element.dispatchEvent(new this.dom.window.Event(event, { bubbles: true }));
     await this.waitFor(() => element.value === value, `${element.getAttribute('aria-label') ?? element.tagName} field value`);
   }
-  async detail(canEdit = true) {
+  async detail(canEdit = true, createRequest) {
     this.data = { issue, project, projects: [project, target], user, options, discussions: [discussion], links: [], mergeRequests: [], reactions: [], noteReactions: {}, todos: [], tasks: [{ id: 'gid://gitlab/WorkItem/99', iid: '3', title: 'Child task', description: 'Task details', state: 'OPEN', canEdit }], timelogs: [], startDate: null, parentWorkItemId: 'gid://gitlab/WorkItem/401', taskTypeId: 'gid://gitlab/WorkItems::Type/5', warnings: [], canEdit, canDelete: canEdit, deleteAvailability: canEdit ? { status: 'allowed' } : { status: 'denied', reason: '刪除 Issue 需要專案 Owner 權限。' }, canMove: canEdit, canClone: canEdit, canComment: canEdit, canInternalComment: canEdit, canLink: canEdit, canManageChildren: canEdit, canTrackTime: canEdit, canResolveThreads: canEdit, canSetStartDate: canEdit, hasStartDate: true, canLogTime: canEdit, canDeleteTimelog: canEdit };
-    await this.send({ type: 'detailData', data: this.data });
+    const response = { type: 'detailData', data: this.data };
+    if (createRequest) await this.completeIssueAction(createRequest, response, 'applied');
+    else await this.send(response);
   }
   async scopedRelations(connectedScope) {
     await this.send({ type: 'snapshot', snapshot: {
@@ -158,7 +181,7 @@ Then('a typed create request contains the CE fields and no token', function () {
   assert.equal(request.input.startDate, '2026-10-02');
   assert.doesNotMatch(JSON.stringify(this.messages), /PRIVATE-TOKEN|issue-api-test-token/);
 });
-When('GitLab returns the newly created issue detail', async function () { await this.detail(); });
+When('GitLab returns the newly created issue detail', async function () { await this.detail(true, this.issueRequest('create')); });
 Then('the unassigned issue is open in the detail view', function () {
   assert.match(this.root.body.textContent, /#7 Original issue/);
   assert.match(this.root.body.textContent, /未指派/);
@@ -365,7 +388,9 @@ Then('the update request includes the last seen revision', function () {
   assert.equal(update.expectedUpdatedAt, issue.updated_at);
   assert.equal(update.input.title, 'My changed title');
 });
-When('GitLab reports a save conflict', async function () { await this.send({ type: 'error', message: 'This issue changed in GitLab. Reload it before saving your edits.' }); });
+When('GitLab reports a save conflict', async function () {
+  await this.completeIssueAction(this.issueRequest('update'), { type: 'error', message: 'This issue changed in GitLab. Reload it before saving your edits.' });
+});
 Then('the changed title and conflict message remain visible', function () {
   assert.equal(this.root.querySelector('input[placeholder="簡要描述工作內容"]').value, 'My changed title');
   assert.match(this.root.querySelector('[role="alert"]').textContent, /changed in GitLab/);
@@ -373,7 +398,7 @@ Then('the changed title and conflict message remain visible', function () {
 });
 When('I reload the latest issue after the conflict', async function () {
   await this.click('重新整理');
-  await this.send({ type: 'detailData', data: { ...this.data, issue: { ...issue, updated_at: '2026-09-24T01:00:00Z' } } });
+  await this.completeIssueAction(this.issueRequest('refresh'), { type: 'detailData', data: { ...this.data, issue: { ...issue, updated_at: '2026-09-24T01:00:00Z' } } });
 });
 Then('my draft remains and a retry uses the latest revision', async function () {
   assert.equal(this.root.querySelector('input[placeholder="簡要描述工作內容"]').value, 'My changed title');
@@ -385,13 +410,13 @@ Then('my draft remains and a retry uses the latest revision', async function () 
 When('I comment, reply, subscribe, and add a to-do', async function () {
   await this.input('.card textarea:not([placeholder])', 'A new comment');
   await this.click('送出留言');
-  await this.detail();
+  await this.completeIssueAction(this.issueRequest('invoke', 'note'), { type: 'detailData', data: this.data }, 'applied');
   await this.input('textarea[aria-label="回覆內容"]', 'A reply');
   await this.click('送出回覆');
-  await this.detail();
+  await this.completeIssueAction(this.issueRequest('invoke', 'reply'), { type: 'detailData', data: this.data }, 'applied');
   await this.tab('關聯與子工作');
   await this.click('訂閱此 Issue');
-  await this.detail();
+  await this.completeIssueAction(this.issueRequest('invoke', 'subscribe'), { type: 'detailData', data: this.data }, 'applied');
   await this.click('加入待辦');
 });
 Then('the corresponding typed actions are sent without a token', function () {
@@ -575,7 +600,11 @@ Then('unavailable editing and destructive controls explain their disabled state'
   assert.equal(this.button('刪除 Issue').disabled, true);
   assert.match(this.root.body.textContent, /開始日期/);
 });
-When('GitLab rejects an action', async function () { await this.tab('關聯與子工作'); await this.click('訂閱此 Issue'); await this.send({ type: 'error', message: 'GitLab rejected this operation.' }); });
+When('GitLab rejects an action', async function () {
+  await this.tab('關聯與子工作');
+  await this.click('訂閱此 Issue');
+  await this.completeIssueAction(this.issueRequest('invoke', 'subscribe'), { type: 'error', message: 'GitLab rejected this operation.' });
+});
 Then('the error is visible and the issue remains open', function () {
   assert.match(this.root.querySelector('[role="alert"]').textContent, /rejected/);
   assert.match(this.root.querySelector('h1').textContent, /Original issue/);
@@ -590,7 +619,7 @@ When('I edit my comment and GitLab rejects the save', async function () {
   await this.click('儲存');
   const edit = this.messages.filter((item) => item.type === 'invoke' && item.action === 'editNote').at(-1);
   assert.equal(edit.payload.body, 'Updated comment draft');
-  await this.send({ type: 'error', message: 'GitLab rejected the comment edit.' });
+  await this.completeIssueAction(edit, { type: 'error', message: 'GitLab rejected the comment edit.' });
 });
 Then('my changed comment and the error remain in the editor', function () {
   assert.equal(this.root.querySelector('textarea[aria-label="編輯留言"]')?.value, 'Updated comment draft');
@@ -602,7 +631,7 @@ When('GitLab accepts the retried comment edit', async function () {
   assert.equal(edits.length, 2);
   assert.equal(edits.at(-1).payload.body, 'Updated comment draft');
   const updated = { ...discussion, notes: [{ ...discussion.notes[0], body: 'Updated comment draft' }] };
-  await this.send({ type: 'detailData', data: { ...this.data, discussions: [updated] } });
+  await this.completeIssueAction(edits.at(-1), { type: 'detailData', data: { ...this.data, discussions: [updated] } }, 'applied');
 });
 Then('the editor closes and the updated comment is shown', function () {
   assert.equal(this.root.querySelector('textarea[aria-label="編輯留言"]'), null);
@@ -652,7 +681,7 @@ When('I edit issue fields and subscribing refreshes the detail', async function 
   await this.input('textarea[placeholder="填寫背景、操作步驟、驗收條件或 /quick_actions"]', 'Unsaved issue description');
   await this.tab('關聯與子工作');
   await this.click('訂閱此 Issue');
-  await this.send({ type: 'detailData', data: { ...this.data, issue: { ...issue, subscribed: true } } });
+  await this.completeIssueAction(this.issueRequest('invoke', 'subscribe'), { type: 'detailData', data: { ...this.data, issue: { ...issue, subscribed: true } } }, 'applied');
   await this.tab('內容與討論');
 });
 Then('my unsaved issue fields stay in the editor', function () {
@@ -667,7 +696,9 @@ When('I successfully save those issue fields', async function () {
   const request = this.messages.filter((item) => item.type === 'update').at(-1);
   assert.equal(request.input.title, 'Unsaved issue title');
   assert.equal(request.input.description, 'Unsaved issue description');
-  await this.send({ type: 'detailData', data: { ...this.data, issue: { ...issue, title: 'Unsaved issue title', description: 'Unsaved issue description', subscribed: true } } });
+  await this.completeIssueAction(request, {
+    type: 'detailData', data: { ...this.data, issue: { ...issue, title: 'Unsaved issue title', description: 'Unsaved issue description', subscribed: true } }
+  }, 'applied');
 });
 Then('the editor closes with the saved issue fields', function () {
   assert.equal(this.root.querySelector('input[placeholder="簡要描述工作內容"]'), null);
@@ -689,7 +720,7 @@ When('I draft replies in two threads and post the first', async function () {
   await this.waitFor(() => this.messages.some(item => item.type === 'invoke' && item.action === 'reply'), 'thread reply request');
   const request = this.messages.filter((item) => item.type === 'invoke' && item.action === 'reply').at(-1);
   assert.equal(request.payload.discussionId, 'thread-1');
-  await this.send({ type: 'detailData', data: { ...this.data, discussions } });
+  await this.completeIssueAction(request, { type: 'detailData', data: { ...this.data, discussions } }, 'applied');
 });
 Then('only the posted thread reply draft is cleared', function () {
   const editors = this.root.querySelectorAll('textarea[aria-label="回覆內容"]');
@@ -719,7 +750,7 @@ Then('the changed comment source remains visible without stale HTML', function (
 When('I request deletion and cancel the confirmation', async function () {
   await this.click('刪除 Issue');
   assert.ok(this.root.querySelector('.loading'));
-  await this.send({ type: 'cancelled' });
+  await this.completeIssueAction(this.issueRequest('invoke', 'delete'), { type: 'cancelled' });
 });
 Then('the detail stays open and actions are available again', function () {
   assert.match(this.root.querySelector('h1').textContent, /Original issue/);
@@ -732,7 +763,7 @@ When('I enter another comment and child title while their requests are pending',
   await this.input('.card textarea:not([placeholder])', 'Posted comment');
   await this.click('送出留言');
   await this.change(comment, 'Next comment draft');
-  await this.send({ type: 'detailData', data: this.data });
+  await this.completeIssueAction(this.issueRequest('invoke', 'note'), { type: 'detailData', data: this.data }, 'applied');
   await this.scopedRelations('draft-scope');
   await this.input('input[aria-label="新子工作標題"]', 'Posted task');
   await this.click('建立子工作');
@@ -766,7 +797,9 @@ When('I change a field again before the prior save completes', async function ()
   await this.input('input[placeholder="簡要描述工作內容"]', 'First saved title');
   await this.click('儲存變更');
   await this.input('input[placeholder="簡要描述工作內容"]', 'Later title draft');
-  await this.send({ type: 'detailData', data: { ...this.data, issue: { ...issue, title: 'First saved title', updated_at: '2026-09-24T01:00:00Z' } } });
+  await this.completeIssueAction(this.issueRequest('update'), {
+    type: 'detailData', data: { ...this.data, issue: { ...issue, title: 'First saved title', updated_at: '2026-09-24T01:00:00Z' } }
+  }, 'applied');
 });
 Then('the later field value remains ready for another save', async function () {
   assert.equal(this.root.querySelector('input[placeholder="簡要描述工作內容"]').value, 'Later title draft');
