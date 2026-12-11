@@ -78,9 +78,12 @@ export const wikiGuideCards: readonly WikiGuideCard[] = [
   {
     id: 'functional-exploration', title: '專案功能探索',
     description: '完整盤點目前原始碼的功能入口、流程、依賴與缺口。',
-    output: '附來源的功能清單，以及檔案／入口覆蓋與待確認事項。',
-    behavior: '以原始碼為主進行唯讀探索，結果在對話中回報。',
-    fields: [field('scope', '功能探索範圍（選填）', { kind: 'textarea', rows: 2 })]
+    output: '附來源的功能清單、檔案／入口覆蓋與待確認事項，可選擇保存至 Wiki。',
+    behavior: '以原始碼為主進行唯讀探索；保存時一併驗證逐 Repo 覆蓋及來源快照。',
+    fields: [
+      field('scope', '功能探索範圍（選填）', { kind: 'textarea', rows: 2 }),
+      field('destination', '報告位置', { kind: 'select', defaultValue: '對話', options: ['對話', '保存 Wiki'] })
+    ]
   },
   {
     id: 'lint', title: 'Wiki 品質與索引維護',
@@ -92,9 +95,12 @@ export const wikiGuideCards: readonly WikiGuideCard[] = [
   {
     id: 'audit', title: '程式健檢',
     description: '從目前程式碼與入口開始，追查呼叫路徑、狀態、設定和歷史變更。',
-    output: '區分 BUG、技術風險與待確認業務疑點，並保存覆蓋範圍清楚的健檢報告。',
+    output: '區分 BUG、技術風險與待確認業務疑點，並回報或保存覆蓋範圍清楚的健檢報告。',
     behavior: '先讀目前程式碼，再查必要的 Wiki 與 Git 歷史；不執行程式、測試或自動修正。',
-    fields: [field('scope', '健檢範圍（選填）', { kind: 'textarea', rows: 2, placeholder: '留空代表整個專案；也可以指定路徑或功能入口。' })]
+    fields: [
+      field('scope', '健檢範圍（選填）', { kind: 'textarea', rows: 2, placeholder: '留空代表整個專案；也可以指定路徑或功能入口。' }),
+      field('destination', '報告位置', { kind: 'select', defaultValue: '保存 Wiki', options: ['對話', '保存 Wiki'] })
+    ]
   },
   {
     id: 'adr', title: 'ADR 決策紀錄',
@@ -132,7 +138,7 @@ export const wikiGuideCards: readonly WikiGuideCard[] = [
     id: 'ba-verification', title: 'BA 可行性驗證',
     description: '用自撰 Markdown 檢查業務規則及流程，並核對目前程式的支援。',
     output: '可重播反例、缺口及改善建議。',
-    behavior: '安裝 WorkflowKit 時準備 Z3、Hypothesis 和 CrossHair。複製提示詞使用 Python 標準庫。',
+    behavior: '工作台開啟的 Codex Chat 使用 WorkflowKit 安裝的 Z3、Hypothesis 和 CrossHair。獨立複製的提示詞使用 Python 標準庫。',
     fields: [
       field('repo', '來源 Repo', { required: true }),
       field('document', 'Markdown 需求文件路徑', { required: true, placeholder: '例如 docs/order-rules.md' }),
@@ -254,13 +260,15 @@ function localWikiScopePrompt(cardId: string, inputs: WikiGuideInputValues, cont
         ? '這是完整所選 Repo 更新；必須核對所選 Repo 的逐檔 coverage，不要求全 Group coverage、不更新其他來源的頁面。'
         : '這是來源範圍內的局部更新，不要求全 Group coverage、不更新其他來源的頁面。',
       '沿用安全 scanner 與 writer，納入允許的 dirty、untracked、ignored 原始來源；內容 digest 決定來源版本，不能只用 HEAD SHA 判定有效。保留人工 notes 與既有段落，更新相關頁面、索引並追加日誌；提交前比對來源及 Wiki，遇到並行修改保留差異。'].join('') :
-        '品質檢查只讀檔與產生結果，不修復、不啟動 Ingest、不要求全量 coverage；先說明所選 Repo 的相關問題，其他既有頁面的問題另列。'
+        cardId === 'lint' ? '品質檢查只讀檔與產生結果，不修復、不啟動 Ingest、不要求全量 coverage；先說明所選 Repo 的相關問題，其他既有頁面的問題另列。' :
+          '本次只處理所選 Repo 的來源，保留其他 Repo 的 Wiki 頁面。'
   ].join('\n');
 }
 
 function buildWikiGuideTaskPrompt(cardId: string, inputs: WikiGuideInputValues, context?: WikiGuideContext): string {
   const card = wikiGuideCards.find((candidate) => candidate.id === cardId);
   if (!card) throw new Error(`未知的 Codebase LLM Wiki 功能：${cardId}`);
+  const selection = inputs;
   inputs = migrateWikiGuideInputs(inputs);
 
   switch (card.id) {
@@ -271,10 +279,15 @@ function buildWikiGuideTaskPrompt(cardId: string, inputs: WikiGuideInputValues, 
       ].join('\n');
     case 'ingest':
       if (inputValue(card, 'scope', inputs) === '全部專案') return [
-        '請使用 $codebase-wiki 對全部專案執行 Batch Ingest，建立或更新 Wiki。先以 ingest-coverage.py inventory 與共用 scanner 建立安全來源快照，涵蓋程式、設定、schema、文件、測試、CI／部署與工具，以及未追蹤、ignored 與巢狀 Repo 的安全來源。',
+        '請使用 $codebase-wiki 對全部專案建立或更新 Wiki。先以 ingest-coverage.py inventory 與共用 scanner 唯讀建立安全來源快照，涵蓋程式、設定、schema、文件、測試、CI／部署與工具，以及未追蹤、ignored 與巢狀 Repo 的安全來源。',
         context?.profile === 'repository' ? `只涵蓋目前所選 Repo：${JSON.stringify(context.root)}。`
-          : 'Group 模式涵蓋全部合法直屬本機 Git Repo，包含尚未對應 GitLab 的 Repo；使用 --scope group。',
-        '保存 wiki/ingest-coverage.json 的逐檔 hash、處置及 Wiki 頁面或不需成頁理由。以相同 scope 重新 validate，漏檔、受阻或來源漂移只能回報部分完成。保留人工 notes，更新來源、索引與一筆 ingest 日誌。'
+          : selection['wiki.scope'] === 'repository' && selection['wiki.sourceRepo']
+            ? `Group 模式只涵蓋所選 Repo ${JSON.stringify(selection['wiki.sourceRepo'])}；使用 --scope group 與工作台指定的 --repo。`
+            : 'Group 模式涵蓋全部合法直屬本機 Git Repo，包含尚未對應 GitLab 的 Repo；使用 --scope group。',
+        inputValue(card, 'mode', inputs) === '互動'
+          ? '先回報來源範圍、排除及受阻項目、預計新增或更新的頁面和缺口，預覽後等待我確認。確認前不得寫入 Wiki、index、log 或 coverage ledger。確認後以相同範圍重新盤點，若來源或範圍變動，先重新預覽並等待確認；否則依 Batch Ingest 完成全量更新。'
+          : '此批次請求授權依 Batch Ingest 完成所選範圍的全量更新。',
+        '在獲授權的寫入階段，於工作台指定的 ledger 保存逐檔 hash、處置及 Wiki 頁面或不需成頁理由；未另指定時使用 wiki/ingest-coverage.json。以相同 scope 重新 validate，漏檔、受阻或來源漂移只能回報部分完成。保留人工 notes，更新相關頁面、索引與一筆 ingest 日誌。'
       ].join('\n\n');
       return inputValue(card, 'mode', inputs) === '批次'
         ? `請使用 $codebase-wiki，依照 Batch Ingest 流程掃描「${promptValue(card, 'path', inputs)}」，建立或更新 Wiki，最後同步 wiki/index.md 與 wiki/log.md。先閱讀來源並以實際檔案證據支持內容。`
@@ -285,8 +298,17 @@ function buildWikiGuideTaskPrompt(cardId: string, inputs: WikiGuideInputValues, 
       return [
         '請使用 $codebase-wiki 的 functional_exploration 路由，先從目前原始碼盤點功能入口、完整流程、依賴、設定與缺口，再以必要的 Wiki 作背景核對。分開記錄來源事實、推論與待確認事項。',
         `探索範圍：${inputValue(card, 'scope', inputs).trim() || '所選工作區的完整安全來源範圍'}`,
-        context?.profile === 'repository' ? `只探索單一所選 Repo：${JSON.stringify(context.root)}。` : '逐一探索所選 Group 的有效直屬 Repo，來源引用使用 Repo/path。',
-        '使用共享 scanner 核對所有納入檔案與入口，回報功能、來源、覆蓋、排除與缺口。原始碼唯讀，不執行目標程式或測試；本次只在回覆中輸出，不保存文件。'
+        context?.profile === 'repository' ? `只探索單一所選 Repo：${JSON.stringify(context.root)}。`
+          : selection['wiki.sourceRepo'] ? `只探索所選 Repo ${JSON.stringify(selection['wiki.sourceRepo'])}，來源引用使用 Repo/path。`
+            : '逐一探索所選 Group 的有效直屬 Repo，來源引用使用 Repo/path。',
+        '使用共享 scanner 核對所有納入檔案與入口，回報功能、來源、覆蓋、排除與缺口。原始碼唯讀，不執行目標程式或測試。',
+        inputValue(card, 'destination', inputs) === '保存 Wiki'
+          ? [
+            '將結果保存到目前工作區的 Wiki。scopeId 為工作台指定的 SHA-256 前 16 個小寫十六進位字元；repoId 為 Repo 相對 Group 路徑或單一 Repo 的 . 的 UTF-8 SHA-256 前 16 字元。報告寫入 wiki/synthesis/functional-exploration-<scopeId>.md，每個 Repo 的 codebase-functional-exploration/v1 JSON 寫入 wiki/coverage/functional-exploration-<scopeId>-<repoId>.json。',
+            '每個 Repo 個別 scan 並建立包含全部檔案、入口、功能及缺口的 JSON；先在來源範圍外的暫存位置使用 explore-functions.py validate 驗證。單一 Repo 模式的 scan 和 validate 均以精確 --exclude-path 排除上述報告和該 Repo 的 coverage JSON；Group 模式不加這兩個排除。結果為部分覆蓋時保留缺口並標示部分完成；來源漂移或報告無效時停止保存。',
+            '以 wiki-write.py snapshot 取得 Wiki 快照，依工作台提供的格式建立暫存計畫並呼叫工作台指定的保存程式；該程式會在 Wiki 交易內再次驗證每個 Repo 的來源，核對報告引用與 source_digest，再保存 Markdown、JSON、同步索引並追加一筆 synthesis 日誌。保留既有人工 notes；若無法取得安全暫存位置或檢查失敗，保留原有 Wiki 並回報原因。'
+          ].join('\n\n')
+          : '本次只在回覆中輸出，不保存文件，不修改 Wiki、index 或 log。'
       ].join('\n\n');
     case 'lint':
       return inputValue(card, 'operation', inputs) === '重建索引'
@@ -298,7 +320,9 @@ function buildWikiGuideTaskPrompt(cardId: string, inputs: WikiGuideInputValues, 
       return [
         '請使用 $codebase-wiki 執行明確授權的 Codebase audit。先以目前程式碼樹、manifest、設定、入口註冊與共享 project scanner 建立 inventory；沿可達入口檢查交易一致性、設定引用、邏輯與狀態，再使用定向 git log、git show 和 git blame 核對歷史。只有遇到業務規則缺口時才查 Wiki。',
         `健檢範圍：${scope || '整個專案'}`,
-        `將覆蓋情形、程式證據與缺口保存至 ${reportPath}，區分 BUG、RISK 技術風險和 BIZ 待確認業務疑點。不得執行程式、測試或自動修正。`
+        inputValue(card, 'destination', inputs) === '對話'
+          ? '只在對話回報覆蓋情形、程式證據及缺口，區分 BUG、RISK 技術風險和 BIZ 待確認業務疑點；不得修改 Wiki、index 或 log，也不得執行程式、測試或自動修正。'
+          : `將覆蓋情形、程式證據與缺口保存至 ${reportPath}，區分 BUG、RISK 技術風險和 BIZ 待確認業務疑點。不得執行程式、測試或自動修正。`
       ].join('\n\n');
     }
     case 'adr':

@@ -179,10 +179,11 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
           無法讀取 Reviewer 能力；提示詞仍可依已安裝 Skill 使用現有 session 介面。{' '}
           <button class="quiet small reviewer-capabilities-retry" type="button" onClick={() => onLoadReviewerCapabilities?.(tool as ReviewerToolId)}>重試讀取能力</button>
         </p>}
-          <details class="wiki-prompt-details"><summary>檢視提示詞預覽</summary><pre class="wiki-prompt-preview">{prompt || promptError}</pre></details>
+          <details class="wiki-prompt-details"><summary>檢視提示詞預覽</summary><pre class="wiki-prompt-preview">{card.id === 'ba-verification' && prompt
+            ? `在 Codex Chat 開啟時，工作台會核對三個引擎並加入受管任務交接。以下是獨立複製版的標準驗證提示詞：\n\n${prompt}` : prompt || promptError}</pre></details>
           <div class="skills-action-bar">{onRun && <button class="primary" type="button" {...availabilityProps('skills-run', runBlocked)} onClick={() => onRun(card.id)}>在 Codex Chat 開啟</button>}
             {card.id !== 'ingest' && <details class="workflow-alternatives"><summary>其他方式</summary><button class="secondary wiki-copy-button" type="button" {...availabilityProps('skills-copy', copyBlocked)} aria-label={`複製${card.title}提示詞`}
-              onClick={() => onCopy(prompt, card.id)}>{copyPending ? '正在處理剪貼簿…' : '複製提示詞'}</button><FeatureNotices id="skills-copy" items={{ '複製提示詞': copyBlocked }} /><p class="subtle">在相同專案根目錄的 Codex 對話貼上提示詞。</p></details>}</div>
+              onClick={() => onCopy(prompt, card.id)}>{copyPending ? '正在處理剪貼簿…' : card.id === 'ba-verification' ? '複製標準驗證提示詞' : '複製提示詞'}</button><FeatureNotices id="skills-copy" items={{ '複製提示詞': copyBlocked }} /><p class="subtle">{card.id === 'ba-verification' ? '獨立貼上使用 Python 標準庫；進階驗證請從工作台開啟。' : '在相同專案根目錄的 Codex 對話貼上提示詞。'}</p></details>}</div>
           <FeatureNotices id="skills-run" items={{ '在 Codex Chat 開啟': runBlocked }}>{!available && <button type="button" onClick={onOpenSettings}>準備環境與 Skills</button>}</FeatureNotices>
           <p class="skills-next-step">在 Codex Chat 核對草稿後自行送出。</p>
         <OperationFeedback resourceKey={`skill:${card.id}`} scopeRevision={operationScope} />

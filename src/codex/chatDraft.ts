@@ -10,6 +10,22 @@ type DraftHost = Pick<typeof VSCode, 'commands' | 'window' | 'workspace' | 'Work
   readonly TabInputChat?: abstract new () => object;
 };
 
+/** Retain a managed task only while its newly created Chat tab remains open. */
+export function watchCodexChatTab(host: Pick<DraftHost, 'window'>, tab: VSCode.Tab, onClosed: () => void): VSCode.Disposable {
+  let active = true;
+  let listener: VSCode.Disposable | undefined;
+  const close = () => {
+    if (!active) return;
+    active = false;
+    listener?.dispose();
+    onClosed();
+  };
+  listener = host.window.tabGroups.onDidChangeTabs(event => { if (event.closed.includes(tab)) close(); });
+  if (!active) listener.dispose();
+  else if (!host.window.tabGroups.all.some(group => group.tabs.includes(tab))) queueMicrotask(close);
+  return { dispose() { active = false; listener?.dispose(); } };
+}
+
 async function openEditorPart<T>(host: DraftHost, command: string): Promise<{ value: T } | undefined> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -21,7 +37,8 @@ async function openEditorPart<T>(host: DraftHost, command: string): Promise<{ va
 }
 
 /** Open a fresh native Codex editor and edit only its newly created text model. */
-export async function fillCodexChatDraft(host: DraftHost, prompt: string, check: () => void): Promise<string | undefined> {
+export async function fillCodexChatDraft(host: DraftHost, prompt: string, check: () => void,
+  onOpened?: (tab: VSCode.Tab) => void): Promise<string | undefined> {
   const commands = new Set(await host.commands.getCommands(true));
   const sessionType = codexSessionTypes.find(type => commands.has(openCodexEditor(type)));
   if (!sessionType) return '目前 VS Code 原生 Chat 未提供可預填的 Codex 工作階段。';
@@ -65,6 +82,9 @@ export async function fillCodexChatDraft(host: DraftHost, prompt: string, check:
     const edit = new host.WorkspaceEdit();
     edit.insert(input.uri, new host.Position(0, 0), prompt);
     if (!await host.workspace.applyEdit(edit).then(value => value, () => false)) return inputUnavailable;
+    check();
+    if (!group.tabs.includes(tab)) return inputUnavailable;
+    onOpened?.(tab);
     return undefined;
   } finally {
     tabChanges.dispose();

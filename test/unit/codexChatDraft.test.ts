@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fillCodexChatDraft } from '../../src/codex/chatDraft';
+import { fillCodexChatDraft, watchCodexChatTab } from '../../src/codex/chatDraft';
 
 const prompt = '$codebase-wiki\n請核對這個 Repo 的行為。';
 const editorCommand = (type: string) => `workbench.action.chat.openNewSessionEditor.${type}`;
@@ -29,7 +29,7 @@ function fixture(options: { provider?: string; commands?: string[]; session?: st
   const calls: unknown[][] = [];
   const edits: Array<{ uri: unknown; text: string }> = [];
   let onOpenDocument: ((item: ReturnType<typeof document>) => void) | undefined;
-  let onOpenTab: ((event: { opened: Tab[] }) => void) | undefined;
+  const tabListeners = new Set<(event: { opened: Tab[]; closed: Tab[] }) => void>();
   const host = {
     commands: {
       getCommands: async () => commands,
@@ -42,7 +42,7 @@ function fixture(options: { provider?: string; commands?: string[]; session?: st
         }
         group.tabs.push(newTab);
         group.activeTab = newTab;
-        onOpenTab?.({ opened: [newTab] });
+        for (const listener of tabListeners) listener({ opened: [newTab], closed: [] });
         if (switchTab) active = existingGroup;
         if (options.transientInput) onOpenDocument?.(document('already-closed', ''));
         documents.push(next);
@@ -62,9 +62,9 @@ function fixture(options: { provider?: string; commands?: string[]; session?: st
         return editApplied;
       }
     },
-    window: { tabGroups: { all: groups, get activeTabGroup() { return active; }, onDidChangeTabs(listener: typeof onOpenTab) {
-      onOpenTab = listener;
-      return { dispose() { onOpenTab = undefined; } };
+    window: { tabGroups: { all: groups, get activeTabGroup() { return active; }, onDidChangeTabs(listener: (event: { opened: Tab[]; closed: Tab[] }) => void) {
+      tabListeners.add(listener);
+      return { dispose() { tabListeners.delete(listener); } };
     } } },
     TabInputChat,
     WorkspaceEdit: class {
@@ -73,7 +73,11 @@ function fixture(options: { provider?: string; commands?: string[]; session?: st
     },
     Position: class { constructor(readonly line: number, readonly character: number) {} }
   };
-  return { host: host as unknown as Parameters<typeof fillCodexChatDraft>[0], original, next, repository, calls, edits };
+  const closeTab = () => {
+    group.tabs = group.tabs.filter(item => item !== newTab);
+    for (const listener of tabListeners) listener({ opened: [], closed: [newTab] });
+  };
+  return { host: host as unknown as Parameters<typeof fillCodexChatDraft>[0], original, next, repository, calls, edits, closeTab, newTab };
 }
 
 test('new Codex editors receive multiline text without a command that submits a turn', async () => {
@@ -115,4 +119,18 @@ test('editor refusal and invalidated workspace scope leave the draft untouched',
   }), /Workspace changed/);
   assert.deepEqual(changed.edits, []);
   assert.deepEqual(changed.calls, [[newGroupCommand]]);
+});
+
+test('a managed task is bound to the new Chat tab and notified once when it closes', async () => {
+  const f = fixture();
+  let closed = 0;
+  const failure = await fillCodexChatDraft(f.host, prompt, () => {}, tab => {
+    assert.equal(tab, f.newTab);
+    watchCodexChatTab(f.host, tab, () => { closed++; });
+  });
+  assert.equal(failure, undefined);
+  assert.equal(closed, 0);
+  f.closeTab();
+  f.closeTab();
+  assert.equal(closed, 1);
 });

@@ -12,6 +12,7 @@
   "resources/repair-api-control.ps1",
   "resources/repair-workflow-lease-native.cs",
   "resources/repair-workflow-lease.ps1",
+  "resources/wiki-exploration-write.py",
   "resources/windows-git-supervisor.ps1",
   "resources/windows-lease-process.cs",
   "resources/windows-local-lease.cs",

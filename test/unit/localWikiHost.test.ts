@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,14 +18,14 @@ async function fixture(t: test.TestContext, profile: 'group' | 'repository' = 'g
   const repository = profile === 'group' ? path.join(directory, '服務') : directory;
   await mkdir(repository, { recursive: true });
   const context = { root: directory, mode: profile, revision: 'skills-current', workspaceRoot: directory,
-    installed: { status: 'installed', version: '1.10.0' },
-    availableFeatures: ['query', 'ingest', 'lint', 'functional-exploration', 'archaeology'],
+    installed: { status: 'installed', version: '1.14.0' },
+    availableFeatures: ['query', 'ingest', 'lint', 'functional-exploration', 'audit', 'archaeology'],
     repositories: [{ name: '服務', path: repository }] } as SkillsContext;
   const panel = Object.assign(Object.create(WorkspacePanel.prototype), {
     operationPhase: () => undefined,
-    context: { globalStorageUri: { fsPath: path.join(directory, 'storage') } },
+    context: { globalStorageUri: { fsPath: path.join(directory, 'storage') }, extensionUri: { fsPath: directory } },
     refreshWorkflowKit: async () => undefined,
-    workflowKit: { verifyInstallation: async () => ({ marker: { version: context.installed.version } }), assertInstallationCurrent: async () => undefined },
+    workflowKit: { verifyInstallation: async () => ({ marker: { version: context.installed.version, sha256: 'a'.repeat(64) } }), assertInstallationCurrent: async () => undefined },
     getSkillsContext: () => context,
     session: { getClient: async () => assert.fail('local Wiki cannot require a GitLab client') },
     workflowCliSpec: async (title: string, root: string, name: string, prompt: string, extraRoots: string[] = []) => ({
@@ -78,4 +79,41 @@ test('NotebookLM export grants its explicit generated output without granting ra
   assert.deepEqual(spec.writableRoots, [path.join(f.directory, 'wiki'), runtime, path.join(f.directory, '.notebooklm')]);
   assert.equal(spec.writableRoots.includes(f.directory), false);
   assert.equal(spec.writableRoots.includes(f.repository), false);
+});
+
+for (const profile of ['group', 'repository'] as const) test(`${profile} report destinations grant only the selected Wiki write surface`, async t => {
+  const f = await fixture(t, profile), runtime = path.join(f.directory, '.gitlab-workspace', 'runtime');
+  const prepare = (featureId: string, inputs: Record<string, string>) => f.panel.prepareSkillGuideTask({
+    featureId, revision: f.context.revision, inputs
+  });
+  const exploration = await prepare('functional-exploration', { 'functional-exploration.destination': '保存 Wiki' });
+  assert.deepEqual(exploration.writableRoots, [path.join(f.directory, 'wiki'), runtime]);
+  assert.match(exploration.prompt, /explore-functions\.py validate/);
+  assert.match(exploration.prompt, /wiki-exploration-write\.py/);
+  const audit = await prepare('audit', { 'audit.destination': '對話' });
+  assert.deepEqual(audit.writableRoots, [runtime]);
+  assert.match(audit.prompt, /不得修改 Wiki、index 或 log/);
+  const savedAudit = await prepare('audit', { 'audit.destination': '保存 Wiki' });
+  assert.deepEqual(savedAudit.writableRoots, [path.join(f.directory, 'wiki'), runtime]);
+  assert.equal(exploration.writableRoots.includes(f.repository), false);
+  assert.equal(savedAudit.writableRoots.includes(f.repository), false);
+});
+
+test('functional exploration binds the selected Group Repo and user scope to the save helper', async t => {
+  const f = await fixture(t);
+  const spec = await f.panel.prepareSkillGuideTask({ featureId: 'functional-exploration', revision: f.context.revision,
+    inputs: { 'wiki.sourceRepo': f.repository, 'functional-exploration.scope': '  付款流程  ',
+      'functional-exploration.destination': '保存 Wiki' } });
+  const binding = createHash('sha256').update(JSON.stringify(['group', 'repo:服務', '付款流程'])).digest('hex');
+  assert.match(spec.prompt, new RegExp(binding));
+  assert.match(spec.prompt, /repo:服務/);
+});
+
+test('older WorkflowKit can report exploration in Chat but requires an update to save', async t => {
+  const f = await fixture(t);
+  f.context.installed = { status: 'installed', version: '1.5.0' };
+  const prepare = (destination: string) => f.panel.prepareSkillGuideTask({ featureId: 'functional-exploration', revision: f.context.revision,
+    inputs: { 'functional-exploration.destination': destination } });
+  await prepare('對話');
+  await assert.rejects(prepare('保存 Wiki'), /WorkflowKit 1\.14\.0 或更新版本/);
 });

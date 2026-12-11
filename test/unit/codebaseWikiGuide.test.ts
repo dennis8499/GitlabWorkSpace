@@ -147,3 +147,55 @@ test('full ingest does not require a single path and keeps native scope within t
   assert.equal(native.includes('--scope group'), false);
   assert.match(buildWikiGuidePrompt('ingest', inputs), /全部合法直屬本機 Git Repo.*尚未對應 GitLab/s);
 });
+
+test('full ingest respects interactive confirmation and preserves batch authorization in both profiles', () => {
+  const defaults = { ...createDefaultWikiGuideInputs(), 'ingest.scope': '全部專案' };
+  for (const profile of ['group', 'repository'] as const) {
+    const context = { profile, root: 'C:/workspace', repositories: [] };
+    const interactive = buildWikiGuidePrompt('ingest', { ...defaults, 'ingest.mode': '互動' }, context);
+    assert.match(interactive, /預覽後等待我確認/);
+    assert.match(interactive, /確認前不得寫入 Wiki、index、log 或 coverage ledger/);
+    assert.match(interactive, /來源或範圍變動.*重新預覽/s);
+    assert.match(interactive, /相同 scope 重新 validate/);
+    const batch = buildWikiGuidePrompt('ingest', { ...defaults, 'ingest.mode': '批次' }, context);
+    assert.match(batch, /批次請求授權依 Batch Ingest/);
+    assert.doesNotMatch(batch, /預覽後等待我確認/);
+  }
+});
+
+test('functional exploration and audit offer report destinations without changing legacy defaults', () => {
+  const defaults = createDefaultWikiGuideInputs();
+  for (const profile of ['group', 'repository'] as const) {
+    const context = { profile, root: 'C:/workspace', repositories: [] };
+    const exploration = buildWikiGuidePrompt('functional-exploration', defaults, context);
+    assert.match(exploration, /不保存文件.*不修改 Wiki/s);
+    const saved = buildWikiGuidePrompt('functional-exploration', {
+      ...defaults, 'functional-exploration.scope': '付款流程', 'functional-exploration.destination': '保存 Wiki'
+    }, context);
+    assert.match(saved, /wiki\/synthesis\/functional-exploration/);
+    assert.match(saved, /wiki\/coverage\/functional-exploration/);
+    assert.match(saved, /個別 scan.*validate/s);
+    assert.match(saved, /來源漂移或報告無效時停止保存/);
+    assert.match(saved, /Wiki 交易內再次驗證.*人工 notes/s);
+    assert.doesNotMatch(saved, /本次只在回覆中輸出/);
+    assert.match(buildWikiGuidePrompt('audit', defaults, context), /保存至 wiki\/synthesis\/code-audit-all\.md/);
+    const audit = buildWikiGuidePrompt('audit', { ...defaults, 'audit.destination': '對話' }, context);
+    assert.match(audit, /只在對話回報/);
+    assert.match(audit, /不得修改 Wiki、index 或 log/);
+    assert.doesNotMatch(audit, /保存至 wiki/);
+  }
+});
+
+test('selected Group Repo remains the source for full ingest and exploration', () => {
+  const root = 'C:/workspace', repository = `${root}/service`;
+  const context = { profile: 'group' as const, root, repositories: [{ name: 'service', path: repository }] };
+  const inputs = { ...createDefaultWikiGuideInputs(), 'wiki.sourceRepo': repository, 'wiki.scope': 'repository',
+    'ingest.scope': '全部專案', 'ingest.mode': '互動', 'functional-exploration.destination': '保存 Wiki' };
+  const ingest = buildWikiGuidePrompt('ingest', inputs, context);
+  assert.match(ingest, /只涵蓋所選 Repo/);
+  assert.doesNotMatch(ingest, /涵蓋全部合法直屬本機 Git Repo/);
+  const exploration = buildWikiGuidePrompt('functional-exploration', inputs, context);
+  assert.match(exploration, /只探索所選 Repo/);
+  assert.doesNotMatch(exploration, /逐一探索所選 Group/);
+  assert.doesNotMatch(exploration, /品質檢查只讀檔/);
+});

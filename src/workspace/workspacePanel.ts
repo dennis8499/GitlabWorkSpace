@@ -4,6 +4,7 @@ import { readReviewerCapabilities } from './reviewerCapabilities';
 import * as vscode from 'vscode';
 import { assertWorkspaceAction, getWorkspaceCapabilities } from './workspaceCapabilities';
 import { createHash, randomUUID } from 'node:crypto';
+import { compareVersions } from './workflowKitVersion';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -39,7 +40,7 @@ import { ensureManagedRepositoryCache } from '../codex/managedRepository';
 import { ownedStoragePath } from '../storage/ownedStorage';
 import { actionUsesGitLab } from './gitLabDependency';
 import type { CodexCliRunState, CodexCliRunSummary, CodexCliSource } from '../codex/cliProtocol';
-import { fillCodexChatDraft } from '../codex/chatDraft';
+import { fillCodexChatDraft, watchCodexChatTab } from '../codex/chatDraft';
 import { probeCliBuildAuto } from '../codex/buildAutoCli';
 import { openManualCodexTerminal, resolveCodexPowerShell, type ManualCodexTerminal } from '../codex/manualTerminal';
 import { resolveCodexExecutable, type CodexExecutable } from '../codex/process';
@@ -189,6 +190,7 @@ export class WorkspacePanel implements vscode.Disposable {
   private readonly cliSettlements = new Set<Promise<void>>();
   private readonly codexReviewLeases = new CodexReviewLeasePool();
   private readonly cliRuns = new Map<string, TrackedCodexRun>();
+  private readonly baChatClosers = new Set<() => void>();
   private cliInputQueue: Promise<unknown> = Promise.resolve();
   private cliShuttingDown = false;
   private readonly bmadAutoBuildProofs = new Map<string, NonNullable<BmadWorkflowSnapshot['autoBuild']>>();
@@ -473,6 +475,8 @@ export class WorkspacePanel implements vscode.Disposable {
     this.remoteWatchers?.forEach(watcher => watcher.dispose());
     if (this.remoteRefreshTimer) clearTimeout(this.remoteRefreshTimer);
     this.disposed = true;
+    for (const close of this.baChatClosers ?? []) close();
+    this.baChatClosers?.clear();
     this.navigationListeners?.clear();
     this.workflowKit.dispose();
     this.gitMessages.dispose(); this.gitRepositoryChanges.dispose(); this.readInvalidation.dispose();
@@ -2927,15 +2931,39 @@ export class WorkspacePanel implements vscode.Disposable {
         throw new Error('工作區或 Skills 狀態已變更，請重新確認。');
       }
     };
+    let baTask: Awaited<ReturnType<typeof startBaVerification>> | undefined;
+    let releaseBaChat = () => {};
     const draft = await this.withCodexInput(async () => {
       check();
       const root = await realpath(projectRoot);
       this.operationPhase('openCodexChatDraft', '正在準備 Codex Chat 草稿…');
-      const prompt = await this.prepareCodexChatPrompt(source, root, check);
-      if (!prompt) return undefined;
-      check();
-      const failure = await fillCodexChatDraft(vscode, prompt, check);
-      return { prompt, failure };
+      try {
+        let prompt: string | undefined;
+        if (source.kind === 'skill' && source.featureId === 'ba-verification') {
+          const prepared = await this.prepareSkillGuideTask(source, undefined, undefined, true);
+          await prepared.verifyHandoff?.();
+          baTask = await this.startManagedBaTask(prepared, check, 'openCodexChatDraft', {
+            requireEnhanced: true, autoSave: true, onStop: () => releaseBaChat()
+          });
+          prompt = `請以專案根目錄 ${JSON.stringify(prepared.root)} 為準，先讀取已安裝的 ${JSON.stringify(prepared.skill.path)}。\n\n${prepared.prompt}\n\n本次使用工作台受管的進階驗證，不使用獨立標準庫流程。\n\n${baWorkbenchHandoff(baTask, prepared.ba!.save, true)}`;
+        } else prompt = await this.prepareCodexChatPrompt(source, root, check);
+        if (!prompt) return undefined;
+        check();
+        const task = baTask;
+        const failure = await fillCodexChatDraft(vscode, prompt, check, task ? tab => {
+          const close = () => { void task.close().catch(() => undefined); };
+          const listener = watchCodexChatTab(vscode, tab, close);
+          releaseBaChat = () => { listener.dispose(); this.baChatClosers.delete(close); };
+          this.baChatClosers.add(close);
+        } : undefined);
+        if (failure && task) {
+          throw new Error(`${failure} 進階 BA 任務已取消；可另行選擇獨立標準驗證提示詞。`);
+        }
+        return { prompt, failure };
+      } catch (error) {
+        await baTask?.close();
+        throw error;
+      }
     });
     if (!draft) { this.noteOutcome({ status: 'cancelled', effect: 'none' }); return; }
     if (!draft.failure) {
@@ -2969,9 +2997,7 @@ export class WorkspacePanel implements vscode.Disposable {
     const prepared = source.kind === 'review' ? await this.prepareNativeReviewCli(source)
       : await this.prepareSkillGuideTask(source, undefined, undefined, true);
     await prepared.verifyHandoff?.();
-    const ba = source.kind === 'skill' && source.featureId === 'ba-verification'
-      ? '\n\n本次從 Codex Chat 使用獨立驗證流程。先回報驗證方式與結果；若我選擇保存 Wiki，請先讓我核對報告與儲存位置後再保存。' : '';
-    return `請以專案根目錄 ${JSON.stringify(prepared.root)} 為準，先讀取已安裝的 ${JSON.stringify(prepared.skill.path)}。\n\n${prepared.prompt}${ba}`;
+    return `請以專案根目錄 ${JSON.stringify(prepared.root)} 為準，先讀取已安裝的 ${JSON.stringify(prepared.skill.path)}。\n\n${prepared.prompt}`;
   }
 
   private async prepareChatMergeRequest(source: Extract<CodexCliSource, { kind: 'merge-request' }>, root: string,
@@ -3199,32 +3225,7 @@ export class WorkspacePanel implements vscode.Disposable {
               else check();
               if (source.revision !== this.getSkillsContext().revision) throw new Error('BA 的工作區或 Skills 環境已變更。');
             };
-            await workflowKitBaHelper(ba.installation);
-            const python = await resolveBaPythonRuntime(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'),
-              ba.root, this.context.extensionUri.fsPath);
-            checkBa();
-            const key = await this.readBaEnvironmentKey();
-            this.operationPhase('runCodexCli', '正在核對 BA 驗證環境…');
-            const task = await startBaVerification({ ...ba, check: checkBa,
-              notify: message => this.post({ type: 'message', message }),
-              execute: async (operation, requestId, args) => {
-                checkBa();
-                await spec.verifyHandoff?.();
-                const helper = await workflowKitBaHelper(ba.installation);
-                const command = await workflowKitPythonCommand(python, ba.installation.runner, [
-                  '-X', 'utf8', '-I', '-B', helper, operation,
-                  '--manifest-sha256', ba.installation.marker.sha256, '--request-id', requestId, ...args
-                ], { installation: ba.installation.marker, isolated: true });
-                const cwd = path.join(ba.root, '.gitlab-workspace', 'runtime', 'ba-verification', 'jobs', requestId, 'host');
-                if (!await ownedStoragePath(ba.root, cwd)) throw new Error('BA 任務目錄已遺失。');
-                checkBa();
-                const result = await execLeasedFile(command.executable, command.args, {
-                  cwd, env: { ...python.env, GITLAB_WORKSPACE_BA_AUTH: key },
-                  timeout: operation === 'prepare' ? 510_000 : 135_000, maxBuffer: 32 * 1024 * 1024
-                });
-                return parseLastJsonLine(result.stdout);
-              }
-            });
+            const task = await this.startManagedBaTask(spec, checkBa, 'runCodexCli');
             spec.executionRoot = task.agent;
             spec.writableRoots = [task.agent];
             spec.prompt += `\n\n${baWorkbenchHandoff(task, ba.save)}`;
@@ -3585,6 +3586,40 @@ export class WorkspacePanel implements vscode.Disposable {
     this.post({ type: 'message', message: '已複製目前環境的 Skills 提示詞。' });
   }
 
+  private async startManagedBaTask(spec: WorkflowCliPreparation, check: () => void,
+    action: 'runCodexCli' | 'openCodexChatDraft', options: {
+      requireEnhanced?: boolean; autoSave?: boolean; onStop?: () => void;
+    } = {}): Promise<Awaited<ReturnType<typeof startBaVerification>>> {
+    const ba = spec.ba;
+    if (!ba) throw new Error('BA 驗證的來源或安裝資訊不完整。');
+    await workflowKitBaHelper(ba.installation);
+    const python = await resolveBaPythonRuntime(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'),
+      ba.root, this.context.extensionUri.fsPath);
+    check();
+    const key = await this.readBaEnvironmentKey();
+    this.operationPhase(action, '正在核對 BA 驗證環境…');
+    return startBaVerification({ ...ba, ...options, check,
+      notify: message => this.post({ type: 'message', message }),
+      execute: async (operation, requestId, args) => {
+        check();
+        await spec.verifyHandoff?.();
+        const helper = await workflowKitBaHelper(ba.installation);
+        const command = await workflowKitPythonCommand(python, ba.installation.runner, [
+          '-X', 'utf8', '-I', '-B', helper, operation,
+          '--manifest-sha256', ba.installation.marker.sha256, '--request-id', requestId, ...args
+        ], { installation: ba.installation.marker, isolated: true });
+        const cwd = path.join(ba.root, '.gitlab-workspace', 'runtime', 'ba-verification', 'jobs', requestId, 'host');
+        if (!await ownedStoragePath(ba.root, cwd)) throw new Error('BA 任務目錄已遺失。');
+        check();
+        const result = await execLeasedFile(command.executable, command.args, {
+          cwd, env: { ...python.env, GITLAB_WORKSPACE_BA_AUTH: key },
+          timeout: operation === 'prepare' ? 510_000 : 135_000, maxBuffer: 32 * 1024 * 1024
+        });
+        return parseLastJsonLine(result.stdout);
+      }
+    });
+  }
+
   private async readBaEnvironmentKey(): Promise<string> {
     return readBaEnvironmentKey(this.context.globalStorageUri.fsPath, this.context.secrets);
   }
@@ -3723,12 +3758,40 @@ export class WorkspacePanel implements vscode.Disposable {
     if (card.tool === 'codebase-wiki') {
       const helperRuntime = path.join(spec.root, '.gitlab-workspace', 'runtime');
       spec.executionRoot = helperRuntime;
-      const readOnlyWiki = ['query', 'functional-exploration', 'archaeology'].includes(card.id) ||
+      const readOnlyWiki = ['query', 'archaeology'].includes(card.id) ||
+        (card.id === 'functional-exploration' && request.inputs['functional-exploration.destination'] !== '保存 Wiki') ||
+        (card.id === 'audit' && request.inputs['audit.destination'] === '對話') ||
         (card.id === 'lint' && request.inputs['lint.operation'] !== '重建索引');
       spec.writableRoots = readOnlyWiki ? [helperRuntime] : [path.join(spec.root, 'wiki'), helperRuntime];
       if (card.id === 'notebooklm-export') spec.writableRoots.push(path.join(spec.root, '.notebooklm'));
       spec.prompt += `\n\n本次安裝及來源根目錄固定為 ${JSON.stringify(spec.root)}，Wiki 固定為 ${JSON.stringify(path.join(spec.root, 'wiki'))}。` +
         '執行目錄只是 helper runtime；所有來源與工具路徑均使用上述安裝根目錄解析，不得由 cwd 推導另一份 Wiki。原始碼保持唯讀。';
+      if (card.id === 'functional-exploration' && inputs['functional-exploration.destination'] === '保存 Wiki') {
+        if (compareVersions(installation.marker.version, '1.14.0') < 0) {
+          throw new Error('功能探索保存 Wiki 需要 WorkflowKit 1.14.0 或更新版本；請更新 WorkflowKit，或選擇在對話回報。');
+        }
+        const profile = context.profile;
+        const selected = inputs['wiki.sourceRepo'];
+        let source = profile === 'repository' ? '.' : 'all';
+        if (profile === 'group' && selected) {
+          const repository = current.repositories.find(item => sameLocalPath(item.path, selected));
+          if (!repository || !sameLocalPath(path.dirname(repository.path), spec.root)) {
+            throw new Error('功能探索的來源 Repo 已變更，請重新選擇目前 Group 的直屬 Repo。');
+          }
+          source = `repo:${path.basename(repository.path)}`;
+        }
+        const scope = (inputs['functional-exploration.scope'] ?? '').trim();
+        const binding = createHash('sha256').update(JSON.stringify([profile, source, scope]), 'utf8').digest('hex');
+        const helper = path.join(this.context.extensionUri.fsPath, 'resources', 'wiki-exploration-write.py');
+        const plan = { schema: 'gitlab-workspace-functional-exploration/v1', profile, source, scope,
+          snapshot: 'wiki-write.py snapshot 的 snapshot 物件', report: '完整 synthesis Markdown',
+          coverage: { '<Repo 相對 Group 路徑；單一 Repo 使用 .>': '該 Repo 的完整 coverage JSON 物件' } };
+        spec.prompt += `\n\n功能探索保存綁定：scopeId 是 ${binding.slice(0, 16)}；固定的計畫格式為 ${JSON.stringify(plan)}。` +
+          'coverage 的 key 必須涵蓋所選範圍每個 Repo；report 須有 synthesis frontmatter、來源引用已納入 coverage 的檔案，並有一個保留原文的 user-notes 區塊。若引用目錄，目錄內所有計入摘要的檔案均須在 coverage 中，否則請改列個別來源檔案。保存程式會填入或核對 source_digest，並附上各 Repo 的覆蓋狀態；重用舊報告時可移除過時的 source_digest，讓程式重算。' +
+          `將計畫 JSON 寫在來源 Repo 外的暫存檔，再以 Python -X utf8 -I -B 執行 ${JSON.stringify(helper)}，` +
+          `參數依序為 --root ${JSON.stringify(spec.root)} --manifest-sha256 ${JSON.stringify(installation.marker.sha256)} ` +
+          `--binding ${JSON.stringify(binding)} --plan <暫存計畫絕對路徑>。不得改用其他程式提交。`;
+      }
       if (card.id === 'ba-verification') {
         const group = current.mode === 'group';
         const selected = group ? resolveReviewerRepository(inputs['ba-verification.repo'] ?? '', current.repositories)?.path : spec.root;
@@ -3743,11 +3806,12 @@ export class WorkspacePanel implements vscode.Disposable {
         const save = inputs['ba-verification.destination'] === '保存 Wiki';
         spec.prompt += `\nBA 驗證的來源 Repo 固定為 ${JSON.stringify(repository)}。相對 BA 路徑以此 Repo 為基準。`;
         spec.writableRoots = [helperRuntime];
-        if (!promptOnly) spec.ba = { root: spec.root, source: repository, document, save, installation };
+        spec.ba = { root: spec.root, source: repository, document, save, installation };
       }
       if (card.id === 'ingest') {
         const coverage = localWikiCoveragePlan({ ...spec, source: { kind: 'skill' as const, ...request } });
-        if (coverage.full) spec.prompt += `\n\n本次要求完整所選來源的 coverage。以 ingest-coverage.py inventory 明確傳 --root ${JSON.stringify(spec.root)} 與範圍參數 ${JSON.stringify(coverage.scopeArgs)}，依 helper 介面保存至 ${JSON.stringify(coverage.ledger)}。` +
+        if (coverage.full) spec.prompt += `\n\n本次要求完整所選來源的 coverage。以 ingest-coverage.py inventory 明確傳 --root ${JSON.stringify(spec.root)} 與範圍參數 ${JSON.stringify(coverage.scopeArgs)}；` +
+          `${request.inputs['ingest.mode'] === '批次' ? '批次寫入階段' : '互動預覽並經使用者確認後的寫入階段'}依 helper 介面保存至 ${JSON.stringify(coverage.ledger)}。` +
           `每檔保存處置及引用後，用 validate --root ${JSON.stringify(spec.root)} --ledger ${JSON.stringify(coverage.ledger)} 與相同範圍參數核對；不得用其他 Repo 或其他 ledger 的成功取代本次檢查。`;
       }
     }
@@ -3755,6 +3819,7 @@ export class WorkspacePanel implements vscode.Disposable {
   }
 
   private onWorkspaceFoldersChanged(): void {
+    for (const close of this.baChatClosers ?? []) close();
     this.reviewWatcher?.dispose(); this.reviewWatcherRoot = undefined;
     if (this.reviewRefreshTimer) clearTimeout(this.reviewRefreshTimer);
     this.projectEnvironmentSnapshots?.clear();

@@ -47,6 +47,9 @@ interface LaunchOptions extends BaVerificationSelection {
   execute: (command: Command, requestId: string, args: readonly string[]) => Promise<RecordData>;
   check: () => void;
   notify: (message: string) => void;
+  requireEnhanced?: boolean;
+  autoSave?: boolean;
+  onStop?: () => void;
 }
 
 /** Keep reads on one bounded file descriptor, including when an Agent replaces its draft. */
@@ -117,6 +120,7 @@ export async function startBaVerification(options: LaunchOptions) {
   let setupReason: string | undefined;
   let pending: Promise<void> | undefined;
   let receipt: RecordData | undefined;
+  let saveClaimed = false;
   const target = reportPath(root, source, document);
   const cancelFile = path.join(host, 'cancel');
   let cancellation: Promise<void> | undefined;
@@ -127,6 +131,7 @@ export async function startBaVerification(options: LaunchOptions) {
     cancellation = ownedStoragePath(root, host).then(exists => {
       if (exists) return writeFile(cancelFile, '', { flag: 'wx' });
     }).catch(() => undefined);
+    options.onStop?.();
     return cancellation;
   };
   const checkedCommand = async (command: Command, args: readonly string[] = []) => {
@@ -136,15 +141,15 @@ export async function startBaVerification(options: LaunchOptions) {
     if (result.schema !== RESULT_SCHEMA || result.request_id !== id) throw new Error('BA 工具收據與本次任務不符。');
     return result;
   };
-  const publish = async (value: RecordData) => {
+  const publish = async (value: RecordData, name: 'result' | 'saved' = 'result') => {
     if (stopped) return false;
     if (!await ownedStoragePath(root, agent)) throw new Error('BA 任務目錄已遺失。');
     options.check();
-    const temporary = path.join(agent, `result-${id}.tmp`);
+    const temporary = path.join(agent, `${name}-${id}.tmp`);
     await writeFile(temporary, JSON.stringify(value), { encoding: 'utf8', flag: 'wx' });
     if (stopped) return false;
     options.check();
-    await rename(temporary, path.join(agent, 'result.json'));
+    await rename(temporary, path.join(agent, `${name}.json`));
     return true;
   };
   const consume = async () => {
@@ -164,16 +169,68 @@ export async function startBaVerification(options: LaunchOptions) {
     if (result.model_sha256 !== sha256(model) || result.document_sha256 !== documentSha) {
       throw new Error(typeof result.reason === 'string' ? result.reason : 'BA 分析結果與本次模型不符。');
     }
-    if (await publish({ ...result, ...(setupReason ? { environment_issue: setupReason } : {}) })) receipt = result;
+    let verified = result;
+    if (options.requireEnhanced) {
+      const engines = result.engines && typeof result.engines === 'object' && !Array.isArray(result.engines)
+        ? result.engines as RecordData : {};
+      const rows = Object.fromEntries(['z3', 'hypothesis', 'crosshair'].map(name => {
+        const item = engines[name];
+        return [name, item && typeof item === 'object' && !Array.isArray(item)
+          ? item : { status: 'unverified', reason: '驗證器未回報此引擎的結果。' }];
+      }));
+      const complete = result.status === 'complete' && Object.values(rows).every(value =>
+        ['complete', 'searched'].includes(String((value as RecordData).status)));
+      verified = { ...result, engines: rows, status: complete ? 'complete' : result.status === 'unverified' ? 'unverified' : 'partial' };
+    }
+    if (await publish({ ...verified, ...(setupReason ? { environment_issue: setupReason } : {}) })) receipt = verified;
+  };
+  const saveDraft = async (required: boolean) => {
+    if (!receipt) throw new Error('本次 BA 沒有已核對的驗證收據。');
+    if (!options.save || saveClaimed) return;
+    const report = await readDraft(agent, 'save.json', EVIDENCE_LIMIT);
+    if (!report) {
+      if (required) throw new Error('本次 BA 尚未提交授權的 Wiki 報告。');
+      return;
+    }
+    saveClaimed = true;
+    const draft = json(report);
+    if (options.requireEnhanced && receipt.status === 'unverified') throw new Error('本次 BA 驗證未完成，無法保存報告；請重新啟動驗證。');
+    if (draft.model_sha256 !== receipt.model_sha256 || draft.document_sha256 !== documentSha) {
+      throw new Error('報告未對應本次 BA 驗證。');
+    }
+    if (!await ownedStoragePath(root, host)) throw new Error('BA 任務目錄已遺失。');
+    options.check();
+    await writeFile(path.join(host, 'save.json'), report, { flag: 'wx' });
+    const saved = await checkedCommand('save', ['--document-sha256', documentSha, '--document', document,
+      '--source-root', source, '--report', target]);
+    if (saved.status !== 'saved' || saved.report !== target) {
+      throw new Error(typeof saved.reason === 'string' ? saved.reason : 'BA 報告保存未完成。');
+    }
+    try { options.check(); } catch { await stop(); }
+    if (stopped) return;
+    if (await publish(saved, 'saved')) options.notify(`已保存 BA 驗證報告 ${target}`);
   };
   const tick = () => {
     try { options.check(); } catch { void stop(); }
-    if (stopped || claimed || pending) return;
-    pending = consume().catch(async (error: unknown) => {
-      claimed = true;
-      await publish({ schema: RESULT_SCHEMA, request_id: id, status: 'unverified',
-        reason: error instanceof Error ? error.message : 'BA 模型驗證未完成。' });
-    }).catch(() => undefined).finally(() => { pending = undefined; });
+    if (stopped || pending) return;
+    if (!claimed) {
+      pending = consume().catch(async (error: unknown) => {
+        claimed = true;
+        const reason = error instanceof Error ? error.message : 'BA 模型驗證未完成。';
+        if (await publish({ schema: RESULT_SCHEMA, request_id: id, status: 'unverified', reason }) &&
+            options.autoSave && options.save && !stopped) {
+          saveClaimed = true;
+          await publish({ schema: RESULT_SCHEMA, request_id: id, status: 'unverified', reason }, 'saved');
+        }
+      }).catch(() => undefined).finally(() => { pending = undefined; });
+    } else if (options.autoSave && options.save && receipt && !saveClaimed) {
+      pending = saveDraft(false).catch(async (error: unknown) => {
+        saveClaimed = true;
+        const reason = error instanceof Error ? error.message : 'BA 報告保存未完成。';
+        if (!stopped) await publish({ schema: RESULT_SCHEMA, request_id: id, status: 'unverified', reason }, 'saved');
+        if (!stopped) options.notify(`BA 報告未保存：${reason}`);
+      }).catch(() => undefined).finally(() => { pending = undefined; });
+    }
   };
 
   // Scope cancellation remains active while the host prepares packages or waits for the terminal.
@@ -189,10 +246,14 @@ export async function startBaVerification(options: LaunchOptions) {
       if (snapshot.status !== 'captured') throw new Error('無法擷取本次 BA 的 Wiki 快照。');
     }
     const preparation = await checkedCommand('prepare');
-    if (preparation.status === 'ready' && typeof preparation.environment === 'string') {
+    const versions = preparation.versions && typeof preparation.versions === 'object' && !Array.isArray(preparation.versions)
+      ? preparation.versions as RecordData : {};
+    const enhancedReady = ['z3', 'hypothesis', 'crosshair'].every(name => typeof versions[name] === 'string' && !!versions[name]);
+    if (preparation.status === 'ready' && typeof preparation.environment === 'string' && (!options.requireEnhanced || enhancedReady)) {
       environment = preparation.environment;
     } else {
       setupReason = typeof preparation.reason === 'string' ? preparation.reason : '三套 BA 工具環境尚未就緒。';
+      if (options.requireEnhanced) throw new Error(`無法啟動進階 BA 驗證：${setupReason} 請在工作台修復或重新安裝 WorkflowKit。`);
       options.notify(`BA 仍可執行標準庫驗證。增強工具待驗證：${setupReason} 可在工作台重裝同一版 WorkflowKit。`);
     }
     prepared = true;
@@ -203,27 +264,7 @@ export async function startBaVerification(options: LaunchOptions) {
         await pending;
         if (stopped) return;
         if (!receipt) throw new Error('本次 BA 沒有已核對的驗證收據。');
-        if (!options.save) return;
-        const report = await readDraft(agent, 'save.json', EVIDENCE_LIMIT);
-        if (!report) throw new Error('本次 BA 尚未提交授權的 Wiki 報告。');
-        const draft = json(report);
-        if (draft.model_sha256 !== receipt.model_sha256 || draft.document_sha256 !== documentSha) {
-          throw new Error('報告未對應本次 BA 驗證。');
-        }
-        if (!await ownedStoragePath(root, host)) throw new Error('BA 任務目錄已遺失。');
-        options.check();
-        await writeFile(path.join(host, 'save.json'), report, { flag: 'wx' });
-        const saved = await checkedCommand('save', ['--document-sha256', documentSha, '--document', document,
-          '--source-root', source, '--report', target]);
-        if (saved.status !== 'saved' || saved.report !== target) {
-          throw new Error(typeof saved.reason === 'string' ? saved.reason : 'BA 報告保存未完成。');
-        }
-        try { options.check(); } catch { await stop(); }
-        if (stopped) return;
-        if (await ownedStoragePath(root, agent)) {
-          await writeFile(path.join(agent, 'saved.json'), JSON.stringify(saved), { encoding: 'utf8', flag: 'wx' });
-        }
-        options.notify(`已保存 BA 驗證報告 ${target}`);
+        await saveDraft(true);
       },
       async close() {
         await stop();
@@ -233,14 +274,14 @@ export async function startBaVerification(options: LaunchOptions) {
   } catch (error) { await stop(); throw error; }
 }
 
-export function baWorkbenchHandoff(task: Awaited<ReturnType<typeof startBaVerification>>, save: boolean): string {
+export function baWorkbenchHandoff(task: Awaited<ReturnType<typeof startBaVerification>>, save: boolean, interactive = false): string {
   const at = (name: string) => JSON.stringify(path.join(task.agent, name));
   return [
     '這是工作台正式啟動的 BA 驗證。以本段指定的檔案和交接步驟為準。',
     `BA ${JSON.stringify(task.document)}，來源 Repo ${JSON.stringify(task.source)}，BA SHA-256 ${task.documentSha}。`,
-    `依共用 BA 工作流完成來源比對及模型。把 UTF-8 JSON 先寫到 ${at('model.tmp')}，完成後重新命名為 ${at('model.json')}。由擴充套件受管執行，等候並讀取 ${at('result.json')} 再回報。`,
+    `依共用 BA 工作流完成來源比對及模型。把 UTF-8 JSON 先寫到 ${at('model.tmp')}，完成後重新命名為 ${at('model.json')}。由擴充套件受管執行，等候並讀取 ${at('result.json')} 再回報。列出 Z3、Hypothesis、CrossHair 的實際版本、狀態及缺口；不得把未執行或部分完成的引擎稱為完成。若狀態是 unverified 或缺少本次文件與模型雜湊，回報原因並停止，不建立保存交接檔；若要重試，請從工作台重新啟動。`,
     save
-      ? `保存已授權至 ${JSON.stringify(task.reportPath)}。保留既有人工註記，用 Markdown 報告與來源雜湊建 JSON（document_sha256、model_sha256、report、sources）。sources 為相對安裝根的檔案到 SHA-256 對照。Markdown 使用 Synthesis frontmatter、同一組 sources、無表格分隔符的 summary；擴充套件會填入 source_digest。先寫 ${at('save.tmp')} 再重新命名為 ${at('save.json')}。結束後由擴充套件提交交易。`
+      ? `${interactive ? `先在對話展示報告與目標 ${JSON.stringify(task.reportPath)}，等待使用者確認後才建立保存交接檔；若拒絕或尚未確認，不建立交接檔，也不自行寫入 Wiki。` : `保存已授權至 ${JSON.stringify(task.reportPath)}。`}保留既有人工註記，用 Markdown 報告與來源雜湊建 JSON（document_sha256、model_sha256、report、sources）。sources 為相對安裝根的檔案到 SHA-256 對照。Markdown 使用 Synthesis frontmatter、同一組 sources、無表格分隔符的 summary；擴充套件會填入 source_digest。先寫 ${at('save.tmp')} 再重新命名為 ${at('save.json')}。${interactive ? `等待並讀取 ${at('saved.json')}，依實際狀態回報；不要自行寫入 Wiki。` : '結束後由擴充套件提交交易。'}`
       : '此任務在對話交付報告。'
   ].join('\n');
 }

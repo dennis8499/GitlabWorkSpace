@@ -113,6 +113,33 @@ async function mount(t, profile, saved, features, initialSnapshot = snapshot(pro
     holdOperations: () => { holdOperations = true; }, get savedState() { return state; } };
 }
 
+for (const profile of ['group', 'repository']) test(`${profile} Wiki choices reach the Chat draft and explain BA verification modes`, async t => {
+  const view = await mount(t, profile, undefined, ['query', 'ingest', 'functional-exploration', 'audit', 'ba-verification']);
+  const { document, change } = view;
+  document.getElementById('skill-feature-ingest').click(); await view.tick();
+  await change('[id="wiki-input-ingest.scope"]', '全部專案');
+  assert.match(document.querySelector('.wiki-prompt-preview').textContent, /預覽後等待我確認/);
+  await change('[id="wiki-input-ingest.mode"]', '批次');
+  assert.match(document.querySelector('.wiki-prompt-preview').textContent, /批次請求授權/);
+
+  document.getElementById('skill-feature-functional-exploration').click(); await view.tick();
+  await change('[id="wiki-input-functional-exploration.destination"]', '保存 Wiki');
+  assert.match(document.querySelector('.wiki-prompt-preview').textContent, /wiki\/synthesis\/functional-exploration/);
+  document.querySelector('.skills-action-bar .primary').click(); await view.tick();
+  assert.equal(view.requests.findLast(item => item.type === 'openCodexChatDraft').source.inputs['functional-exploration.destination'], '保存 Wiki');
+
+  document.getElementById('skill-feature-audit').click(); await view.tick();
+  await change('[id="wiki-input-audit.destination"]', '對話');
+  assert.match(document.querySelector('.wiki-prompt-preview').textContent, /只在對話回報/);
+
+  document.getElementById('skill-feature-ba-verification').click(); await view.tick();
+  await change('[id="wiki-input-ba-verification.document"]', 'docs/ba.md', 'input');
+  assert.match(document.querySelector('.wiki-copy-button').textContent, /標準驗證/);
+  assert.match(document.querySelector('.wiki-prompt-preview').textContent, /工作台會核對三個引擎/);
+  document.querySelector('.skills-action-bar .primary').click(); await view.tick();
+  assert.equal(view.requests.findLast(item => item.type === 'openCodexChatDraft').source.featureId, 'ba-verification');
+});
+
 for (const profile of ['group', 'repository']) test(`${profile} visualization requires its declared capability and a topic`, async t => {
   const current = snapshot(profile, ['query']);
   const view = await mount(t, profile, undefined, ['query'], current);
