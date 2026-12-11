@@ -126,7 +126,7 @@ test('release prompt binds actual folder and saved multi-root workspace without 
 
 test('Skill agent branch review adds optional routing effort and retains saved workspace boundaries', () => {
   const card = getSkillGuideCard('merge-reviewer');
-  assert.deepEqual(card.fields.map(field => field.id), ['repo', 'base', 'head', 'effort']);
+  assert.deepEqual(card.fields.map(field => field.id), ['repo', 'base', 'head', 'effort', 'network']);
   const inputs = { 'merge-repo.repo': 'service', 'merge-repo.base': 'main', 'merge-repo.head': 'feature/payment' };
   assert.equal(canCopySkillPrompt(card, inputs), true);
   for (const invalid of ['HEAD', 'refs/tags/v1', 'a'.repeat(40), 'main~1', 'main..feature', '-bad', 'bad ref']) {
@@ -139,6 +139,15 @@ test('Skill agent branch review adds optional routing effort and retains saved w
   assert.match(prompt, /status 恢復/);
   assert.doesNotMatch(prompt, /--quick|--mode|--scope|--target|--include-json|--mr-context/);
   assert.throws(() => buildSkillGuidePrompt(card, inputs, { ...context, workspaceRootAmbiguous: true }), /工作區根目錄/);
+});
+
+test('merge review accepts and restores the explicitly selected local-only mode', () => {
+  const card = getSkillGuideCard('merge-reviewer');
+  const inputs = { 'merge-repo.repo': 'service', 'merge-repo.base': 'main',
+    'merge-repo.head': 'feature/payment', 'merge-repo.network': '僅本機' };
+  assert.equal(canCopySkillPrompt(card, inputs), true);
+  const restored = restoreSkillGuideState({ tool: 'merge-reviewer', selections: { 'merge-reviewer': 'merge-repo' }, inputs });
+  assert.equal(restored.inputs['merge-repo.network'], '僅本機');
 });
 
 test('removed review modes migrate with explicit branch confirmation and preserve Wiki drafts', () => {
@@ -194,7 +203,8 @@ test('both reviewer profiles target the selected workspace Repo and retain the d
   for (const tool of ['merge-reviewer', 'release-reviewer'] as const) {
     for (const profile of ['group', 'repository'] as const) {
       const card = getSkillGuideCard(tool, undefined, profile);
-      assert.deepEqual(card.fields.map(field => field.id), ['repo', 'base', 'head', 'effort']);
+      assert.deepEqual(card.fields.map(field => field.id), tool === 'merge-reviewer'
+        ? ['repo', 'base', 'head', 'effort', 'network'] : ['repo', 'base', 'head', 'effort']);
       const inputs = { [`${card.id}.repo`]: 'consumer', [`${card.id}.base`]: 'main', [`${card.id}.head`]: 'feature/manual' };
       const reviewContext = { ...context, profile, root: context.repositories[0].path, repositories,
         workspaceRoot: 'C:/saved workspace', workspaceFile: 'C:/saved workspace/team.code-workspace' };

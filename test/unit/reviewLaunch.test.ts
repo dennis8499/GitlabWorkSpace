@@ -4,11 +4,12 @@ import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { saveReviewLaunchRequest, reviewRunnerRuntime, reviewRunnerWritableRoots } from '../../src/workspace/reviewLaunch';
+import { readSavedReviewLaunch, saveReviewLaunchRequest, reviewRunnerRuntime, reviewRunnerWritableRoots } from '../../src/workspace/reviewLaunch';
 import { reviewLaunchCommand, supportsReviewLaunch, type ReviewLaunchRequest } from '../../src/workspace/reviewLaunchProtocol';
 import { buildSkillGuideContext, getSkillGuideCard } from '../../src/webview/skillsGuideData';
 import { buildSkillGuidePrompt } from '../../src/workspace/skillGuideCommands';
 import { readWorkflowKitRunnerBinding, workflowKitPythonCommand } from '../../src/workspace/workflowKitRunner';
+import { sameReviewPath } from '../../src/workspace/reviewSessions';
 import type { NativeMergeReviewerCapabilities } from '../../src/workspace/reviewSessionProtocol';
 
 const capabilities: NativeMergeReviewerCapabilities = { schema: 'MergeReviewCapabilities/v1', protocol_version: 1,
@@ -40,6 +41,44 @@ test('launch input is immutable, UTF-8 and outside native ownership; resume reta
   assert.equal(resumed.sha256, launch.sha256); assert.deepEqual(resumed.request, f.request);
   await assert.rejects(saveReviewLaunchRequest({ ...f.request, workspace: path.dirname(f.workspace) }), /輸入已變更/);
   await assert.rejects(saveReviewLaunchRequest({ ...f.request, request_id: '../outside' }), /輸入無效/);
+});
+test('a start cannot reuse a request ID with a different offline setting', async t => {
+  const f = await fixture(t);
+  await saveReviewLaunchRequest(f.request);
+  await assert.rejects(saveReviewLaunchRequest({ ...f.request, no_fetch: true }, 'start', true), /輸入已變更/);
+});
+test('offline and refresh inputs remain fixed across replay and inspection', async t => {
+  const f = await fixture(t), request = { ...f.request, no_fetch: true, refresh: true };
+  const original = await saveReviewLaunchRequest(request);
+  const status = await saveReviewLaunchRequest(f.request, 'status', true);
+  assert.equal(status.sha256, original.sha256);
+  assert.equal(status.request.no_fetch, true); assert.equal(status.request.refresh, true);
+  assert.deepEqual(await readSavedReviewLaunch(f.runtime, request.request_id), request);
+  await assert.rejects(saveReviewLaunchRequest({ ...request, no_fetch: false }, 'start', true), /輸入已變更/);
+  await assert.rejects(saveReviewLaunchRequest({ ...request, refresh: false }, 'start', true), /輸入已變更/);
+  await assert.rejects(saveReviewLaunchRequest({ ...f.request, no_fetch: false }, 'status', true), /輸入已變更/);
+  await assert.rejects(saveReviewLaunchRequest({ ...request, request_id: 'b'.repeat(32), no_fetch: 'true' } as unknown as ReviewLaunchRequest), /輸入無效/);
+});
+test('inspection preserves saved bytes when Windows path spelling normalizes', { skip: process.platform !== 'win32' }, async t => {
+  const f = await fixture(t);
+  await mkdir(f.request.project, { recursive: true }); await mkdir(f.runtime);
+  await writeFile(f.request.workspace_file!, '{}');
+  const original = await saveReviewLaunchRequest({ ...f.request, no_fetch: true });
+  const prior = JSON.parse((await readFile(original.path)).toString('utf8'));
+  for (const key of ['workspace', 'project', 'runtime_root', 'workspace_file']) prior[key] = prior[key].replaceAll('\\', '/').toLowerCase();
+  const saved = Buffer.from(JSON.stringify(prior));
+  await writeFile(original.path, saved);
+  const resumed = await saveReviewLaunchRequest({ ...f.request, no_fetch: true }, 'status', true);
+  assert.equal(resumed.sha256, createHash('sha256').update(saved).digest('hex'));
+  assert.deepEqual(await readFile(original.path), saved);
+  assert.deepEqual(resumed.request, prior);
+});
+test('case-only paths need the same resolved object on Windows', { skip: process.platform !== 'win32' }, async t => {
+  const f = await fixture(t), lower = path.join(f.root, 'service'), upper = path.join(f.root, 'Service');
+  assert.equal(await sameReviewPath(lower, upper), false, 'missing paths do not prove identity');
+  const filesystem = require('node:fs/promises') as typeof import('node:fs/promises');
+  t.mock.method(filesystem, 'realpath', (async (value: unknown) => String(value) === lower ? lower : upper) as typeof filesystem.realpath);
+  assert.equal(await sameReviewPath(lower, upper), false, 'different canonical objects remain distinct');
 });
 test('linked launch destinations and changed stored bytes are rejected', async t => {
   const f = await fixture(t), other = path.join(f.root, 'other'); await mkdir(other);

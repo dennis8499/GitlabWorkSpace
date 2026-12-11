@@ -74,7 +74,8 @@ async function mount(t, profile, saved, features, initialSnapshot = snapshot(pro
     requests.push(request);
     if (request.type === 'loadReviewerCapabilities' && autoReviewerCapabilities) queueMicrotask(() => dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
       data: { type: 'reviewerCapabilities', revision: request.revision, requestId: request.requestId, tool: request.tool,
-        capabilities: initialSnapshot.skillsContext?.reviewerCapabilities?.[request.tool] }
+        capabilities: initialSnapshot.skillsContext?.reviewerCapabilities?.[request.tool],
+        noFetchSupported: initialSnapshot.skillsContext?.reviewerNoFetchSupported }
     })));
     if (request.operationId && !holdOperations) queueMicrotask(() => dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
       data: { type: 'operationChanged', operation: { requestId: request.operationId, scopeRevision: request.operationScope,
@@ -307,6 +308,36 @@ for (const profile of ['group', 'repository']) test(`${profile} branch review pr
   assert.equal(reopened.document.querySelector('.skills-codex-button'),null);
   assert.equal(reopened.requests.some(request => request.type==='openCodexTerminal'),false);
   assert.equal(reopened.requests.some(request => request.type === 'openCodexChatDraft'), false, 'reopening does not open a Chat draft');
+});
+
+for (const profile of ['group', 'repository']) test(`${profile} local-only review requires verified support and requests local branches`, async t => {
+  const unsupported = await mount(t, profile);
+  unsupported.document.getElementById('skill-tool-merge-reviewer').click(); await unsupported.tick();
+  await unsupported.change('[id="wiki-input-merge-repo.base"]', 'main', 'input');
+  await unsupported.change('[id="wiki-input-merge-repo.head"]', 'feature', 'input');
+  await unsupported.change('[id="wiki-input-merge-repo.network"]', '僅本機');
+  assert.equal(unsupported.document.querySelector('.wiki-copy-button').disabled, true);
+  assert.match(unsupported.document.querySelector('.skills-guide').textContent, /請更新工作流程包/);
+
+  const supportedSnapshot = snapshot(profile);
+  supportedSnapshot.skillsContext.reviewerNoFetchSupported = true;
+  const supported = await mount(t, profile, undefined, undefined, supportedSnapshot);
+  supported.document.getElementById('skill-tool-merge-reviewer').click(); await supported.tick();
+  await supported.change('[id="wiki-input-merge-repo.base"]', 'main', 'input');
+  await supported.change('[id="wiki-input-merge-repo.head"]', 'feature', 'input');
+  await supported.change('[id="wiki-input-merge-repo.network"]', '僅本機');
+  assert.equal(supported.document.querySelector('.wiki-copy-button').disabled, false);
+  supported.document.getElementById('wiki-input-merge-repo.base').closest('.skills-branch-input').querySelector('button').click();
+  await supported.tick();
+  const picker = supported.requests.findLast(request => request.type === 'pickSkillBranch');
+  assert.equal(picker.localOnly, true);
+  await supported.send({ ...picker, type: 'skillBranchSelected', branch: 'refs/heads/main' });
+  supported.document.querySelector('.wiki-copy-button').click(); await supported.tick();
+  const copy = supported.requests.findLast(request => request.type === 'copySkillGuidePrompt');
+  assert.equal(copy.inputs['merge-repo.network'], '僅本機');
+  assert.equal(copy.inputs['merge-repo.base'], 'refs/heads/main');
+  const reopened = await mount(t, profile, supported.savedState, undefined, supportedSnapshot);
+  assert.equal(reopened.document.getElementById('wiki-input-merge-repo.network').value, '僅本機');
 });
 
 test('local review cards isolate request IDs, ignore stale snapshots and only request local controls', async t => {

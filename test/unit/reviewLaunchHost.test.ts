@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,7 @@ import test from 'node:test';
 import * as installed from '../../src/workspace/installedReviewer';
 import * as capabilities from '../../src/workspace/reviewerCapabilities';
 import * as pythonRuntime from '../../src/workspace/pythonRuntime';
+import * as sessions from '../../src/workspace/reviewSessions';
 import { reviewRunnerRuntime } from '../../src/workspace/reviewLaunch';
 import type { ReviewLaunchRequest } from '../../src/workspace/reviewLaunchProtocol';
 import type { InstalledReviewerBinding } from '../../src/workspace/reviewSessionProtocol';
@@ -41,12 +43,13 @@ async function fixture(t: test.TestContext) {
     workflowCliSpec: async (_title: string, _root: string, _tool: string, prompt: string, writableRoots: string[]) => ({ prompt, writableRoots }) });
   const job = { schema: 'MergeReviewSession/v1', request_id: requestId, runtime_root: runtime, state: 'reviewing', phase: 'review', updated_at: '2026-11-10T00:00:00Z',
     inputs: { workspace: root, project, base: 'origin/main', head: 'feature/change' } };
-  const save = async (value: unknown) => {
+  const save = async (value: { inputs: object; [key: string]: unknown }) => {
     await mkdir(path.join(runtime, 'jobs'), { recursive: true });
     await writeFile(path.join(runtime, '.merge-reviewer-runtime.json'), JSON.stringify({ schema: 'MergeReviewRuntime/v1', directory: runtime }));
-    await writeFile(path.join(runtime, 'jobs', requestId + '.json'), JSON.stringify(value));
+    const inputDigest = createHash('sha256').update(JSON.stringify(Object.fromEntries(Object.entries(value.inputs).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)))).digest('hex');
+    await writeFile(path.join(runtime, 'jobs', requestId + '.json'), JSON.stringify({ ...value, input_digest: inputDigest }));
   };
-  return { root, runtime, project, panel, requestId, job, save };
+  return { root, runtime, project, panel, requestId, job, save, binding };
 }
 test('an unverified installation blocks the copy and launch capability probes', async t => {
   const f = await fixture(t), inputs = { 'merge-repo.repo': f.project, 'merge-repo.base': 'origin/main', 'merge-repo.head': 'feature/change' };
@@ -86,4 +89,132 @@ test('Host rejects terminal resume before any helper dispatch, and published cle
   assert.ok(result.prompt.includes('--action finish'));
   const bytes = JSON.parse(await readFile(path.join(reviewRunnerRuntime(f.runtime), 'launch', f.requestId + '.json'), 'utf8'));
   assert.equal(bytes.request_id, f.requestId); assert.equal(bytes.refresh, undefined);
+});
+
+test('Host carries local-only mode from the form through resume and a new review', async t => {
+  const f = await fixture(t);
+  t.mock.method(capabilities, 'readMergeNoFetchSupport', async () => true);
+  const inputs = { 'merge-repo.repo': f.project, 'merge-repo.base': 'main', 'merge-repo.head': 'feature/change',
+    'merge-repo.network': '僅本機' };
+  const task = await f.panel.prepareSkillGuideTask({ featureId: 'merge-repo', revision: 'r', inputs }, f.requestId);
+  const launchPath = path.join(reviewRunnerRuntime(f.runtime), 'launch', f.requestId + '.json');
+  const original = await readFile(launchPath);
+  assert.equal(JSON.parse(original.toString('utf8')).no_fetch, true);
+  assert.match(task.prompt, /不執行 Git fetch 或套件上游 Web Search/);
+  await f.save({ ...f.job, inputs: { ...f.job.inputs, base: 'main', head: 'feature/change', no_fetch: true, refresh: false } });
+  const control = { revision: 'r', requestId: f.requestId, tool: 'merge-reviewer' };
+  const resumed = await f.panel.controlReviewSession(control, 'resume', true);
+  assert.equal(resumed.localOnly, true); assert.match(resumed.prompt, /僅本機/);
+  assert.deepEqual(await readFile(launchPath), original);
+  const refreshed = await f.panel.controlReviewSession(control, 'refresh', true);
+  assert.notEqual(refreshed.reviewRequestId, f.requestId); assert.equal(refreshed.localOnly, true);
+  const next = JSON.parse(await readFile(path.join(reviewRunnerRuntime(f.runtime), 'launch', refreshed.reviewRequestId + '.json'), 'utf8'));
+  assert.equal(next.no_fetch, true); assert.equal(next.refresh, true);
+});
+
+test('Host refuses an unknown or conflicting historical network mode before dispatch', async t => {
+  const f = await fixture(t), control = { revision: 'r', requestId: f.requestId, tool: 'merge-reviewer' };
+  await f.save(f.job);
+  await assert.rejects(f.panel.controlReviewSession(control, 'resume', true), /無法確認原審查的資料來源模式/);
+  await assert.rejects(f.panel.controlReviewSession(control, 'refresh', true), /無法確認原審查的資料來源模式/);
+  const online = { 'merge-repo.repo': f.project, 'merge-repo.base': 'origin/main', 'merge-repo.head': 'feature/change' };
+  await f.panel.prepareSkillGuideTask({ featureId: 'merge-repo', revision: 'r', inputs: online }, f.requestId);
+  await f.save({ ...f.job, inputs: { ...f.job.inputs, no_fetch: true } });
+  await assert.rejects(f.panel.controlReviewSession(control, 'refresh', true), /啟動紀錄與工作紀錄不一致/);
+});
+
+test('Host refuses to resume local-only evidence when the installed helper no longer proves support', async t => {
+  const f = await fixture(t), control = { revision: 'r', requestId: f.requestId, tool: 'merge-reviewer' };
+  await f.save({ ...f.job, inputs: { ...f.job.inputs, no_fetch: true } });
+  t.mock.method(capabilities, 'readMergeNoFetchSupport', async () => false);
+  await assert.rejects(f.panel.controlReviewSession(control, 'resume', true), /無法確認僅本機審查能力/);
+  t.mock.method(capabilities, 'readReviewerCapabilities', async () => undefined);
+  await assert.rejects(f.panel.controlReviewSession(control, 'resume', true), /無法確認僅本機審查能力/);
+});
+
+test('Host rejects conflicting native context or tampered saved inputs without a launch file', async t => {
+  const f = await fixture(t), control = { revision: 'r', requestId: f.requestId, tool: 'merge-reviewer' };
+  await f.save({ ...f.job, inputs: { ...f.job.inputs, no_fetch: false } });
+  const context = path.join(f.runtime, 'sessions', f.requestId);
+  await mkdir(context, { recursive: true });
+  await writeFile(path.join(context, '.merge-reviewer-owned.json'), JSON.stringify({ schema: 'merge-reviewer-session/v2',
+    directory: context, runtime: f.runtime, request_id: f.requestId, token: 'a'.repeat(32) }));
+  const manifest = { schema: 'merge-reviewer-workspace-context/v3', request_id: f.requestId, dependency_no_fetch: true };
+  await writeFile(path.join(context, 'manifest.json'), JSON.stringify(manifest));
+  await assert.rejects(f.panel.controlReviewSession(control, 'resume', true), /資料來源模式紀錄不一致/);
+  await assert.rejects(f.panel.controlReviewSession(control, 'refresh', true), /資料來源模式紀錄不一致/);
+  await writeFile(path.join(context, 'manifest.json'), JSON.stringify({ ...manifest, dependency_no_fetch: false }));
+  const jobPath = path.join(f.runtime, 'jobs', f.requestId + '.json');
+  const saved = JSON.parse(await readFile(jobPath, 'utf8'));
+  saved.inputs.no_fetch = true;
+  await writeFile(jobPath, JSON.stringify(saved));
+  await assert.rejects(f.panel.controlReviewSession(control, 'resume', true), /資料來源模式紀錄不一致/);
+});
+
+test('Host rejects a saved Repo that resolves to a different filesystem object', async t => {
+  const f = await fixture(t), control = { revision: 'r', requestId: f.requestId, tool: 'merge-reviewer' };
+  await f.save({ ...f.job, inputs: { ...f.job.inputs, no_fetch: false } });
+  const original = sessions.sameReviewPath;
+  t.mock.method(sessions, 'sameReviewPath', async (first: unknown, second: unknown) =>
+    first === f.project && second === f.project ? false : original(first, second));
+  await assert.rejects(f.panel.controlReviewSession(control, 'resume', true), /Repo 身分不一致/);
+  await assert.rejects(f.panel.controlReviewSession(control, 'refresh', true), /Repo 身分不一致/);
+});
+
+test('saved jobs reject case-only runtime, workspace, and Repo aliases for different objects', { skip: process.platform !== 'win32' }, async t => {
+  const f = await fixture(t);
+  await f.save({ ...f.job, inputs: { ...f.job.inputs, no_fetch: false } });
+  const jobPath = path.join(f.runtime, 'jobs', f.requestId + '.json');
+  const markerPath = path.join(f.runtime, '.merge-reviewer-runtime.json');
+  const originalJob = JSON.parse(await readFile(jobPath, 'utf8'));
+  const alias = (value: string) => path.join(path.dirname(value), path.basename(value).toUpperCase());
+  const runtimeAlias = alias(f.runtime), workspaceAlias = alias(f.root), repoAlias = alias(f.project);
+  const reportDir = path.join(f.project, 'review-reports'), reportAlias = alias(reportDir);
+  await mkdir(reportDir);
+  const filesystem = require('node:fs/promises') as typeof import('node:fs/promises');
+  const originalRealpath = filesystem.realpath;
+  t.mock.method(filesystem, 'realpath', (async (value: unknown) => {
+    const file = String(value);
+    return [runtimeAlias, workspaceAlias, repoAlias, reportAlias].includes(file) ? file : originalRealpath(file);
+  }) as typeof filesystem.realpath);
+  for (const job of [
+    { ...originalJob, runtime_root: runtimeAlias },
+    { ...originalJob, inputs: { ...originalJob.inputs, workspace: workspaceAlias } },
+    { ...originalJob, inputs: { ...originalJob.inputs, project: repoAlias } },
+  ]) {
+    await writeFile(jobPath, JSON.stringify(job));
+    await assert.rejects(sessions.readReviewJob(f.runtime, f.requestId, f.root, [f.project]), /不屬於目前工作區/);
+  }
+  await writeFile(jobPath, JSON.stringify({ ...originalJob, report_path: path.join(reportAlias, 'report.md') }));
+  await assert.rejects(sessions.readReviewJob(f.runtime, f.requestId, f.root, [f.project]), /審查報告路徑無效/);
+  await writeFile(jobPath, JSON.stringify(originalJob));
+  await writeFile(markerPath, JSON.stringify({ schema: 'MergeReviewRuntime/v1', directory: runtimeAlias }));
+  await assert.rejects(sessions.readReviewJob(f.runtime, f.requestId, f.root, [f.project]), /runtime 所有權無效/);
+});
+
+test('published local-only refresh accepts the original project spelling after native cleanup', { skip: process.platform !== 'win32' }, async t => {
+  const f = await fixture(t);
+  t.mock.method(capabilities, 'readMergeNoFetchSupport', async () => true);
+  const inputs = { 'merge-repo.repo': f.project, 'merge-repo.base': 'main', 'merge-repo.head': 'feature/change',
+    'merge-repo.network': '僅本機' };
+  await f.panel.prepareSkillGuideTask({ featureId: 'merge-repo', revision: 'r', inputs }, f.requestId);
+  const launchPath = path.join(reviewRunnerRuntime(f.runtime), 'launch', f.requestId + '.json');
+  const launch = JSON.parse(await readFile(launchPath, 'utf8'));
+  launch.project = f.project.replaceAll('\\', '/').toLowerCase();
+  await writeFile(launchPath, JSON.stringify(launch));
+  await f.save({ ...f.job,
+    inputs: { ...f.job.inputs, base: 'main', no_fetch: true, refresh: false } });
+  const jobPath = path.join(f.runtime, 'jobs', f.requestId + '.json');
+  const job = JSON.parse(await readFile(jobPath, 'utf8'));
+  const original = Object.fromEntries(Object.entries({ ...job.inputs, project: launch.project }).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  job.input_digest = createHash('sha256').update(JSON.stringify(original)).digest('hex');
+  await writeFile(jobPath, JSON.stringify(job));
+  const priorBytes = await readFile(launchPath);
+  const resumed = await f.panel.controlReviewSession({ revision: 'r', requestId: f.requestId, tool: 'merge-reviewer' }, 'resume', true);
+  assert.equal(resumed.localOnly, true); assert.deepEqual(await readFile(launchPath), priorBytes);
+  job.state = 'published'; job.phase = 'complete';
+  await writeFile(jobPath, JSON.stringify(job));
+  const refreshed = await f.panel.controlReviewSession({ revision: 'r', requestId: f.requestId, tool: 'merge-reviewer' }, 'refresh', true);
+  const next = JSON.parse(await readFile(path.join(reviewRunnerRuntime(f.runtime), 'launch', refreshed.reviewRequestId + '.json'), 'utf8'));
+  assert.equal(next.no_fetch, true); assert.equal(next.refresh, true);
 });

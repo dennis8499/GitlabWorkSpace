@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import type { PythonRuntime } from './pythonRuntime';
 import type { InstalledReviewerBinding, NativeMergeReviewerCapabilities, ReviewerCapabilities, ReviewerSessionCapabilities } from './reviewSessionProtocol';
 import { workflowKitPythonCommand } from './workflowKitRunner';
+import { supportsReviewLaunch } from './reviewLaunchProtocol';
 import type { VerifiedWorkflowKitManifest } from './workflowKitIntegration';
 export type { ReviewerCapabilities } from './reviewSessionProtocol';
 const exec = promisify(execFile);
@@ -25,6 +26,7 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
     workspace, python.env.GITLAB_WORKSPACE_RUNTIME_DIR, python.env.REVIEW_SHARED_CACHE_DIR,
     binding.workflow_kit_runner?.script_sha256,
     binding.workflow_kit_runner?.review_launch_sha256, binding.workflow_kit_runner?.read_only_inspection,
+    binding.workflow_kit_runner?.review_launch_no_fetch,
     binding.workflow_kit_runner?.review_launch_tools, installation?.sha256]);
   const existing = cache.get(key);
   if (existing) return existing;
@@ -77,6 +79,9 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
           .some(name => typeof features[name as keyof typeof features] !== 'boolean')) {
         throw new Error('已安裝 Reviewer 功能或來源身分不相容，請重新安裝相同來源的工作流程包。');
       }
+      if (features.no_fetch !== undefined && typeof features.no_fetch !== 'boolean') {
+        throw new Error('已安裝 Reviewer 的離線能力格式不相容。');
+      }
       return native;
     }
 
@@ -110,4 +115,31 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
   if (cache.size > 64) cache.delete(cache.keys().next().value!);
   task.catch(() => cache.delete(key));
   return task;
+}
+
+// These are the authenticated MergeReviewer payload and launcher in both
+// profiles of the formally pinned WorkflowKit 1.14.0 release. That release
+// predates the capability flags but already forwards --no-fetch.
+const LEGACY_MERGE_PAYLOAD = '55248fef418075223cd9b3c968ea434b26713794dd719848173a6588c089c226';
+const LEGACY_LAUNCHER = '4dcf155d0fb819e1a1f26185094980765420dcc1f9b010f87e883972e3f740fa';
+const LEGACY_RUNNER = 'c5b138f850e748b6742e0bb0bf15f06d8e4cc7189af78352b3a4e55a4235280c';
+
+/** Require a bound launcher and a verified helper; unknown older packages fail closed. */
+export async function readMergeNoFetchSupport(binding: InstalledReviewerBinding, capabilities: ReviewerCapabilities | undefined,
+  python: PythonRuntime, installation?: VerifiedWorkflowKitManifest): Promise<boolean> {
+  if (!supportsReviewLaunch(binding, capabilities) || capabilities?.schema !== 'MergeReviewCapabilities/v1') return false;
+  const runner = binding.workflow_kit_runner!;
+  if (capabilities.features.no_fetch === true && runner.review_launch_no_fetch === true) return true;
+  if (capabilities.features.no_fetch === false) return false;
+  if (installation?.version !== '1.14.0' || binding.version !== '0.27.2' || binding.payload_files !== 53 || binding.payload_sha256 !== LEGACY_MERGE_PAYLOAD ||
+      runner.review_launch_sha256 !== LEGACY_LAUNCHER || runner.script_sha256 !== LEGACY_RUNNER) return false;
+  try {
+    const command = await workflowKitPythonCommand(python, runner,
+      ['-X', 'utf8', '-B', binding.script_path, 'start', '--help'], { readOnly: true, installation });
+    const result = await exec(command.executable, command.args, { env: python.env, encoding: 'utf8',
+      windowsHide: true, timeout: 15_000, maxBuffer: 64 * 1024 });
+    return /(?:^|[\s[(,])--no-fetch(?=[\s,)\]]|$)/m.test(result.stdout);
+  } catch {
+    return false;
+  }
 }

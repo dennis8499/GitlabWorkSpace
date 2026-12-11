@@ -14,6 +14,8 @@ export type SkillGuideContext = CommitGuideContext & { reviewRuntimeRoot?: strin
   reviewerBinding?: InstalledReviewerBinding; reviewerCapabilities?: ReviewerCapabilities; reviewerRequestId?: string; modelRouting?: boolean;
   reviewLaunch?: ReviewLaunchBinding };
 export type SkillGuideField = WikiGuideField;
+export const MERGE_NETWORK_DEFAULT = '允許同步及線上查核';
+export const MERGE_NETWORK_LOCAL = '僅本機';
 export interface SkillGuideCard extends WikiGuideCard {
   tool: SkillGuideToolId;
 }
@@ -48,7 +50,8 @@ export const skillGuideCards: readonly SkillGuideCard[] = [
     description: '指定一個 Repo 與兩個明確分支，由 Skill agent 依 Code Review 判準審查差異及其影響。',
     output: '所選 Repo 的 review-reports/merge-review-*.md，一份標題為「合併審查」的繁體中文報告。',
     behavior: '完整輸入交給 Skill 後立即凍結兩個分支與工作區其他 Repo 的本機 HEAD，再開始審查。從 Code Diff 追查必要契約與消費端；缺證與業務疑問保留待人工確認。',
-    fields: releaseFields()
+    fields: [...releaseFields(), field('network', '審查資料來源', { kind: 'select',
+      defaultValue: MERGE_NETWORK_DEFAULT, options: [MERGE_NETWORK_DEFAULT, MERGE_NETWORK_LOCAL] })]
   },
   {
     tool: 'release-reviewer', id: 'release-review', title: '上版檢查',
@@ -91,7 +94,7 @@ export function restoreSkillGuideState(saved?: SkillGuideState, legacyInputs?: W
     if (/^merge-(quick|group|mr)\./.test(key)) delete inputs[key];
     for (const prefix of ['release-review.', 'merge-repo.']) {
       if (key.startsWith(prefix) && !['repo', 'base', 'head', 'effort',
-        ...(prefix === 'merge-repo.' ? ['confirmationRequired'] : [])].includes(key.slice(prefix.length))) delete inputs[key];
+        ...(prefix === 'merge-repo.' ? ['confirmationRequired', 'network'] : [])].includes(key.slice(prefix.length))) delete inputs[key];
     }
   }
   if (removedMode) inputs['merge-repo.confirmationRequired'] = 'true';
@@ -147,7 +150,8 @@ export function getSkillGuideFields(card: SkillGuideCard, inputs: SkillGuideInpu
 export function canCopySkillPrompt(card: SkillGuideCard, inputs: SkillGuideInputValues): boolean {
   if (card.tool === 'codebase-wiki') return canCopyWikiPrompt(card, inputs);
   if (card.tool === 'commit-reviewer') return validCommitInputs(card, inputs);
-  if (['release-review', 'merge-repo'].includes(card.id) && Object.keys(inputs).some(key => key.startsWith(card.id + '.') && !['repo', 'base', 'head', 'effort'].includes(key.slice(card.id.length + 1)))) return false;
+  if (['release-review', 'merge-repo'].includes(card.id) && Object.keys(inputs).some(key => key.startsWith(card.id + '.') &&
+    !['repo', 'base', 'head', 'effort', ...(card.id === 'merge-repo' ? ['network'] : [])].includes(key.slice(card.id.length + 1)))) return false;
   if (!getSkillGuideFields(card, inputs).every(item => {
     if (card.id === 'ingest' && item.id === 'path' && value(card, 'scope', inputs) === '全部專案') return true;
     const input = value(card, item.id, inputs);
@@ -183,16 +187,20 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
   if (card.tool === 'release-reviewer' && Object.keys(inputs).some(key => key.startsWith('release-review.') && !['repo', 'base', 'head', 'effort'].includes(key.slice('release-review.'.length)))) throw new Error('ReleaseReviewer 只接受 Repo、基礎分支、比較分支及思考強度；請重新載入已保存的輸入。');
   const release = card.tool === 'release-reviewer';
   const reviewer = release || card.tool === 'merge-reviewer';
+  const noFetch = card.tool === 'merge-reviewer' && input('network') === MERGE_NETWORK_LOCAL;
   const runtime = release ? context.releaseReviewRuntimeRoot : context.reviewRuntimeRoot;
   const effort = input('effort') === 'auto' ? 'high' : input('effort') || 'high';
   if (!['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) throw new Error('Luna 思考強度無效。');
   if (context.reviewLaunch) {
     const launch = context.reviewLaunch, request = launch.request;
     if (card.tool !== request.tool || request.project !== selectedRepo?.path || request.base !== input('base') || request.head !== input('head') ||
-      request.workspace !== releaseWorkspace || request.request_id !== context.reviewerRequestId) throw new Error('審查摘要與已保存的啟動輸入不符。');
+      request.workspace !== releaseWorkspace || request.request_id !== context.reviewerRequestId ||
+      (request.tool === 'merge-reviewer' && (request.no_fetch === true) !== noFetch)) throw new Error('審查摘要與已保存的啟動輸入不符。');
     return [
       `$${request.tool} ${launch.action === 'start' ? (release ? '執行上版檢查' : '執行分支合併審查') : '接續同一份固定版本審查'}。`,
       `Repo：${request.project}\n分支：${request.head} → ${request.base}\n工作區：${request.workspace}\nRequest：${request.request_id}`,
+      ...(request.tool === 'merge-reviewer' && launch.action !== 'finish' ? [`資料來源：${noFetch ? MERGE_NETWORK_LOCAL : MERGE_NETWORK_DEFAULT}。` +
+        (noFetch ? '不執行 Git fetch 或套件上游 Web Search；不足的證據保留待確認。' : '')] : []),
       release ? '先讀已安裝 release-reviewer/SKILL.md 與 references/fast-session.md。'
         : '先讀已安裝 merge-reviewer/SKILL.md 與 references/session-workflow.md；依實際需要載入 authoring／契約文件。',
       `輸入檔：${launch.path}\nSHA-256：${launch.sha256}`,
@@ -234,6 +242,8 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
   return [
     `$${card.tool} 請依下列明確輸入執行${release ? '上版檢查' : '分支合併審查'}。`,
     '專案名稱：' + project, '基礎分支：' + quoted('base'), '比較分支：' + quoted('head'),
+    ...(card.tool === 'merge-reviewer' ? [`資料來源：${noFetch ? MERGE_NETWORK_LOCAL : MERGE_NETWORK_DEFAULT}。` +
+      (noFetch ? '不執行 Git fetch 或套件上游 Web Search；不足的證據保留待確認。' : '')] : []),
     (prepared ? '先讀上述已安裝 Skill 的 SKILL.md 與 references/fast-session.md；' : '先讀上述已安裝 Skill 的 SKILL.md 與 references/session-workflow.md；') + '審查準則、固定證據、報告與完成門檻以該 Skill 為準。依情境載入 Group、部署依賴或恢復文件。',
     ...(context.reviewerBinding ? ['已安裝入口：' + JSON.stringify(installedReviewerIdentity(context.reviewerBinding)),
       prepared ? 'helper 啟動前自動核對上述整套 payload SHA-256；不符時停止，請重新複製提示詞。'
@@ -257,6 +267,7 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
       (context.reviewAuthScope ? ' --auth-scope ' + JSON.stringify(context.reviewAuthScope) : '') +
        (prepared && context.reviewerBinding ? ' --expected-payload-sha256 ' + context.reviewerBinding.payload_sha256 : '') +
       (nativeMergeCapabilities?.draft_formats.includes('compact') ? ' --draft-format compact' : '') +
+      (noFetch ? ' --no-fetch' : '') +
       (balanced ? ' --budget-profile balanced' : unlimited ? ' --budget-profile unlimited' : '')) + '。',
     ...(balanced ? ['時間目標為單 Repo 3 分鐘、多 Repo 6 分鐘；有已讀證據的具體線索才申請一次 50% 延長。每次操作檢查預算，到期保存已確認問題與必要缺口並收尾；報告驗證仍須完成，不把未完成標為通過。'] : []),
     supportsUpdatesFile ? `Write draft updates to a UTF-8 ${release ? 'ReleaseReviewUpdates/v1' : 'ReviewUpdates/v1'} JSON file and pass them with --updates-file; retry with the same update ID.` : prepared ? '完成必要 step → finish；儲存每個步驟的結果與草稿，並使用回傳的 request 與 operation IDs 繼續。' : '完成必要 step → finish；儲存每個步驟的結果與草稿，並使用回傳的 request 與 operation IDs 繼續。',

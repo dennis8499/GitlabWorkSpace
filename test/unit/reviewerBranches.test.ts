@@ -78,6 +78,17 @@ test('branch discovery reads new local refs on each request and supports an unbo
   assert.deepEqual(await readReviewerBranches(await repository(t, false)), []);
 });
 
+test('local-only picker preserves fully qualified local refs and excludes remote-tracking refs', async t => {
+  const root = await repository(t);
+  const sha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://example.invalid/repo.git']);
+  execFileSync('git', ['-C', root, 'branch', 'origin/local']);
+  execFileSync('git', ['-C', root, 'update-ref', 'refs/remotes/origin/main', sha]);
+  const branches = await readReviewerBranches(root, 'git', true);
+  assert.deepEqual(branches, ['refs/heads/main', 'refs/heads/origin/local']);
+  assert.ok(!branches.some(branch => branch.startsWith('refs/remotes/')));
+});
+
 test('host shares only in-flight branch reads, echoes request IDs, and rereads after completion offline without Skills', async t => {
   const root = await repository(t), fixture = branchHost(root);
   const reads = [fixture.host.loadSkillBranches(root, 'current', 'first'), fixture.host.loadSkillBranches(root, 'current', 'second')];

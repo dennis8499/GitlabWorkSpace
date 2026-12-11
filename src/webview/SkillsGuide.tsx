@@ -14,7 +14,7 @@ import { ReviewSessions } from './ReviewSessions';
 import { supportsPrivateRefCleanup, type ReviewerToolId, type ReviewSessionSummary } from '../workspace/reviewSessionProtocol';
 const fallbackActions = createActionController(() => {});
 import { buildSkillGuideContext, canCopySkillPrompt, getSkillGuideCard, skillGuideTools,
-  getSkillGuideCards, getSkillGuideFields, type SkillGuideContext, type SkillGuideState, type SkillGuideToolId } from './skillsGuideData';
+  getSkillGuideCards, getSkillGuideFields, MERGE_NETWORK_LOCAL, type SkillGuideContext, type SkillGuideState, type SkillGuideToolId } from './skillsGuideData';
 const { buildSkillGuidePrompt, resolveReviewerRepository } = skillGuide;
 
 const wikiGroups = [
@@ -26,7 +26,7 @@ const wikiGroups = [
 
 export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, onCopy, onRun, onRunReview, onOpenSettings, kitInstalled, skillsContext,
   reviewerRepositories, onPickBranch, operationScope,
-  reviewSessions = [], reviewSessionsTool, reviewSessionsError, onLoadReviewSessions, reviewerCapabilitiesStatus,
+  reviewSessions = [], reviewSessionsTool, reviewSessionsError, onLoadReviewSessions, reviewerCapabilitiesStatus, reviewerNoFetchSupported,
   onLoadReviewerCapabilities, onCancelReview, onCopyReviewRefresh, onCopyReviewResume, onOpenReviewReport, ...context }: SkillGuideContext & {
   skillsContext?: SkillsContext;
   state: SkillGuideState;
@@ -53,6 +53,7 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
   onCopyReviewResume?: (tool: ReviewerToolId, id: string) => void;
   onOpenReviewReport?: (tool: ReviewerToolId, id: string) => void;
   reviewerCapabilitiesStatus?: 'loading' | 'ready' | 'error';
+  reviewerNoFetchSupported?: boolean;
   onLoadReviewerCapabilities?: (tool: ReviewerToolId) => void;
 }) {
   const profile = context.profile ?? 'group';
@@ -106,13 +107,17 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
     reportLocalFeedback(notice => actions.dispatch(notice), fixedErrors.includes(promptError) ? promptError : '無法產生 Skills 提示詞，請檢查工作區與欄位後重試。',
       { title: 'Skills 提示詞', context: { operationScope } });
   }, [actions, operationScope, skillsContext?.revision, context.root, context.groupRoot, context.workspaceRoot, card.id, promptError]);
+  const localOnly = card.id === 'merge-repo' && state.inputs['merge-repo.network'] === MERGE_NETWORK_LOCAL;
+  const offlineBlocked = localOnly && reviewerNoFetchSupported !== true;
   const ready = available && context.repositoryScanStatus === 'ready' && !explicitRepositoryRequired && (!repositoryTool || !!selectedRepo)
+    && !offlineBlocked
     && !promptError && canCopySkillPrompt(card, state.inputs);
   const unavailable = skillsContext?.reason ?? (!context.root && !context.groupRoot ? '請先選擇專案資料夾。'
     : !kitInstalled ? '請先安裝或更新工作流程包。'
     : !available ? '目前安裝版本未提供此功能，請更新 Skills。' : context.repositoryScanStatus !== 'ready' ? '正在辨識本機 Repo…' : '');
   const runBlocked = firstBlocker(
     blockedWhen(!available, unavailable || '目前環境尚未提供此功能，請開啟設定準備 Skills。', 'warning'),
+    blockedWhen(offlineBlocked, reviewerCapabilitiesStatus === 'loading' ? '正在確認僅本機審查能力。' : '目前安裝無法確認僅本機審查能力；請更新工作流程包。', 'warning'),
     blockedWhen(promptError, promptError, 'error'), blockedWhen(!ready, reviewer ? '請填妥必要欄位，並使用明確分支名稱。' : '請填妥必要欄位。'));
   const copyBlocked = firstBlocker(blockedWhen(copyPending, '正在處理剪貼簿，請稍候。'), runBlocked);
   const branchesBlocked = blockedWhen(!repo, '請先選擇目前工作區中的 Repo。');
@@ -160,19 +165,21 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
             {value && !selectedRepo && <option value={value} disabled>已保存的 Repo 不在目前工作區：{value}</option>}
             {repositories.map(item => <option key={item.path} value={item.path}>{item.name} — {item.path}</option>)}
           </select>;
-          else if (reviewer && ['base', 'head'].includes(item.id)) control = <BranchInput key={`${key}:${repo ?? ''}:${skillsContext?.revision ?? ''}:${operationScope ?? ''}`}
+          else if (reviewer && ['base', 'head'].includes(item.id)) control = <BranchInput key={`${key}:${repo ?? ''}:${skillsContext?.revision ?? ''}:${operationScope ?? ''}:${localOnly}`}
             id={`wiki-input-${key}`} label={item.label} value={value} onInput={onInput} repo={repo} revision={skillsContext?.revision}
-            field={key as PickSkillBranch['field']} onPick={onPickBranch} disabled={!repo}
+            field={key as PickSkillBranch['field']} onPick={onPickBranch} disabled={!repo} localOnly={localOnly}
             describedBy={!repo ? availabilityProps('skills-branches', branchesBlocked)['aria-describedby'] : undefined} required={item.required} placeholder={item.placeholder} />;
           else if (item.kind === 'select') control = <select id={`wiki-input-${key}`} value={value} onChange={event => onInput(event.currentTarget.value)}>{item.options?.map(option => <option key={option} value={option}>{option}</option>)}</select>;
           else if (item.kind === 'textarea') control = <textarea id={`wiki-input-${key}`} rows={item.rows ?? 2} value={value} placeholder={item.placeholder} required={item.required} onInput={event => onInput(event.currentTarget.value)} />;
           else control = <input id={`wiki-input-${key}`} type="text" value={value} placeholder={item.placeholder} required={item.required} onInput={event => onInput(event.currentTarget.value)} />;
           return <label class="field wiki-guide-field" key={key} for={`wiki-input-${key}`}><span>{item.label}{item.required && <span class="wiki-required">（必填）</span>}</span>{control}</label>;
         })}</div>
+        {card.id === 'merge-repo' && <p class="subtle">僅本機模式不執行 Git fetch 或套件上游 Web Search；Codex 模型服務仍需可用。</p>}
         {reviewer && <p class="subtle">在接收提示詞的 Codex 對話選擇模型與思考強度。</p>}
         {reviewer && <div class="skills-branch-status">
           <p class="subtle" role="status">{!repo ? '請先選擇目前 VSCode 工作區中的 Repo。'
-            : '可直接輸入明確分支，或按欄位旁的按鈕在 VS Code 搜尋本機與遠端追蹤分支；不會自動 Fetch。'}</p>
+            : localOnly ? '可直接輸入本機分支，或搜尋明確的 refs/heads/；不會自動 Fetch。'
+              : '可直接輸入明確分支，或按欄位旁的按鈕在 VS Code 搜尋本機與遠端追蹤分支；不會自動 Fetch。'}</p>
           <FeatureNotices id="skills-branches" items={{ '選擇分支': branchesBlocked }} />
         </div>}
         {reviewer && reviewerCapabilitiesStatus === 'error' && <p class="subtle reviewer-capabilities-error" role="status">

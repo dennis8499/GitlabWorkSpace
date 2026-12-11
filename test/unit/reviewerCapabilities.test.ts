@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { readReviewerCapabilities } from '../../src/workspace/reviewerCapabilities';
+import { readMergeNoFetchSupport, readReviewerCapabilities } from '../../src/workspace/reviewerCapabilities';
+import * as runnerModule from '../../src/workspace/workflowKitRunner';
 import { canCopySkillPrompt, getSkillGuideCard, restoreSkillGuideState } from '../../src/webview/skillsGuideData';
 import { buildSkillGuidePrompt } from '../../src/workspace/skillGuideCommands';
 import { readWorkflowKitRunnerBinding, workflowKitPythonCommand } from '../../src/workspace/workflowKitRunner';
@@ -96,6 +97,7 @@ test('native MergeReviewer capabilities are validated without sending unsupporte
   for (const [index, invalid] of [
     { ...value, protocol_version: 2 },
     { ...value, features: { ...value.features, phase_metrics: 'yes' } },
+    { ...value, features: { ...value.features, no_fetch: 'yes' } },
     { ...value, features: { ...value.features, artifact_scopes: ['context'] } }
   ].entries()) {
     const uniqueBinding = { ...binding, payload_sha256: `${'d'.repeat(63)}${index}` };
@@ -105,6 +107,39 @@ test('native MergeReviewer capabilities are validated without sending unsupporte
   await assert.rejects(readReviewerCapabilities({ ...binding, tool: 'release-reviewer',
     payload_sha256: 'e'.repeat(64) }, { ...python,
     env: { ...python.env, CAP_VALUE: JSON.stringify(value) } }, root), /Reviewer/);
+});
+
+test('local-only support uses advertised capabilities or the verified 1.14.0 helper', async t => {
+  const caps = { schema: 'MergeReviewCapabilities/v1' as const, protocol_version: 1 as const,
+    draft_formats: ['compact', 'v3'] as const, features: { artifact_scopes: ['context', 'runtime'] as const,
+      read_only_artifact_view: true, request_preflight: true, incremental_resume: true, phase_metrics: true,
+      launch_preflight: true, read_only_inspection: true } };
+  const runner = { script_path: 'C:/work/.agents/gitlab-workspace-kit/run.py',
+    script_sha256: 'c5b138f850e748b6742e0bb0bf15f06d8e4cc7189af78352b3a4e55a4235280c',
+    review_launch_sha256: '4dcf155d0fb819e1a1f26185094980765420dcc1f9b010f87e883972e3f740fa',
+    review_launch_request: 1 as const, read_only_inspection: true as const };
+  const binding = { schema: 'InstalledReviewerBinding/v1' as const, tool: 'merge-reviewer' as const, version: '0.27.2',
+    script_path: 'C:/work/.agents/skills/merge-reviewer/scripts/review_session.py', script_sha256: 'a'.repeat(64),
+    skill_sha256: 'b'.repeat(64), payload_sha256: '55248fef418075223cd9b3c968ea434b26713794dd719848173a6588c089c226',
+    payload_files: 53, workflow_kit_runner: runner };
+  const python = { executable: 'python', args: [], env: process.env, version: 'test' };
+  const installation = { version: '1.14.0' } as import('../../src/workspace/workflowKitIntegration').VerifiedWorkflowKitManifest;
+  let help = 'usage: start [--no-fetch]';
+  const probe = t.mock.method(runnerModule, 'workflowKitPythonCommand', async (...[_python, _runner, args, options]: Parameters<typeof runnerModule.workflowKitPythonCommand>) => {
+    assert.deepEqual(args.slice(-2), ['start', '--help']); assert.equal(options?.readOnly, true);
+    return { executable: process.execPath, args: ['-e', `process.stdout.write(${JSON.stringify(help)})`] };
+  });
+  assert.equal(await readMergeNoFetchSupport(binding, caps, python, installation), true);
+  assert.equal(probe.mock.callCount(), 1);
+  help = 'usage: start';
+  assert.equal(await readMergeNoFetchSupport(binding, caps, python, installation), false);
+  assert.equal(await readMergeNoFetchSupport({ ...binding, payload_sha256: 'f'.repeat(64) }, caps, python, installation), false);
+  assert.equal(await readMergeNoFetchSupport({ ...binding, workflow_kit_runner: { ...runner, review_launch_sha256: 'f'.repeat(64) } }, caps, python, installation), false);
+  assert.equal(await readMergeNoFetchSupport(binding, { ...caps, features: { ...caps.features, no_fetch: false } }, python, installation), false);
+  assert.equal(await readMergeNoFetchSupport(binding, caps, python, { ...installation, version: '1.14.1' }), false);
+  const advertised = { ...binding, version: '0.27.3', workflow_kit_runner: { ...runner, review_launch_no_fetch: true as const } };
+  assert.equal(await readMergeNoFetchSupport(advertised, { ...caps, features: { ...caps.features, no_fetch: true } }, python), true);
+  assert.equal(probe.mock.callCount(), 2);
 });
 
 test('legacy reviewer sessions are probed before fallback; cleanup-only versions are rejected', async t => {
@@ -144,7 +179,7 @@ test('prepared helpers generate single-agent prompts and restored drafts discard
   assert.equal(canCopySkillPrompt(card, obsolete), false);
   const restored = restoreSkillGuideState({ tool: 'merge-reviewer', selections: { 'merge-reviewer': 'merge-repo' }, inputs: obsolete });
   assert.deepEqual(Object.keys(restored.inputs).filter(key => key.startsWith('merge-repo.')).sort(),
-    ['merge-repo.base', 'merge-repo.effort', 'merge-repo.head', 'merge-repo.repo']);
+    ['merge-repo.base', 'merge-repo.effort', 'merge-repo.head', 'merge-repo.network', 'merge-repo.repo']);
   assert.equal(canCopySkillPrompt(card, restored.inputs), true);
   const staleWorkspacePolicy = buildSkillGuidePrompt(card, inputs, { ...context,
     reviewerExecution: { mode: 'parallel', subagent_model: 'stale-model' } } as never);

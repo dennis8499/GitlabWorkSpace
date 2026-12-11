@@ -171,7 +171,7 @@ export const workspaceRequestSchemas = {
   selectMergeRequest: projectMr, refreshMergeRequest: projectMr, reconcileMergeRequestWrite: projectMr,
   loadMergeRequestSection: { ...projectMr, section: one('diffs', 'discussions') }, postMergeRequestNote: { ...projectMr, body: string(1_100_000, 1) },
   loadSkillBranches: { repo: path, revision: key, requestId: identity },
-  pickSkillBranch: { repo: path, revision: key, requestId: identity, field: one('merge-repo.base', 'merge-repo.head', 'release-review.base', 'release-review.head') },
+  pickSkillBranch: { repo: path, revision: key, requestId: identity, field: one('merge-repo.base', 'merge-repo.head', 'release-review.base', 'release-review.head'), localOnly: optional(boolean) },
   loadReviewerCapabilities: review, loadReviewSessions: { revision: key, tool },
   cancelReviewSession: review, copyReviewRefresh: review, copyReviewResume: review, openReviewReport: review,
   replyMergeRequest: { ...projectMr, discussionId: key, body: string(1_100_000, 1) }, approveMergeRequest: { ...projectMr, sha: string(64, 40) }, mergeMergeRequest: { ...projectMr, sha: string(64, 40) },

@@ -11,12 +11,23 @@ import { isReviewerTool, type ReviewerToolId, type ReviewOutcomeSummary, type Re
   type WorkflowKitRunnerBinding } from './reviewSessionProtocol';
 import { workflowKitPythonCommand } from './workflowKitRunner';
 import type { VerifiedWorkflowKitManifest } from './workflowKitIntegration';
+import type { ReviewLaunchRequest } from './reviewLaunchProtocol';
 
 const exec = promisify(execFile);
 const REQUEST_ID = /^[a-f0-9]{32}$/;
 const STATES = new Set(['running', 'ready', 'reviewing', 'validating', 'published', 'failed', 'cancelled']);
 const canonical = (value: string): string => process.platform === 'win32' ? value.toLowerCase() : value;
 const samePath = (first: string, second: string): boolean => canonical(path.resolve(first)) === canonical(path.resolve(second));
+
+/** Case-only aliases must resolve to the same object on case-sensitive Windows directories. */
+export async function sameReviewPath(first: unknown, second: unknown): Promise<boolean> {
+  if (typeof first !== 'string' || typeof second !== 'string' || !path.isAbsolute(first) || !path.isAbsolute(second)) return false;
+  const one = path.resolve(first), two = path.resolve(second);
+  if (one === two) return true;
+  if (process.platform !== 'win32' || one.toLowerCase() !== two.toLowerCase()) return false;
+  try { return (await realpath(one)) === (await realpath(two)); }
+  catch { return false; }
+}
 
 const DEFINITIONS = {
   'merge-reviewer': { marker: '.merge-reviewer-runtime.json', runtimeSchema: 'MergeReviewRuntime/v1', jobSchema: 'MergeReviewSession/v1' },
@@ -35,7 +46,9 @@ interface ReviewJob {
   state: string;
   phase: string;
   updated_at: string;
-  inputs: { workspace: string; workspace_file?: string | null; project: string; base: string; head: string };
+  inputs: { workspace: string; workspace_file?: string | null; project: string; base: string; head: string;
+    no_fetch?: boolean; refresh?: boolean };
+  input_digest?: string;
   context_dir?: string;
   selected_repo?: string;
   evidence_receipt?: { schema?: string; manifest_sha256?: string };
@@ -170,7 +183,7 @@ async function mergeReportIdentity(job: ReviewJob): Promise<{ identity?: FixedRe
   await plain(job.report_path);
   const info = await lstat(job.report_path), actual = await realpath(job.report_path);
   if (!info.isFile() || info.isSymbolicLink() || info.size > 8 * 1024 * 1024 ||
-      !samePath(path.dirname(actual), await realpath(path.join(job.inputs.project, 'review-reports')))) return;
+      !await sameReviewPath(path.dirname(actual), await realpath(path.join(job.inputs.project, 'review-reports')))) return;
   const bytes = await plainBytes(actual, 8 * 1024 * 1024), body = bytes.toString('utf8'); if (!Buffer.from(body, 'utf8').equals(bytes)) return;
   const start = '<!-- merge-confirmations:start -->', end = '<!-- merge-confirmations:end -->';
   const first = body.indexOf(start), last = body.indexOf(end);
@@ -192,7 +205,7 @@ async function mergeReportIdentity(job: ReviewJob): Promise<{ identity?: FixedRe
     if (!fence || !value.endsWith(fence) || value.length < fence.length * 2) return;
     const content = value.slice(fence.length, -fence.length); return content.startsWith(' ') && content.endsWith(' ') ? content.slice(1, -1) : content; };
   const locations = lines.filter(line => line.startsWith('- 本機路徑：')).map(line => marked(line.slice('- 本機路徑：'.length)));
-  if (locations.length !== 1 || !locations[0] || !samePath(locations[0], job.inputs.project)) return;
+  if (locations.length !== 1 || !locations[0] || !await sameReviewPath(locations[0], job.inputs.project)) return;
   let index = headings[0] + 1; while (lines[index] === '') index++;
   if (lines[index++] !== '| Repo | 角色 | 來源 | 完整 SHA |' || lines[index++] !== '| --- | --- | --- | --- |') return;
   const selectedName = path.basename(job.inputs.project).replace(/\|/g, '\\|'), sources: Record<string, string> = {};
@@ -221,22 +234,22 @@ export async function readReviewFixedIdentity(job: ReviewJob, root: string, tool
     if (provided) return !report?.hasFixedTable || report.identity && samePair(fixed!, report.identity) ? fixed : undefined;
     if (job.state === 'published' && !report?.identity) return;
     const context = path.join(root, 'sessions', job.request_id);
-    if (!job.context_dir || !samePath(job.context_dir, context)) return;
+    if (!job.context_dir || !await sameReviewPath(job.context_dir, context)) return;
     await plain(context);
     let contextExists = true;
     try { if (!(await lstat(context)).isDirectory()) return; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; contextExists = false; }
     if (!contextExists) return report?.identity; // Only a verified published report survives normal native cleanup.
     const owner = await json(path.join(context, '.merge-reviewer-owned.json'));
-    if (owner.schema !== 'merge-reviewer-session/v2' || !samePath(owner.directory, context) || !samePath(owner.runtime, root) ||
+    if (owner.schema !== 'merge-reviewer-session/v2' || !await sameReviewPath(owner.directory, context) || !await sameReviewPath(owner.runtime, root) ||
         owner.request_id !== job.request_id || !/^[a-f0-9]{32}$/.test(owner.token ?? '')) return;
     const manifestBytes = await plainBytes(path.join(context, 'manifest.json'), 64 * 1024 * 1024), manifest = JSON.parse(manifestBytes.toString('utf8'));
     if (job.evidence_receipt?.schema !== 'MergeReviewEvidenceReceipt/v1' || digest(manifestBytes) !== job.evidence_receipt.manifest_sha256 ||
-        manifest.schema !== 'merge-reviewer-workspace-context/v3' || manifest.request_id !== job.request_id || !samePath(manifest.runtime_root, root) ||
-        !samePath(manifest.context_dir, context) || !samePath(manifest.workspace, job.inputs.workspace) || !Array.isArray(manifest.repositories) ||
+        manifest.schema !== 'merge-reviewer-workspace-context/v3' || manifest.request_id !== job.request_id || !await sameReviewPath(manifest.runtime_root, root) ||
+        !await sameReviewPath(manifest.context_dir, context) || !await sameReviewPath(manifest.workspace, job.inputs.workspace) || !Array.isArray(manifest.repositories) ||
         typeof manifest.selected_repo !== 'string' || job.selected_repo !== undefined && manifest.selected_repo !== job.selected_repo) return;
     const selected = manifest.repositories.filter((repo: any) => repo.id === manifest.selected_repo);
-    if (selected.length !== 1 || selected[0].role !== 'seed' || selected[0].state !== 'captured' || !samePath(selected[0].path, job.inputs.project)) return;
+    if (selected.length !== 1 || selected[0].role !== 'seed' || selected[0].state !== 'captured' || !await sameReviewPath(selected[0].path, job.inputs.project)) return;
     const repo = selected[0], identity = fixedPair(repo.native);
     if (!identity || repo.native.base_input !== job.inputs.base || repo.native.head_input !== job.inputs.head ||
         repo.sources?.base?.ref !== identity.baseSha || repo.sources?.head?.ref !== identity.headSha || report?.identity && !samePair(identity, report.identity)) return;
@@ -251,7 +264,7 @@ export async function readVerifiedReviewPublication(job: ReviewJob, runtime: str
     const report = await realpath(job.report_path);
     const reports = path.join(job.inputs.project, 'review-reports');
     await plain(job.report_path);
-    if (!samePath(path.dirname(report), await realpath(reports))) return;
+    if (!await sameReviewPath(path.dirname(report), await realpath(reports))) return;
     const bytes = await plainBytes(report, 8 * 1024 * 1024), utf8 = bytes.toString('utf8');
     if (!Buffer.from(utf8, 'utf8').equals(bytes)) return;
     // Native Python read_text normalizes line endings before hashing. Only the
@@ -271,7 +284,7 @@ async function ownedRuntime(root: string, tool: ReviewerToolId = 'merge-reviewer
     const definition = DEFINITIONS[tool];
     const marker = await json(path.join(root, definition.marker));
     if (marker.schema !== definition.runtimeSchema || typeof marker.directory !== 'string' ||
-        !samePath(marker.directory, await realpath(root))) throw new Error('審查 runtime 所有權無效。');
+        !await sameReviewPath(marker.directory, await realpath(root))) throw new Error('審查 runtime 所有權無效。');
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -282,13 +295,85 @@ export async function readReviewJob(root: string, id: string, workspace: string,
   tool: ReviewerToolId = 'merge-reviewer'): Promise<ReviewJob> {
   if (!REQUEST_ID.test(id) || !await ownedRuntime(root, tool)) throw new Error('找不到這份本機審查。');
   const job = await json(path.join(root, 'jobs', id + '.json')) as ReviewJob;
-  if (job.schema !== DEFINITIONS[tool].jobSchema || job.request_id !== id || !samePath(job.runtime_root, root) ||
-      !STATES.has(job.state) || !job.inputs || !samePath(job.inputs.workspace, workspace) ||
-      !repositories.some(repo => samePath(repo, job.inputs.project)) ||
+  if (job.schema !== DEFINITIONS[tool].jobSchema || job.request_id !== id || !await sameReviewPath(job.runtime_root, root) ||
+      !STATES.has(job.state) || !job.inputs || !await sameReviewPath(job.inputs.workspace, workspace) ||
+      !(await Promise.all(repositories.map(repo => sameReviewPath(repo, job.inputs.project)))).some(Boolean) ||
       typeof job.updated_at !== 'string' || typeof job.phase !== 'string' ||
-      typeof job.inputs.base !== 'string' || typeof job.inputs.head !== 'string') throw new Error('審查紀錄不屬於目前工作區。');
-  if (job.report_path && !samePath(path.dirname(job.report_path), path.join(job.inputs.project, 'review-reports'))) throw new Error('審查報告路徑無效。');
+      typeof job.inputs.base !== 'string' || typeof job.inputs.head !== 'string' ||
+      job.inputs.no_fetch !== undefined && typeof job.inputs.no_fetch !== 'boolean' ||
+      job.inputs.refresh !== undefined && typeof job.inputs.refresh !== 'boolean') throw new Error('審查紀錄不屬於目前工作區。');
+  if (job.report_path && (typeof job.report_path !== 'string' ||
+      !await sameReviewPath(path.dirname(job.report_path), path.join(job.inputs.project, 'review-reports')))) throw new Error('審查報告路徑無效。');
   return job;
+}
+
+/** Check the saved network mode against the native input receipt and retained context. */
+export async function assertMergeNetworkMode(root: string, job: ReviewJob, launch?: ReviewLaunchRequest, cleanupOnly = false): Promise<void> {
+  const invalid = () => new Error('原審查的資料來源模式紀錄不一致；請保留證據並使用原 helper 檢查。');
+  let proven = !!launch;
+  let inputDiffers = false, contextProven = false;
+  const stable = (value: unknown): string => {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
+    if (typeof value === 'number' && Number.isSafeInteger(value)) return JSON.stringify(value);
+    if (Array.isArray(value)) return '[' + value.map(stable).join(',') + ']';
+    if (value && typeof value === 'object') return '{' + Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([key, item]) => JSON.stringify(key) + ':' + stable(item)).join(',') + '}';
+    throw invalid();
+  };
+  if (job.input_digest !== undefined) {
+    const inputs = Object.entries(job.inputs);
+    if (!/^[a-f0-9]{64}$/.test(job.input_digest) || inputs.some(([, value]) =>
+      value !== null && typeof value !== 'string' && typeof value !== 'boolean')) throw invalid();
+    const ordered = Object.fromEntries(inputs.sort(([first], [second]) => first < second ? -1 : first > second ? 1 : 0));
+    inputDiffers = digest(JSON.stringify(ordered)) !== job.input_digest;
+    // The launch stores the original project spelling while the native job
+    // stores its resolved path after fingerprinting (notably on Windows).
+    if (inputDiffers && launch) {
+      const original = Object.fromEntries(Object.entries({ ...job.inputs, project: launch.project })
+        .sort(([first], [second]) => first < second ? -1 : first > second ? 1 : 0));
+      inputDiffers = digest(JSON.stringify(original)) !== job.input_digest;
+    }
+    if (!inputDiffers) proven = true;
+  }
+  const context = path.join(root, 'sessions', job.request_id);
+  await plain(context);
+  let exists = false;
+  try { const info = await lstat(context); if (!info.isDirectory()) throw invalid(); exists = true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  if (exists) {
+    if (job.context_dir && !await sameReviewPath(job.context_dir, context)) throw invalid();
+    try {
+      const owner = await json(path.join(context, '.merge-reviewer-owned.json'));
+      if (owner.schema !== 'merge-reviewer-session/v2' || typeof owner.directory !== 'string' ||
+          typeof owner.runtime !== 'string' || !await sameReviewPath(owner.directory, context) || !await sameReviewPath(owner.runtime, root) ||
+          owner.request_id !== job.request_id || !/^[a-f0-9]{32}$/.test(owner.token ?? '')) throw invalid();
+      const manifest = await json(path.join(context, 'manifest.json'), 64 * 1024 * 1024);
+      if (!manifest || manifest.schema !== 'merge-reviewer-workspace-context/v3' || manifest.request_id !== job.request_id) throw invalid();
+      if (manifest.dependency_no_fetch !== undefined) {
+        if (typeof manifest.dependency_no_fetch !== 'boolean' || manifest.dependency_no_fetch !== job.inputs.no_fetch) throw invalid();
+        const fields = { review_policy: manifest.review_policy, dependency_candidates: manifest.dependency_candidates,
+          dependency_no_fetch: manifest.dependency_no_fetch };
+        if (typeof owner.review_inputs_sha256 !== 'string' || digest(stable(fields)) !== owner.review_inputs_sha256 ||
+            typeof manifest.workspace !== 'string' || !await sameReviewPath(manifest.workspace, job.inputs.workspace) ||
+            typeof manifest.runtime_root !== 'string' || !await sameReviewPath(manifest.runtime_root, root) ||
+            typeof manifest.context_dir !== 'string' || !await sameReviewPath(manifest.context_dir, context) || !Array.isArray(manifest.repositories)) throw invalid();
+        const selected = manifest.repositories.filter((repo: any) => repo.id === manifest.selected_repo);
+        if (selected.length !== 1 || selected[0].role !== 'seed' || selected[0].state !== 'captured' ||
+            typeof selected[0].path !== 'string' || !await sameReviewPath(selected[0].path, job.inputs.project) ||
+            selected[0].native?.base_input !== job.inputs.base || selected[0].native?.head_input !== job.inputs.head) throw invalid();
+        proven = true;
+        contextProven = true;
+      }
+    } catch (error) {
+      // A published cleanup can have already removed its manifest; native finish
+      // independently checks the retained evidence or exact original helper.
+      if (!cleanupOnly || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  // Native start fingerprints the originally supplied project, then replaces it
+  // with the resolved path. A verified context can prove that normalization.
+  if (inputDiffers && !contextProven && !cleanupOnly) throw invalid();
+  if (!proven && !cleanupOnly) throw new Error('無法確認原審查的資料來源模式；請使用原 helper 恢復，或從表單建立新的審查。');
 }
 /** A local-only read: never starts capture, Git, API refresh, or directory creation. */
 export async function readReviewSessions(root: string, workspace: string, repositories: readonly string[],

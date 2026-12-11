@@ -86,6 +86,8 @@ Wiki 提供閱讀探索、知識維護、BA／SA／SD 與 NotebookLM 匯出。�
 
 Skill 收到完整輸入後，第一個 helper 凍結所選 Repo 的兩個分支及工作區其他 Repo 的當前本機 HEAD，再開始語意審查；提示詞預覽與複製不會開始擷取。本機分支與關聯 Repo HEAD 擷取不連線；明確遠端 base／head 每個 Repo／remote 批次精確 fetch 一次，失敗停止。之後讀取、搜尋及驗證只用固定證據，不再連線。
 
+MergeReviewer 表單可選擇「僅本機」：選擇已存在的本機分支與提交，不執行 Git fetch，提示代理不使用套件上游 Web Search。分支選擇器顯示完整的 `refs/heads/` 名稱，以區分同名遠端；手動輸入遠端分支會在開始前遭拒。此模式仍須可使用 Codex 模型服務。工作台會核對已安裝的 Skill 和 WorkflowKit 是否支援此模式；無法確認時提示更新。續接與重新審查沿用原資料來源模式；若舊紀錄無法確認模式，請使用原 helper 或建立新審查。
+
 每次在所選 Repo 的 `review-reports/` 產生一份繁體中文 Markdown，標題為「合併審查: {Repo}」或「上版檢查: {Repo}」。報告固定依序為「審查結論、問題總攬、問題詳情（工程師參考）、範圍與限制、技術審查紀錄（工程師參考）」；問題先說明影響、操作情境與建議，再列觸發條件、技術原因、影響範圍、工程修正與固定證據。ReleaseReviewer 的新增部署依賴及人工 Checklist 放在範圍與限制，與直接上版阻擋、證據缺口分開。人工確認需核對人、日期與開通／套用後證據，工單申請不算完成。已儲存工作區的 `.code-workspace` 只界定相關 Repo 範圍，不改變報告位置。
 
 **本地 Codebase Wiki** 在 **工作流程 → Skills** 中提供建立／更新、查詢與品質檢查。Group 視窗使用 `GroupRoot/wiki/`，直接開啟單 Repo 時使用 `RepoRoot/wiki/`。在 Group 中選 Repo 只縮小來源範圍。完整單 Repo 更新檢查所選 Repo 的 coverage，局部更新檢查指定範圍。[Wiki 工作流程](wiki-workflows.md)

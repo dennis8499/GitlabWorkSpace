@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ReviewLaunchBinding, ReviewLaunchRequest } from './reviewLaunchProtocol';
 import { installedReviewerIdentity, isReviewerTool, type WorkflowKitRunnerBinding } from './reviewSessionProtocol';
-import { readReviewJob } from './reviewSessions';
+import { readReviewJob, sameReviewPath } from './reviewSessions';
 
 export function reviewRunnerRuntime(nativeRuntime: string): string {
   const root = path.resolve(nativeRuntime);
@@ -20,11 +20,33 @@ async function plainPath(file: string): Promise<void> {
   }
 }
 
+/** Read a prior launch only from its request-owned, non-linked location. */
+export async function readSavedReviewLaunch(nativeRuntime: string, requestId: string): Promise<ReviewLaunchRequest | undefined> {
+  if (!/^[a-f0-9]{32}$/.test(requestId)) throw new Error('審查啟動紀錄無效。');
+  const file = path.join(reviewRunnerRuntime(nativeRuntime), 'launch', requestId + '.json');
+  await plainPath(file);
+  let bytes: Buffer;
+  try { bytes = await readFile(file); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
+  if (bytes.length > 256 * 1024) throw new Error('審查啟動紀錄無效。');
+  const value: unknown = JSON.parse(bytes.toString('utf8'));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('審查啟動紀錄無效。');
+  const request = value as ReviewLaunchRequest;
+  if (request.schema !== 'ReviewLaunchRequest/v1' || request.request_id !== requestId || !isReviewerTool(request.tool) ||
+      ![request.workspace, request.project, request.runtime_root].every(item => typeof item === 'string' && path.isAbsolute(item)) ||
+      typeof request.base !== 'string' || typeof request.head !== 'string' ||
+      request.no_fetch !== undefined && typeof request.no_fetch !== 'boolean' ||
+      request.refresh !== undefined && typeof request.refresh !== 'boolean') throw new Error('審查啟動紀錄無效。');
+  return request;
+}
+
 /** Persist the complete argv input outside the native ownership directory, before dispatch. */
 export async function saveReviewLaunchRequest(request: ReviewLaunchRequest, action: ReviewLaunchBinding['action'] = 'start', reuseExisting = false): Promise<ReviewLaunchBinding> {
   request = { ...request, binding: installedReviewerIdentity(request.binding) };
   if (!/^[a-f0-9]{32}$/.test(request.request_id) || !isReviewerTool(request.tool) || request.binding.tool !== request.tool ||
       (request.tool === 'merge-reviewer' ? request.draft_format !== 'compact' : request.draft_format !== 'v3' || request.no_fetch !== undefined) ||
+      (request.no_fetch !== undefined && typeof request.no_fetch !== 'boolean') ||
+      (request.refresh !== undefined && typeof request.refresh !== 'boolean') ||
       ![request.workspace, request.project, request.runtime_root].every(value => path.isAbsolute(value)) ||
       [request.base, request.head].some(value => !value || /[\r\n\0]/.test(value))) throw new Error('審查啟動輸入無效。');
   const directory = path.join(reviewRunnerRuntime(request.runtime_root), 'launch');
@@ -38,9 +60,22 @@ export async function saveReviewLaunchRequest(request: ReviewLaunchRequest, acti
     const existing = await readFile(file);
     if (!existing.equals(bytes)) {
       const previous = reuseExisting ? JSON.parse(existing.toString('utf8')) as ReviewLaunchRequest : undefined;
-      const identity = (value: ReviewLaunchRequest) => JSON.stringify([value.schema, value.tool, value.request_id, value.workspace,
-        value.project, value.base, value.head, value.runtime_root, value.workspace_file, value.draft_format]);
-      if (!previous || identity(previous) !== identity(request)) throw new Error('同一 request 的啟動輸入已變更；請保留原紀錄並建立新的審查。', { cause: error });
+      const absent = (value: unknown) => value === undefined || value === null;
+      const sameIdentity = async (value: ReviewLaunchRequest) => value.schema === request.schema && value.tool === request.tool &&
+        value.request_id === request.request_id && await sameReviewPath(value.workspace, request.workspace) && await sameReviewPath(value.project, request.project) &&
+        value.base === request.base && value.head === request.head && await sameReviewPath(value.runtime_root, request.runtime_root) &&
+        (absent(value.workspace_file) && absent(request.workspace_file) || await sameReviewPath(value.workspace_file, request.workspace_file)) &&
+        value.draft_format === request.draft_format;
+      if (!previous || previous.no_fetch !== undefined && typeof previous.no_fetch !== 'boolean' ||
+          previous.refresh !== undefined && typeof previous.refresh !== 'boolean' || !await sameIdentity(previous)) {
+        throw new Error('同一 request 的啟動輸入已變更；請保留原紀錄並建立新的審查。', { cause: error });
+      }
+      // Inspection can omit saved start options; a start or an explicitly
+      // supplied option must never silently reuse a different network mode.
+      if ((action === 'start' || request.no_fetch !== undefined) && (previous.no_fetch === true) !== (request.no_fetch === true) ||
+          (action === 'start' || request.refresh !== undefined) && (previous.refresh === true) !== (request.refresh === true)) {
+        throw new Error('同一 request 的啟動輸入已變更；請保留原紀錄並建立新的審查。', { cause: error });
+      }
       if (JSON.stringify(previous.binding) !== JSON.stringify(request.binding)) {
         if (request.tool === 'release-reviewer') throw new Error('請使用原綁定的 Release Reviewer 與 WorkflowKit 套件恢復審查。', { cause: error });
         const job = await readReviewJob(request.runtime_root, request.request_id, request.workspace, [request.project], request.tool);

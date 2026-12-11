@@ -7,21 +7,22 @@ export type PickSkillBranch = Extract<WorkspaceRequest, { type: 'pickSkillBranch
 let sequence = 0;
 
 /** Free-form refs stay editable; the native picker only supplies a current-field suggestion. */
-export function BranchInput({ id, label, value, onInput, repo, revision, field, onPick, disabled, required, placeholder, describedBy }: {
+export function BranchInput({ id, label, value, onInput, repo, revision, field, onPick, disabled, required, placeholder, describedBy, localOnly }: {
   id: string; label: string; value: string; onInput: (value: string) => void;
   repo?: string; revision?: string; field: PickSkillBranch['field']; onPick?: (request: PickSkillBranch) => void;
   disabled?: boolean; required?: boolean; placeholder?: string; describedBy?: string;
+  localOnly?: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const version = useRef(0);
   const pending = useRef<{ request: PickSkillBranch; inputVersion: number; value: string }>();
-  const current = useRef({ repo, revision, field, value, onInput });
-  current.current = { repo, revision, field, value, onInput };
+  const current = useRef({ repo, revision, field, value, onInput, localOnly });
+  current.current = { repo, revision, field, value, onInput, localOnly };
   useEffect(() => {
     const receive = (event: MessageEvent<WorkspaceResponse>): void => {
       const message = event.data, expected = pending.current, latest = current.current;
       if (message?.type !== 'skillBranchSelected' || !expected || message.requestId !== expected.request.requestId
-        || message.repo !== latest.repo || message.revision !== latest.revision || message.field !== latest.field
+        || message.repo !== latest.repo || message.revision !== latest.revision || message.field !== latest.field || !!expected.request.localOnly !== !!latest.localOnly
         || version.current !== expected.inputVersion || latest.value !== expected.value) return;
       pending.current = undefined;
       if (message.branch) { version.current++; latest.onInput(message.branch); }
@@ -32,7 +33,8 @@ export function BranchInput({ id, label, value, onInput, repo, revision, field, 
   }, []);
   const pick = (): void => {
     if (disabled || !repo || !revision || !onPick) return;
-    const request: PickSkillBranch = { type: 'pickSkillBranch', repo, revision, field, requestId: `skill-pick-${Date.now()}-${++sequence}` };
+    const request: PickSkillBranch = { type: 'pickSkillBranch', repo, revision, field, requestId: `skill-pick-${Date.now()}-${++sequence}`,
+      ...(localOnly ? { localOnly: true } : {}) };
     pending.current = { request, inputVersion: version.current, value };
     onPick(request);
   };

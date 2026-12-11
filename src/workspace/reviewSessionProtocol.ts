@@ -7,6 +7,7 @@ export interface WorkflowKitRunnerBinding {
   script_path: string;
   script_sha256: string;
   review_launch_request?: 1;
+  review_launch_no_fetch?: true;
   review_launch_sha256?: string;
   read_only_inspection?: true;
   read_only_manifest_sha256?: true;
@@ -18,6 +19,7 @@ export function workflowKitRunnerIdentity(binding: WorkflowKitRunnerBinding): Wo
   return {
     script_path: binding.script_path, script_sha256: binding.script_sha256,
     ...(binding.review_launch_request !== undefined ? { review_launch_request: binding.review_launch_request } : {}),
+    ...(binding.review_launch_no_fetch !== undefined ? { review_launch_no_fetch: binding.review_launch_no_fetch } : {}),
     ...(binding.review_launch_sha256 !== undefined ? { review_launch_sha256: binding.review_launch_sha256 } : {}),
     ...(binding.read_only_inspection !== undefined ? { read_only_inspection: binding.read_only_inspection } : {}),
     ...(binding.review_launch_tools !== undefined ? { review_launch_tools: binding.review_launch_tools } : {})
@@ -146,6 +148,7 @@ export interface NativeMergeReviewerCapabilities {
     read_only_inspection?: boolean;
     completion_preview?: boolean;
     scope_notes?: boolean;
+    no_fetch?: boolean;
   };
 }
 

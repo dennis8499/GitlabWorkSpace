@@ -532,7 +532,7 @@ function App() {
   const [skillBranches, setSkillBranches] = useState<{ repo: string; revision: string; requestId: string; branches: string[]; status: 'loading' | 'ready' | 'error'; error?: string }>();
   const [reviewSessions, setReviewSessions] = useState<{ revision: string; tool: ReviewerToolId; sessions: ReviewSessionSummary[]; error?: string }>();
   const [reviewerCapabilityRead, setReviewerCapabilityRead] = useState<{ revision: string; tool: ReviewerToolId; requestId: string;
-    status: 'loading' | 'ready' | 'error'; capabilities?: ReviewerCapabilities; error?: string }>();
+    status: 'loading' | 'ready' | 'error'; capabilities?: ReviewerCapabilities; noFetchSupported?: boolean; error?: string }>();
   const reviewerCapabilityReadRef = useRef(reviewerCapabilityRead);
   reviewerCapabilityReadRef.current = reviewerCapabilityRead;
   const branchRequest = useRef<{ repo: string; revision: string; requestId: string; operationId?: string }>();
@@ -689,7 +689,8 @@ function App() {
         if (pending && message.revision === snapshotRef.current?.skillsContext?.revision && message.revision === pending.revision
           && message.tool === pending.tool && message.requestId === pending.requestId) {
           const result = { revision: message.revision, tool: message.tool, requestId: message.requestId,
-            status: message.error ? 'error' as const : 'ready' as const, capabilities: message.capabilities, error: message.error };
+            status: message.error ? 'error' as const : 'ready' as const, capabilities: message.capabilities,
+            noFetchSupported: message.noFetchSupported, error: message.error };
           reviewerCapabilityReadRef.current = result;
           setReviewerCapabilityRead(result);
         }
@@ -1522,6 +1523,8 @@ function App() {
                 ? reviewerCapabilityRead.capabilities : undefined}
               reviewerCapabilitiesStatus={reviewerCapabilityRead && reviewerCapabilityRead.revision === snapshot.skillsContext?.revision && reviewerCapabilityRead.tool === skillsGuide.tool
                 ? reviewerCapabilityRead.status : undefined}
+              reviewerNoFetchSupported={reviewerCapabilityRead && reviewerCapabilityRead.revision === snapshot.skillsContext?.revision && reviewerCapabilityRead.tool === skillsGuide.tool
+                ? reviewerCapabilityRead.noFetchSupported : undefined}
               onLoadReviewSessions={tool => snapshot.skillsContext && post({ type: 'loadReviewSessions', revision: snapshot.skillsContext.revision, tool })}
               onLoadReviewerCapabilities={loadReviewerCapabilities}
               onRunReview={(tool, requestId, action) => snapshot.skillsContext && post({ type: 'openCodexChatDraft', source: { kind: 'review', revision: snapshot.skillsContext.revision, tool, requestId, action } })}

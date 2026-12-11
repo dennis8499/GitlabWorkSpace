@@ -351,7 +351,7 @@ export type WorkspaceRequest = (NotificationRequest
   | { type: 'loadMergeRequestSection'; section: 'diffs' | 'discussions'; projectId: number; iid: number }
   | { type: 'postMergeRequestNote'; projectId: number; iid: number; body: string }
   | { type: 'loadSkillBranches'; repo: string; revision: string; requestId: string }
-  | { type: 'pickSkillBranch'; repo: string; revision: string; requestId: string; field: 'merge-repo.base' | 'merge-repo.head' | 'release-review.base' | 'release-review.head' }
+  | { type: 'pickSkillBranch'; repo: string; revision: string; requestId: string; field: 'merge-repo.base' | 'merge-repo.head' | 'release-review.base' | 'release-review.head'; localOnly?: boolean }
   | { type: 'loadReviewerCapabilities'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'loadReviewSessions'; revision: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'cancelReviewSession'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
@@ -388,7 +388,7 @@ export type WorkspaceResponse =
   | { type: 'skillBranches'; revision: string; repo: string; requestId: string; branches: string[]; error?: string }
   | { type: 'skillBranchSelected'; revision: string; repo: string; requestId: string; field: string; branch?: string }
   | { type: 'reviewerCapabilities'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId;
-      capabilities?: import('./reviewSessionProtocol').ReviewerCapabilities; error?: string }
+      capabilities?: import('./reviewSessionProtocol').ReviewerCapabilities; noFetchSupported?: boolean; error?: string }
   | { type: 'reviewSessions'; revision: string; tool: import('./reviewSessionProtocol').ReviewerToolId; sessions: import('./reviewSessionProtocol').ReviewSessionSummary[]; error?: string }
   | { type: 'openAccountManager'; intent: AccountPanelIntent }
   | { type: 'accountLoginResult'; requestId: string; error?: string; name?: string }
