@@ -39,7 +39,7 @@ npm run test:compatibility
 npm test
 ```
 
-以上命令是按需要選用的入口，不必全部依序執行。`test:quick` 執行零警告 lint、Host 編譯、Webview 型別、現行單元與 Node 發行工具測試，不建置 Webview、不啟動 VS Code 或安裝器。`test:ui` 再加入正式 Dashboard、行為／Cucumber、原生 Host 核心及 Trust，全部成功後才打包與驗證。`test:compatibility` 執行五個固定版本的真實 Host 安裝與全部 Python 整合案例，適合 WorkflowKit、Python 或 reviewer 橋接變更。
+`test:quick` 執行 lint、Host 編譯、Webview 型別、現行單元與 Node 發行工具測試。`test:ui` 另驗證 Dashboard、Cucumber 行為、Host 與 Trust，並檢查封裝。`test:compatibility` 執行現行版本的 Host 安裝和 Python 發行整合案例，適合 WorkflowKit、Python 或 reviewer 橋接變更。
 
 `npm test` 會檢查 Host 版本、編譯 Rust/WASM 與 TypeScript，並各建置一次 Dashboard 和 Issue 測試入口。接著跑 Rust 與 TypeScript 單元測試、Extension Host、Trust、行為及發行流程驗證。成功後產生 VSIX 與校驗檔，並從封裝中驗證 WASM。
 
@@ -49,9 +49,11 @@ Rust 核心在 `rust/core`，Host 與工作台的 WASM 綁定在 `rust/wasm`，Y
 
 發行流程的 Python 測試預設使用兩個獨立程序，可透過 `GITLAB_WORKSPACE_TEST_WORKERS=1` 改為串行（接受 1–16）。每次執行的命令、退出碼、耗時及日誌位置寫入 `.gitlab-workspace-validation/runs/<時間>-<PID>/timings.json`。`GITLAB_WORKSPACE_VALIDATION_DIR` 可指定本次尚未使用的證據目錄。新增發行測試使用 `test/release/*_test.py` 或 `scripts/*.test.mjs`。
 
+現行 WorkflowKit Host 測試查詢 `release-target.json` 指定的版本標籤並核對發布索引的 SHA-256。若已備妥該版本正式發布的 `release.json`、ZIP 與安裝器，可將 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_ASSETS` 設為附件所在目錄。測試仍會透過同一個安裝流程驗證附件摘要。
+
 歷史 WorkflowKit 測試從本庫的固定 Git 提交讀取原始附件，驗證大小及 SHA-256 後才寫入單次測試的暫存目錄。使用淺層複製時，須先補齊錯誤訊息指定的提交及物件。要另跑 1.0.0 與 1.3.x 的安裝、升級及回滾案例，執行 `python -X utf8 -B test/release/workflowkit_131_integration_test.py`。
 
-PR 會由受信任 base commit 的分類器選擇驗證流程。Webview／行為變更使用 `ui`，只有單元測試使用 `quick`，公開文件使用 `package`，其他程式、設定或未知變更使用完整驗證。重新命名會比對新舊路徑。main、版本標籤、手動執行和重用 workflow 沿用完整三組矩陣。Branch protection 可要求穩定的 `Validation gate`。
+PR 會由受信任 base commit 的分類器選擇驗證流程。Webview／行為變更使用 `ui`，只有單元測試使用 `quick`，公開文件使用 `package`，其他程式、設定或未知變更使用完整驗證。重新命名會比對新舊路徑。main、版本標籤、手動執行和重用 workflow 依 `release-target.json` 的 `ci` 設定執行完整驗證。Branch protection 可要求穩定的 `Validation gate`。
 
 Extension Host 每次建立全新的使用者、擴充功能與日誌目錄，移除繼承的 Electron／VS Code 宿主執行環境，並保留明確指定的 `VSCODE_EXECUTABLE_PATH` 與 `VSCODE_TEST_VERSION`。`extension-host.json` 記錄實際執行檔、版本及移除的環境變數名稱；缺少安裝或指定版本不符會在長時間回歸前失敗。
 

@@ -21,10 +21,10 @@ spec.loader.exec_module(ci)
 class ProofTests(unittest.TestCase):
     def setUp(self):
         self.now = ci.utcnow()
-        self.source = {"repository": "owner/MergeReviewer", "sha": "a" * 40,
+        self.source = {"repository": "owner/GitlabWorkSpace", "sha": "a" * 40,
                        "workflow": ".github/workflows/ci.yml", "version": "1.2.3",
                        "matrix": {"windows-py3.14": ["Windows", "3.14"]}, "canonical": "windows-py3.14"}
-        self.run = {"id": 10, "head_sha": self.source["sha"], "head_repository": {"full_name": "owner/MergeReviewer"},
+        self.run = {"id": 10, "head_sha": self.source["sha"], "head_repository": {"full_name": "owner/GitlabWorkSpace"},
                     "path": self.source["workflow"], "created_at": self.now.isoformat(), "event": "push",
                     "head_branch": "main", "status": "completed", "conclusion": "success"}
         self.job = {"name": "Validate [windows-py3.14]", "status": "completed", "conclusion": "success", "run_attempt": 1}
@@ -34,7 +34,7 @@ class ProofTests(unittest.TestCase):
             ci.validate_run(dict(self.run, event=event), self.source)
         for field, value in (("event", "pull_request"), ("head_branch", "feature"), ("head_sha", "b" * 40),
                              ("status", "in_progress"), ("conclusion", "cancelled"), ("path", "other.yml"),
-                             ("head_repository", {"full_name": "attacker/MergeReviewer"})):
+                             ("head_repository", {"full_name": "attacker/GitlabWorkSpace"})):
             with self.subTest(field=field), self.assertRaises(ci.ProofError):
                 ci.validate_run(dict(self.run, **{field: value}), self.source)
 
@@ -59,19 +59,31 @@ class ProofTests(unittest.TestCase):
         retry = dict(self.job, run_attempt=2)
         self.assertEqual(ci.matrix_jobs([dict(self.job, conclusion="failure"), retry], self.source["matrix"])["windows-py3.14"], retry)
 
+    def release_assets(self):
+        names = ci.asset_names(self.source["repository"], self.source["version"])
+        files = {name: b"exact validated release" for name in names
+                 if name != "SHA256SUMS" and not name.endswith(".sha256")}
+        for name in names:
+            if name == "SHA256SUMS":
+                files[name] = "".join(f"{ci.digest(data)}  {key}\n" for key, data in files.items()).encode()
+            elif name.endswith(".sha256"):
+                asset = name.removesuffix(".sha256")
+                files[name] = f"{ci.digest(files[asset])}  {asset}\n".encode()
+        return files
+
     def artifact(self, mutate=None, extra=None):
-        data = b"exact validated release"
-        filename = "merge-reviewer-1.2.3.zip"
+        files = self.release_assets()
         proof = {"schema": ci.SCHEMA, "identity": copy.deepcopy(self.source), "cell": "windows-py3.14",
                  "environment": ["Windows", "3.14"], "run_id": 10, "run_attempt": 1,
                  "event": "push", "ref": "refs/heads/main", "created_at": self.now.isoformat(),
-                 "files": {filename: {"sha256": ci.digest(data), "bytes": len(data)}}}
+                 "files": {name: {"sha256": ci.digest(data), "bytes": len(data)} for name, data in files.items()}}
         if mutate:
             mutate(proof)
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as stream:
             stream.writestr("release-proof.json", json.dumps(proof))
-            stream.writestr(filename, data)
+            for name, data in files.items():
+                stream.writestr(name, data)
             if extra:
                 stream.writestr(extra, b"unexpected")
         raw = buffer.getvalue()
@@ -87,7 +99,7 @@ class ProofTests(unittest.TestCase):
 
     def test_exact_canonical_bytes_and_complete_artifact_inventory(self):
         api, row = self.artifact()
-        self.assertEqual(self.verify(api), {"merge-reviewer-1.2.3.zip": b"exact validated release"})
+        self.assertEqual(self.verify(api), self.release_assets())
         for field, value in (("digest", None), ("expired", True), ("workflow_run", {"id": 9, "head_sha": self.source["sha"]})):
             saved = row[field]
             row[field] = value
@@ -101,7 +113,7 @@ class ProofTests(unittest.TestCase):
     def test_proof_tampering_wrong_dependencies_cell_and_asset_digest_are_rejected(self):
         mutations = [lambda p: p["identity"].update(version="1.2.4"), lambda p: p.update(cell="windows-py3.10"),
                      lambda p: p.update(run_attempt=2), lambda p: p.update(ref="refs/pull/1/merge"),
-                     lambda p: p["files"]["merge-reviewer-1.2.3.zip"].update(sha256="0" * 64)]
+                     lambda p: next(iter(p["files"].values())).update(sha256="0" * 64)]
         for mutate in mutations:
             api, _ = self.artifact(mutate)
             with self.assertRaises(ci.ProofError):
@@ -119,26 +131,23 @@ class ProofTests(unittest.TestCase):
             ci.SafeRedirect().redirect_request(request, None, 302, "", {}, "http://storage.example.com/file")
 
     def test_artifact_downloads_use_json_accept_and_release_assets_use_octet_stream(self):
-        api = ci.GitHub("owner/MergeReviewer", "never-sent")
+        api = ci.GitHub("owner/GitlabWorkSpace", "never-sent")
         cases = [("actions/artifacts/20/zip", "application/vnd.github+json"),
                  ("releases/assets/30", "application/octet-stream"),
-                 ("https://api.github.com/repos/owner/MergeReviewer/releases/assets/30", "application/octet-stream")]
+                 ("https://api.github.com/repos/owner/GitlabWorkSpace/releases/assets/30", "application/octet-stream")]
         for path, accept in cases:
             with self.subTest(path=path), mock.patch.object(api.opener, "open", return_value=io.BytesIO(b"exact binary bytes")) as opened:
                 self.assertEqual(api.request(path, raw=True), b"exact binary bytes")
                 self.assertEqual(opened.call_args.args[0].get_header("Accept"), accept)
 
-    def test_product_specs_keep_required_matrix_and_canonical_versions(self):
-        self.assertEqual([len(ci.SPECS[name]["cells"]) for name in ("GitlabWorkSpace", "MergeReviewer", "ReleaseReviewer", "code-base-llm-wiki")], [1, 2, 2, 2])
-        for name, spec in ci.SPECS.items():
-            self.assertIn(spec["canonical"], spec["cells"])
-        scoped_names = ("GitlabWorkSpace", "MergeReviewer", "ReleaseReviewer", "code-base-llm-wiki")
-        if "WorkflowKit" in ci.SPECS:
-            scoped_names += ("WorkflowKit",)
-        for name in scoped_names:
-            scoped = ci.SPECS[name]
-            self.assertTrue(all(environment[0] == "Windows" for environment in scoped["cells"].values()), name)
-            self.assertTrue(scoped["canonical"].startswith("windows-"), name)
+    def test_local_release_matrix_and_repository_identity(self):
+        repository = "owner/" + ci.PRODUCT
+        _, product_spec = ci.config(repository)
+        self.assertEqual(set(product_spec["cells"]), {'windows-current'})
+        self.assertEqual(product_spec["canonical"], 'windows-current')
+        self.assertTrue(all(environment[0] == "Windows" for environment in product_spec["cells"].values()))
+        with self.assertRaisesRegex(ci.ProofError, "Unsupported repository"):
+            ci.config("owner/unrelated-project")
 
     def test_checksums_cover_exact_asset_inventory_and_bytes(self):
         data = b"archive"
@@ -162,7 +171,7 @@ class ProofTests(unittest.TestCase):
             self.assertEqual(verify.call_args.args[3]["windows-py3.14"]["run_attempt"], 2)
 
     def test_github_pagination_accepts_actual_release_array_and_actions_envelope(self):
-        api = ci.GitHub("owner/MergeReviewer", "never-sent")
+        api = ci.GitHub("owner/GitlabWorkSpace", "never-sent")
         with mock.patch.object(api, "request", return_value=[{"name": "release.zip"}]):
             self.assertEqual(api.pages("releases/123/assets", "assets"), [{"name": "release.zip"}])
             with self.assertRaises(ci.ProofError):
@@ -172,24 +181,21 @@ class ProofTests(unittest.TestCase):
             with self.assertRaises(ci.ProofError):
                 api.pages("releases/123/assets", "assets")
 
-    def test_identity_hashes_committed_bytes_across_lf_and_crlf_checkouts(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "skills/merge-reviewer").mkdir(parents=True)
-            (root / "skills/merge-reviewer/VERSION").write_bytes(b"1.2.3\r\n")
-            (root / "requirements-dev.txt").write_bytes(b"behave>=1.2.6\r\n")
-            with mock.patch.object(ci, "git", side_effect=lambda root, *args: "a" * 40), mock.patch.object(ci, "git_blob", return_value=b"committed LF\n"):
-                windows = ci.identity(root, "owner/MergeReviewer")
-                (root / "requirements-dev.txt").write_bytes(b"behave>=1.2.6\n")
-                (root / "skills/merge-reviewer/VERSION").write_bytes(b"1.2.3\n")
-                linux = ci.identity(root, "owner/MergeReviewer")
-            self.assertEqual(windows, linux)
+    def test_describe_rejects_a_conflicting_committed_release_target(self):
+        root = Path(__file__).resolve().parents[1]
+        target = json.loads((root / "release-target.json").read_text(encoding="utf-8"))
+        blobs = {name: (root / name).read_bytes() for name in ("package.json", "package-lock.json")}
 
-    def test_runtime_provenance_records_selected_tools_without_environment_dump(self):
-        with mock.patch.object(ci, "tool_version", side_effect=lambda root, command: " ".join(command)), mock.patch.object(ci.importlib.metadata, "version", return_value="1.2.3"):
-            details = ci.runtime_details(Path("."), "owner/MergeReviewer")
-        self.assertEqual(details["packages"], {"behave": "1.2.3", "PyYAML": "1.2.3"})
-        self.assertEqual(set(details), {"git", "node", "python", "packages", "fixed_dependencies"})
+        def read_blob(_root, relative):
+            if relative == "release-target.json":
+                return json.dumps(target).encode("utf-8")
+            return blobs.get(relative, b"committed")
+        args = ["describe", "--root", str(root), "--repository", "owner/" + ci.PRODUCT]
+        with mock.patch.object(ci, "git", return_value="a" * 40), mock.patch.object(ci, "git_blob", side_effect=read_blob), \
+                mock.patch("sys.stdout", new=io.StringIO()), mock.patch("sys.stderr", new=io.StringIO()):
+            self.assertEqual(0, ci.main(args))
+            target["ci"]["cell"] = "stale-cell"
+            self.assertEqual(2, ci.main(args))
 
     def test_workspace_runtime_uses_the_actual_external_validation_host_metadata(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -255,9 +261,6 @@ class ProofTests(unittest.TestCase):
         for version in ("01.2.3", "1.2.3-01", "1.2.3-beta..1", "1.2.3+", "v1.2.3", "1.2.3٢"):
             with self.assertRaises(ci.ProofError):
                 ci.validate_version("owner/GitlabWorkSpace", version)
-        for repository in ("MergeReviewer", "ReleaseReviewer", "code-base-llm-wiki"):
-            with self.assertRaises(ci.ProofError):
-                ci.validate_version("owner/" + repository, "1.2.3-beta.1")
 
     def test_build_metadata_asset_names_are_safe_and_checksum_bound(self):
         filename = "gitlab-workspace-1.2.3+sha.7.vsix"
@@ -271,9 +274,9 @@ class ProofTests(unittest.TestCase):
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
-        self.source = {"repository": "owner/MergeReviewer", "sha": "a" * 40, "version": "1.2.3"}
-        self.files = {"merge-reviewer-1.2.3.zip": b"release bytes"}
-        self.release = {"id": 1, "draft": False, "prerelease": False, "html_url": "https://github.com/owner/MergeReviewer/releases/tag/v1.2.3", "upload_url": "https://uploads.github.com/repos/owner/MergeReviewer/releases/1/assets{?name}"}
+        self.source = {"repository": "owner/GitlabWorkSpace", "sha": "a" * 40, "version": "1.2.3"}
+        self.files = {"fixture.zip": b"release bytes"}
+        self.release = {"id": 1, "draft": False, "prerelease": False, "html_url": "https://github.com/owner/GitlabWorkSpace/releases/tag/v1.2.3", "upload_url": "https://uploads.github.com/repos/owner/GitlabWorkSpace/releases/1/assets{?name}"}
         self.assets = [{"id": 2, "name": next(iter(self.files))}]
         self.api = mock.Mock()
         self.api.pages.side_effect = lambda *args: list(self.assets)
@@ -408,35 +411,27 @@ class DesktopProofTests(unittest.TestCase):
 class WorkflowContractTests(unittest.TestCase):
     def test_local_workflow_matches_fixed_matrix_and_guarded_promotion(self):
         root = Path(__file__).resolve().parents[1]
-        # Local source checkouts are named by their repository. CI checks out
-        # into GITHUB_WORKSPACE, whose basename is also the repository name.
-        name = root.name
-        if name not in ci.SPECS:
-            self.skipTest("Standalone helper fixture has no product workflow")
-        spec = ci.SPECS[name]
+        spec = ci.SPECS[ci.PRODUCT]
         text = (root / ".github/workflows" / spec["workflow"]).read_text(encoding="utf-8")
-        if name == "GitlabWorkSpace":
-            target = json.loads((root / "release-target.json").read_text(encoding="utf-8"))
-            cells = [target["ci"]["cell"]]
-            python_minor = target["python"].rsplit(".", 1)[0]
-            self.assertEqual(spec["cells"].get(cells[0]), ["Windows", python_minor])
-            self.assertIn("GLW_DESKTOP_PROOF", text)
-            self.assertNotIn("--fallback-current-run", text)
-            self.assertIn("matrix: ${{ fromJSON(needs.route.outputs.matrix) }}", text)
-            evidence_dir = "${{ runner.temp }}/gitlab-workspace-validation/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.cell }}"
-            self.assertEqual(text.count("GITLAB_WORKSPACE_VALIDATION_DIR: " + evidence_dir), 4)
-            record_step = re.search(r"(?ms)^      - name: Record complete cell and canonical asset provenance\n(.*?)^      - name:", text)
-            self.assertIsNotNone(record_step, "Provenance must receive the actual validation directory")
-            self.assertIn("GITLAB_WORKSPACE_VALIDATION_DIR: " + evidence_dir, record_step[1])
-            self.assertNotIn("GITLAB_WORKSPACE_VALIDATION_DIR: .gitlab-workspace-validation/ci", text)
-            self.assertIn("root = Path(os.environ['GITLAB_WORKSPACE_VALIDATION_DIR'])", text)
-            self.assertIn("summary = os.environ.get('GITHUB_STEP_SUMMARY')", text)
-            self.assertIn("for stage in report.get('stages', []):", text)
-            self.assertIn("if stage.get('exitCode') == 0 or not stage.get('log'):", text)
-            self.assertIn("failed_logs.append(path if path.is_absolute() else root / path)", text)
-            self.assertIn("for path in sorted(root.glob('*.log')):", text)
-        else:
-            cells = re.findall(r"^\s+- cell: (\S+)$", text, flags=re.M)
+        target = json.loads((root / "release-target.json").read_text(encoding="utf-8"))
+        cells = [target["ci"]["cell"]]
+        python_minor = target["python"].rsplit(".", 1)[0]
+        self.assertEqual(spec["cells"].get(cells[0]), ["Windows", python_minor])
+        self.assertIn("GLW_DESKTOP_PROOF", text)
+        self.assertNotIn("--fallback-current-run", text)
+        self.assertIn("matrix: ${{ fromJSON(needs.route.outputs.matrix) }}", text)
+        evidence_dir = "${{ runner.temp }}/gitlab-workspace-validation/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.cell }}"
+        self.assertEqual(text.count("GITLAB_WORKSPACE_VALIDATION_DIR: " + evidence_dir), 4)
+        record_step = re.search(r"(?ms)^      - name: Record complete cell and canonical asset provenance\n(.*?)^      - name:", text)
+        self.assertIsNotNone(record_step, "Provenance must receive the actual validation directory")
+        self.assertIn("GITLAB_WORKSPACE_VALIDATION_DIR: " + evidence_dir, record_step[1])
+        self.assertNotIn("GITLAB_WORKSPACE_VALIDATION_DIR: .gitlab-workspace-validation/ci", text)
+        self.assertIn("root = Path(os.environ['GITLAB_WORKSPACE_VALIDATION_DIR'])", text)
+        self.assertIn("summary = os.environ.get('GITHUB_STEP_SUMMARY')", text)
+        self.assertIn("for stage in report.get('stages', []):", text)
+        self.assertIn("if stage.get('exitCode') == 0 or not stage.get('log'):", text)
+        self.assertIn("failed_logs.append(path if path.is_absolute() else root / path)", text)
+        self.assertIn("for path in sorted(root.glob('*.log')):", text)
         self.assertEqual(set(cells), set(spec["cells"]))
         self.assertEqual(len(cells), len(spec["cells"]))
         for token in ("workflow_dispatch:", "pull_request:", "      - main", "release_ci.py select",
@@ -444,7 +439,7 @@ class WorkflowContractTests(unittest.TestCase):
                       "include-hidden-files: true",
                       "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')"):
             self.assertIn(token, text)
-        self.assertIn("needs: [route, select, build]" if name == "GitlabWorkSpace" else "needs: [select, build]", text)
+        self.assertIn("needs: [route, select, build]", text)
         before_publish, publish = text.split("\n  publish:\n", 1)
         self.assertNotIn("contents: write", before_publish)
         self.assertIn("contents: write", publish)

@@ -1,14 +1,45 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { WorkflowKitReleaseManager } from '../../src/workspace/workflowKitReleases';
+import { parseDescriptor, WORKFLOW_KIT_RELEASES, WorkflowKitReleaseManager } from '../../src/workspace/workflowKitReleases';
 import { WorkflowKitService } from '../../src/workspace/workflowKitService';
 import { WorkspacePanel } from '../../src/workspace/workspacePanel';
 import { readBmadWorkflow } from '../../src/workspace/bmadWorkflow';
 import { buildBmadCommand } from '../../src/workspace/bmadCommand';
 import { OperationLog } from '../../src/logging/operationLog';
+
+async function pinnedReleaseTransport(source: 'github' | 'gitea', pin: { version: string; descriptorSha256: string }): Promise<typeof fetch> {
+  const tag = `v${pin.version}`;
+  const directory = process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_ASSETS;
+  if (!directory) {
+    return async (input, init) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith('/releases')) return fetch(input, init);
+      url.pathname += `/tags/${encodeURIComponent(tag)}`;
+      url.search = '';
+      const response = await fetch(url, { ...init, redirect: 'follow' });
+      return response.ok ? Response.json([await response.json()]) : response;
+    };
+  }
+
+  const metadata = await readFile(path.join(directory, 'release.json'));
+  assert.equal(createHash('sha256').update(metadata).digest('hex'), pin.descriptorSha256);
+  const descriptor = parseDescriptor(JSON.parse(metadata.toString('utf8')));
+  assert.equal(descriptor.version, pin.version);
+  const assets = [{ name: 'release.json', size: metadata.length, sha256: pin.descriptorSha256 }, ...Object.values(descriptor.assets)]
+    .map(({ name, size, sha256 }) => ({ name, size, digest: `sha256:${sha256}`,
+      browser_download_url: `${WORKFLOW_KIT_RELEASES[source]}/download/${tag}/${encodeURIComponent(name)}` }));
+  return async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/releases')) return Response.json([{ tag_name: tag, draft: false, prerelease: false, assets }]);
+    const asset = assets.find(item => item.browser_download_url === url.href);
+    assert.ok(asset, `Unexpected pinned WorkflowKit asset request ${url.href}`);
+    return new Response(Uint8Array.from(await readFile(path.join(directory, asset.name))).buffer);
+  };
+}
 
 suite('Online workflow kit installation', () => {
   test('the shared root setting defaults to the opened folder and supports workspace overrides', async () => {
@@ -74,12 +105,13 @@ suite('Pinned WorkflowKit installation', () => {
       const source = process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_SOURCE ?? 'github';
       assert.ok(source === 'github' || source === 'gitea');
       assert.equal(execFileSync('python', ['--version'], { encoding: 'utf8' }).trim(), 'Python ' + pinned.python);
+      const transport = await pinnedReleaseTransport(source, pinned.workflowKit);
       let online = true, requests = 0;
-      const manager = new WorkflowKitReleaseManager(path.join(temporary, 'storage'), (async (input, init) => {
+      const manager = new WorkflowKitReleaseManager(path.join(temporary, 'storage'), async (input, init) => {
         requests++;
         assert.ok(online, 'offline inspection requested a WorkflowKit network resource');
-        return fetch(input, init);
-      }) as typeof fetch);
+        return transport(input, init);
+      });
       const [selected] = await manager.refresh(source);
       assert.ok(selected, 'the pinned WorkflowKit release is available from ' + source);
       assert.equal(selected.version, pinned.workflowKit.version);

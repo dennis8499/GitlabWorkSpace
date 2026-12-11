@@ -20,7 +20,7 @@ python -X utf8 -B scripts/verify-installed-reviewers.py --vsix dist/gitlab-works
 
 ## 跨 Repo 協調
 
-工作區使用 `Skills/<Repo>` 與 `Extensions/GitlabWorkSpace` 的配置；每個 Repo 保留獨立 Git 歷史與遠端。從工作區根目錄執行：
+聯合發布協調器接受平層的 Repo 目錄，或 `Skills/<Repo>` 與 `Extensions/GitlabWorkSpace` 的配置。以下以分組配置為例：
 
 ```powershell
 python -X utf8 -B Skills/WorkflowKit/scripts/release_manager.py --workspace . plan --version MergeReviewer=X.Y.Z --version WorkflowKit=A.B.C
@@ -29,6 +29,8 @@ python -X utf8 -B Skills/WorkflowKit/scripts/release_manager.py --workspace . re
 ```
 
 先發行有變更的上游，再由 WorkflowKit 整合正式附件。上游更新不會自動要求 Extension 改版；只有 Extension 自身有變更時才單獨指定其版本。跨 Repo 協調器為選用工具。
+
+若計畫包含 Extension，先提交一致的 `package.json`、鎖檔和 `release-target.json` 版本，並在同一候選提交固定所需的 WorkflowKit 版本與狀態檢查工具。協調器在完整 main CI 通過後回報等待桌面驗收。依[桌面驗收流程](release-validation.md)使用該次 CI 的 VSIX，登錄驗收憑證並建立指向候選提交的 tag，然後執行 `resume`。
 
 ## Gitea 備援
 
