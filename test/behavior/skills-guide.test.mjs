@@ -12,6 +12,7 @@ for (const profile of ['group', 'repository']) test(`CommitReviewer ${profile} S
   const revision = `${profile}-revision`, repo = 'C:/工作區 with spaces/service';
   view.document.getElementById('skill-tool-commit-reviewer').click(); await view.tick();
   await view.change('[id="wiki-input-commit-draft.repo"]', repo);
+  await view.change('[id="wiki-input-commit-draft.selfEmails"]', 'alias@example.test', 'input');
   await view.change('[id="wiki-input-commit-draft.issues"]', 'team/service#123', 'input');
   assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
   assert.equal(view.requests.some(request => request.type === 'loadReviewerCapabilities' || request.type === 'loadReviewSessions'), false);
@@ -27,6 +28,35 @@ for (const profile of ['group', 'repository']) test(`CommitReviewer ${profile} S
   assert.equal(launched.source.revision, revision);
   assert.equal(launched.source.inputs['commit-draft.repo'], repo);
   assert.equal(launched.source.inputs['commit-draft.issues'], 'team/service#123');
+});
+
+for (const profile of ['group', 'repository']) test(`CommitReviewer ${profile} session list resumes only eligible evidence`, async t => {
+  const current = snapshot(profile, ['commit-draft', 'mr-precheck']);
+  const repo = current.skillsContext.repositories[0].path;
+  const view = await mount(t, profile, undefined, undefined, current);
+  view.document.getElementById('skill-tool-commit-reviewer').click(); await view.tick();
+  await view.change('[id="wiki-input-commit-draft.repo"]', repo);
+  await view.change('[id="wiki-input-commit-draft.selfEmails"]', 'alias@example.test', 'input');
+  const request = view.requests.findLast(item => item.type === 'loadCommitReviewSessions');
+  assert.ok(request);
+  const common = { rootId: 'a'.repeat(64), snapshotId: 'b'.repeat(64), repository: repo, mode: 'commit',
+    capturedAt: '2026-12-01T10:00:00+08:00', branch: 'feature', headSha: 'c'.repeat(40), inWorkspace: true, aliases: ['alias@example.test'] };
+  const sessions = [
+    { ...common, sessionId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', schema: 'commit-reviewer-facts/v2' },
+    { ...common, sessionId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', schema: 'commit-reviewer-facts/v1' },
+    { ...common, sessionId: 'cccccccc-cccc-cccc-cccc-cccccccccccc', schema: 'commit-reviewer-facts/v2', inWorkspace: false }
+  ];
+  await view.send({ ...request, type: 'commitReviewSessions', sessions });
+  const buttons = [...view.document.querySelectorAll('.commit-review-session button')];
+  assert.deepEqual(buttons.map(button => button.disabled), [false, true, true]);
+  buttons[0].click(); await view.tick();
+  const launched = view.requests.findLast(item => item.type === 'openCodexChatDraft');
+  assert.equal(launched.source.kind, 'commit-review-resume');
+  assert.equal(launched.source.sessionId, sessions[0].sessionId);
+  assert.equal(launched.source.snapshotId, sessions[0].snapshotId);
+  assert.equal(launched.source.repo, repo);
+  assert.equal(launched.source.selfEmails, 'alias@example.test');
+  assert.equal(launched.source.revision, `${profile}-revision`);
 });
 
 test('CommitReviewer on an older kit shows an update action and cannot dispatch', async t => {

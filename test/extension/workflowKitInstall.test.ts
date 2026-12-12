@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import { parseDescriptor, WORKFLOW_KIT_RELEASES, WorkflowKitReleaseManager } from '../../src/workspace/workflowKitReleases';
 import { WorkflowKitService } from '../../src/workspace/workflowKitService';
 import { WorkspacePanel } from '../../src/workspace/workspacePanel';
+import { readInstalledCommitReviewer } from '../../src/workspace/commitReviewer';
 import { readBmadWorkflow } from '../../src/workspace/bmadWorkflow';
 import { buildBmadCommand } from '../../src/workspace/bmadCommand';
 import { OperationLog } from '../../src/logging/operationLog';
@@ -112,11 +113,16 @@ suite('Pinned WorkflowKit installation', () => {
       const packageJSON = JSON.parse(await readFile(path.join(extensionRoot, 'package.json'), 'utf8'));
       const pinned = JSON.parse(await readFile(path.join(extensionRoot, 'release-target.json'), 'utf8'));
       const candidateSha = process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_DESCRIPTOR_SHA256;
+      const candidateVersion = process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_VERSION;
       if (candidateSha) {
         assert.ok(process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_ASSETS, 'candidate descriptor requires isolated local assets');
         assert.match(candidateSha, /^[a-f0-9]{64}$/);
       }
-      const pinnedKit = candidateSha ? { ...pinned.workflowKit, descriptorSha256: candidateSha } : pinned.workflowKit;
+      if (candidateVersion) {
+        assert.ok(candidateSha, 'candidate version requires isolated, checksum-pinned local assets');
+        assert.match(candidateVersion, /^\d+\.\d+\.\d+$/);
+      }
+      const pinnedKit = candidateSha ? { ...pinned.workflowKit, version: candidateVersion ?? pinned.workflowKit.version, descriptorSha256: candidateSha } : pinned.workflowKit;
       const source = process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_SOURCE ?? 'github';
       assert.ok(source === 'github' || source === 'gitea');
       assert.equal(execFileSync('python', ['--version'], { encoding: 'utf8' }).trim(), 'Python ' + pinned.python);
@@ -214,6 +220,12 @@ suite('Pinned WorkflowKit installation', () => {
       await host.refreshWorkflowKit(false);
       const skills = host.getSkillsContext();
       assert.equal(skills.root, root); assert.equal(skills.installed.status, 'installed');
+      if (candidateVersion === '1.15.0') {
+        assert.ok(skills.availableFeatures.includes('commit-draft'));
+        assert.ok(skills.availableFeatures.includes('mr-precheck'));
+        const binding = await readInstalledCommitReviewer(root, await host.workflowKit.verifyInstallation(root));
+        assert.equal(binding.version, '0.2.0');
+      }
       for (const profile of externalProfiles) {
         const external = path.join(temporary, `外部 ${profile}`); await mkdir(external);
         if (profile === 'repository') execFileSync('git', ['init', '--quiet', external]);

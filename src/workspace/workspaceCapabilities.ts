@@ -25,7 +25,7 @@ const localProjectActions = new Set([
   'gitPickRepository', 'gitPickBranch', 'gitPickRemote',
   'refreshWorkflowKit', 'checkWorkflowKitReleases', 'setWorkflowKitSource', 'installWorkflowKit',
   'loadSkillBranches', 'copySkillGuidePrompt', 'loadReviewerCapabilities',
-  'loadReviewSessions', 'cancelReviewSession', 'copyReviewRefresh', 'copyReviewResume', 'openReviewReport',
+  'loadReviewSessions', 'loadCommitReviewSessions', 'cancelReviewSession', 'copyReviewRefresh', 'copyReviewResume', 'openReviewReport',
   'refreshBmad', 'copyBmadCommand', 'openBmadTerminal', 'openBmadArtifact',
 ]);
 

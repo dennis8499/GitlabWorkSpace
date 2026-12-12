@@ -1,5 +1,7 @@
 import { prepareWebviewHtml } from '../webviewSecurity';
 import { commitReviewRuntime, readInstalledCommitReviewer } from './commitReviewer';
+import { commitReviewWorkspace, listCommitReviewSessions as readCommitReviewSessions, resolveCommitReviewSession } from './commitReviewSessions';
+import { buildCommitResumePrompt } from '../webview/commitGuideData';
 import { readMergeNoFetchSupport, readReviewerCapabilities } from './reviewerCapabilities';
 import * as vscode from 'vscode';
 import { assertWorkspaceAction, getWorkspaceCapabilities } from './workspaceCapabilities';
@@ -26,7 +28,7 @@ import type { IssuePanels } from '../issues/issuePanel';
 import { cloneProjects, createScopedGitEnvironment, prepareOperationLayout, projectRemoteIdentity, projectRemoteMatches, syncLocalDefaultBranches } from '../git/cloneService';
 import { resolveLocalRepositoryLayout } from './localRepositoryLayout';
 import { groupRepositoryPath, inspectWorkflowKitInstallRoot, localRepositoryStateAsync, resolveWorkflowKitInstallRoot, sameLocalPath, type WorkspaceRootResolution } from './workspacePaths';
-import { resolveBaPythonRuntime, resolvePythonRuntime, withPythonRuntimeScope } from './pythonRuntime';
+import { resolveBaPythonRuntime, resolvePythonExecutable, resolvePythonRuntime, withPythonRuntimeScope } from './pythonRuntime';
 import { workflowKitFailure } from './workflowKitResult';
 import type { BmadWorkflowController } from './bmadWorkflowController';
 import { bmadStatusRequest, buildBmadCommand } from './bmadCommand';
@@ -2028,6 +2030,7 @@ export class WorkspacePanel implements vscode.Disposable {
       case 'openWorkflowKitDownload': await this.openWorkflowKitDownload(request.source); break;
       case 'copySkillGuidePrompt': await this.copySkillGuidePrompt(request); break;
       case 'loadReviewSessions': await this.loadReviewSessions(request.revision, request.tool, request.requestId); break;
+      case 'loadCommitReviewSessions': await this.loadCommitReviewSessions(request); break;
       case 'cancelReviewSession': await this.controlReviewSession(request, 'cancel'); break;
       case 'copyReviewRefresh': await this.controlReviewSession(request, 'refresh'); break;
       case 'copyReviewResume': await this.controlReviewSession(request, 'resume'); break;
@@ -2935,7 +2938,7 @@ export class WorkspacePanel implements vscode.Disposable {
     const check = () => {
       checkAccess();
       if (this.disposed || !vscode.workspace.isTrusted) throw new Error('工作區已關閉或信任狀態已變更。');
-      if ((source.kind === 'skill' || source.kind === 'review') && source.revision !== this.getSkillsContext().revision) {
+      if ((source.kind === 'skill' || source.kind === 'review' || source.kind === 'commit-review-resume') && source.revision !== this.getSkillsContext().revision) {
         throw new Error('工作區或 Skills 狀態已變更，請重新確認。');
       }
     };
@@ -3003,7 +3006,8 @@ export class WorkspacePanel implements vscode.Disposable {
       ].filter(Boolean).join('\n\n');
     }
     const prepared = source.kind === 'review' ? await this.prepareNativeReviewCli(source)
-      : await this.prepareSkillGuideTask(source, undefined, undefined, true);
+      : source.kind === 'commit-review-resume' ? await this.prepareCommitReviewResume(source)
+        : await this.prepareSkillGuideTask(source, undefined, undefined, true);
     await prepared.verifyHandoff?.();
     return `請以專案根目錄 ${JSON.stringify(prepared.root)} 為準，先讀取已安裝的 ${JSON.stringify(prepared.skill.path)}。\n\n${prepared.prompt}`;
   }
@@ -3257,6 +3261,8 @@ export class WorkspacePanel implements vscode.Disposable {
           prepared = await this.prepareBmadCli(source.request, selection.executable, check);
         } else if (source.kind === 'review') {
           prepared = await this.prepareNativeReviewCli(source);
+        } else if (source.kind === 'commit-review-resume') {
+          prepared = await this.prepareCommitReviewResume(source);
         } else throw new Error('不支援此 Codex CLI 工作。');
       });
       const run = prepared;
@@ -3667,6 +3673,49 @@ export class WorkspacePanel implements vscode.Disposable {
     return spec;
   }
 
+  private async loadCommitReviewSessions(request: Extract<WorkspaceRequest, { type: 'loadCommitReviewSessions' }>): Promise<void> {
+    const skills = this.getSkillsContext();
+    if (request.revision !== skills.revision) return;
+    try {
+      const selected = resolveReviewerRepository(request.repo, skills.reviewerRepositories ?? []);
+      if (!selected) throw new Error('請從目前 VS Code 工作區選擇本機 Repo。');
+      const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+      const sessions = await readCommitReviewSessions(selected.path, folders, skills.workspaceRoot ?? skills.root);
+      if (!this.disposed && request.revision === this.getSkillsContext().revision) {
+        this.post({ type: 'commitReviewSessions', revision: request.revision, repo: request.repo, requestId: request.requestId, sessions });
+      }
+    } catch (error) {
+      if (!this.disposed && request.revision === this.getSkillsContext().revision) {
+        this.post({ type: 'commitReviewSessions', revision: request.revision, repo: request.repo, requestId: request.requestId, sessions: [], error: readableError(error) });
+      }
+    }
+  }
+
+  private async prepareCommitReviewResume(source: Extract<CodexCliSource, { kind: 'commit-review-resume' }>): Promise<WorkflowCliPreparation> {
+    const skills = this.getSkillsContext();
+    if (source.revision !== skills.revision || !skills.root) throw new Error('工作區或 Skills 環境已變更，請重新整理紀錄。');
+    const selected = resolveReviewerRepository(source.repo, skills.reviewerRepositories ?? []);
+    if (!selected) throw new Error('所選 Repo 已不在目前工作區。');
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+    const installation = await this.workflowKit.verifyInstallation(skills.root);
+    const binding = await readInstalledCommitReviewer(skills.root, installation);
+    const session = await resolveCommitReviewSession(selected.path, folders, skills.workspaceRoot ?? skills.root, source);
+    const python = await resolvePythonExecutable(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'));
+    const context = { root: skills.root, repositories: skills.reviewerRepositories ?? [], commitPython: python,
+      commitHelperPath: binding.helper, workflowKitRunner: binding.workflowKitRunner };
+    const spec = await this.workflowCliSpec('接續 CommitReviewer', skills.root, 'commit-reviewer',
+      buildCommitResumePrompt(context, session.runtime, session.summary.aliases!), [path.dirname(session.runtime)]);
+    spec.writableRoots[0] = selected.path;
+    spec.executionRoot = selected.path;
+    spec.verifyHandoff = async () => {
+      if (source.revision !== this.getSkillsContext().revision) throw new Error('工作區或 Skills 環境已變更，請重新整理紀錄。');
+      await this.workflowKit.assertInstallationCurrent(installation.marker, 'commit-reviewer');
+      const currentFolders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+      await resolveCommitReviewSession(selected.path, currentFolders, skills.workspaceRoot ?? skills.root, source);
+    };
+    return spec;
+  }
+
   private async prepareSkillGuideTask(request: { featureId: string; inputs: Record<string, string>; revision: string }, requestId?: string,
     managedRepository?: { name: string; path: string; workspaceFile?: string }, promptOnly = false,
     statusProof?: WorkflowKitStatusProof): Promise<WorkflowCliPreparation> {
@@ -3710,20 +3759,29 @@ export class WorkspacePanel implements vscode.Disposable {
       throw new Error('WorkflowKit 安裝版本已變更，請重新整理工作流程。');
     }
     if (card.tool === 'commit-reviewer') {
-      if (!selectedRepository || current.workspaceRootAmbiguous) throw new Error('請選擇明確的工作區及本機 Repo。');
+      if (!selectedRepository) throw new Error('請選擇明確的工作區及本機 Repo。');
       const binding = await readInstalledCommitReviewer(current.root, installation);
-      const runtime = commitReviewRuntime(current.workspaceRoot ?? current.root);
+      const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+      const workspace = await commitReviewWorkspace(selectedRepository.path, folders);
+      const runtime = commitReviewRuntime(workspace);
+      const python = await resolvePythonExecutable(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'));
       if (this.getSkillsContext().revision !== current.revision) throw new Error('工作區或 Skills 安裝狀態已變更，請重新確認表單。');
       const inputs = { ...request.inputs, [`${card.id}.repo`]: selectedRepository.path };
-      const context = { root: current.root, workspaceRoot: current.workspaceRoot ?? current.root, repositories,
+      const context = { root: current.root, workspaceRoot: workspace, repositories,
         workflowKitVersion: current.installed.version, workflowKitRunner: binding.workflowKitRunner,
-        commitRuntimeRoot: runtime, commitHelperPath: binding.helper };
+        commitRuntimeRoot: runtime, commitHelperPath: binding.helper, commitPython: python };
       const spec = await this.workflowCliSpec(card.title, current.root, card.tool,
         `${buildSkillGuideContext(card, context)}\n\n${buildSkillGuidePrompt(card, inputs, context)}`,
         [path.dirname(runtime)]);
       spec.writableRoots[0] = selectedRepository.path;
       spec.executionRoot = selectedRepository.path;
-      spec.verifyHandoff = verifyHandoff;
+      spec.verifyHandoff = async () => {
+        await verifyHandoff();
+        const currentFolders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+        if (!sameLocalPath(await commitReviewWorkspace(selectedRepository.path, currentFolders), workspace)) {
+          throw new Error('工作區資料夾已變更，請重新選擇 Repo。');
+        }
+      };
       return spec;
     }
     const reviewerBinding = isReviewerTool(card.tool) ? await readInstalledReviewerBinding(current.root, card.tool, installation) : undefined;

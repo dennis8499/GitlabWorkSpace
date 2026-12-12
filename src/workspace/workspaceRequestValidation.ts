@@ -132,6 +132,7 @@ const codexSourceSchemas: Record<string, Shape> = {
   skill: { featureId: identity, inputs: dictionary(text, 100), revision: key },
   bmad: { request: object({ ...bmad, command: one('task', 'skill', 'entry') }) },
   review: { ...review, action: one('resume', 'refresh') },
+  'commit-review-resume': { revision: key, repo: path, rootId: identity, sessionId: identity, snapshotId: identity, selfEmails: optional(text) },
   'merge-request': { ...projectMr, reviewerTool: tool, expectedScope: optional(key) }
 };
 const codexCliSource = variant(codexSourceSchemas, {}, 'kind');
@@ -173,6 +174,7 @@ export const workspaceRequestSchemas = {
   loadSkillBranches: { repo: path, revision: key, requestId: identity },
   pickSkillBranch: { repo: path, revision: key, requestId: identity, field: one('merge-repo.base', 'merge-repo.head', 'release-review.base', 'release-review.head'), localOnly: optional(boolean) },
   loadReviewerCapabilities: review, loadReviewSessions: { revision: key, tool, requestId: optional(identity) },
+  loadCommitReviewSessions: { revision: key, repo: path, requestId: identity },
   cancelReviewSession: review, copyReviewRefresh: review, copyReviewResume: review, openReviewReport: review,
   replyMergeRequest: { ...projectMr, discussionId: key, body: string(1_100_000, 1) }, approveMergeRequest: { ...projectMr, sha: string(64, 40) }, mergeMergeRequest: { ...projectMr, sha: string(64, 40) },
   setWorkflowKitSource: { source }, openWorkflowKitDownload: { source }, refreshWorkflowKit: {}, checkWorkflowKitReleases: { source },

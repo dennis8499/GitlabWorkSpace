@@ -119,6 +119,23 @@ async function discoverPythonRuntime(configuredPath: string, platform: NodeJS.Pl
   throw new Error('需要 Python 3.11+ 才能安裝工具 Release。請確認 gitlabWorkspace.pythonPath，並確認 Windows 已安裝 Python 或 Python launcher。');
 }
 
+/** Resolve launchers such as py -3 to the interpreter the Chat should execute. */
+export async function resolvePythonExecutable(configuredPath: string): Promise<PythonCommand> {
+  const runtime = await resolvePythonRuntime(configuredPath);
+  try {
+    const result = await execFileAsync(runtime.executable, [...runtime.args, '-X', 'utf8', '-I', '-B', '-c',
+      'import json, sys; print(json.dumps([sys.executable, sys.version_info[:2]]))'],
+    { env: runtime.env, encoding: 'utf8', timeout: 10_000, windowsHide: true });
+    const value: unknown = JSON.parse(result.stdout);
+    if (!Array.isArray(value) || typeof value[0] !== 'string' || !path.isAbsolute(value[0]) ||
+        !Array.isArray(value[1]) || !Number.isInteger(value[1][0]) || !Number.isInteger(value[1][1]) ||
+        value[1][0] < 3 || value[1][0] === 3 && value[1][1] < 11 || !(await stat(value[0])).isFile()) throw new Error();
+    return { executable: value[0], args: [] };
+  } catch {
+    throw new Error('無法解析 Python 3.11+ 的實際執行檔；請檢查 gitlabWorkspace.pythonPath。');
+  }
+}
+
 /** Choose a concrete interpreter before any process is started with the source as its working directory. */
 export async function resolveBaPythonRuntime(configuredPath: string, root: string, trustedCwd: string): Promise<PythonRuntime> {
   const resolved = new Map<string, string>();

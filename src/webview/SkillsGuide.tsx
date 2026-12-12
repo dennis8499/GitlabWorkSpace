@@ -12,6 +12,7 @@ import { reportLocalFeedback } from './notificationFeedback';
 import { BranchInput, type BranchReadStatus, type PickSkillBranch } from './BranchInput';
 import { ReviewSessions } from './ReviewSessions';
 import { supportsPrivateRefCleanup, type ReviewerToolId, type ReviewSessionSummary } from '../workspace/reviewSessionProtocol';
+import type { CommitReviewSessionSummary } from '../workspace/commitReviewerProtocol';
 const fallbackActions = createActionController(() => {});
 import { buildSkillGuideContext, canCopySkillPrompt, getSkillGuideCard, skillGuideTools,
   getSkillGuideCards, getSkillGuideFields, MERGE_NETWORK_LOCAL, type SkillGuideContext, type SkillGuideState, type SkillGuideToolId } from './skillsGuideData';
@@ -27,7 +28,8 @@ const wikiGroups = [
 export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, onCopy, onRun, onRunReview, onOpenSettings, kitInstalled, skillsContext,
   reviewerRepositories, onPickBranch, operationScope,
   reviewSessions = [], reviewSessionsTool, reviewSessionsError, onLoadReviewSessions, onLoadReviewProgress, reviewerCapabilitiesStatus, reviewerNoFetchSupported,
-  onLoadReviewerCapabilities, onCancelReview, onCopyReviewRefresh, onCopyReviewResume, onOpenReviewReport, ...context }: SkillGuideContext & {
+  onLoadReviewerCapabilities, onCancelReview, onCopyReviewRefresh, onCopyReviewResume, onOpenReviewReport,
+  commitReviewSessions = [], commitReviewSessionsRepo, commitReviewSessionsError, onLoadCommitReviewSessions, onRunCommitReview, ...context }: SkillGuideContext & {
   skillsContext?: SkillsContext;
   state: SkillGuideState;
   onChange: (update: (current: SkillGuideState) => SkillGuideState, input?: { key: string; value: string }) => void;
@@ -53,6 +55,11 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
   onCopyReviewRefresh?: (tool: ReviewerToolId, id: string) => void;
   onCopyReviewResume?: (tool: ReviewerToolId, id: string) => void;
   onOpenReviewReport?: (tool: ReviewerToolId, id: string) => void;
+  commitReviewSessions?: CommitReviewSessionSummary[];
+  commitReviewSessionsRepo?: string;
+  commitReviewSessionsError?: string;
+  onLoadCommitReviewSessions?: (repo: string) => void;
+  onRunCommitReview?: (session: CommitReviewSessionSummary) => void;
   reviewerCapabilitiesStatus?: 'loading' | 'ready' | 'error';
   reviewerNoFetchSupported?: boolean;
   onLoadReviewerCapabilities?: (tool: ReviewerToolId) => void;
@@ -87,6 +94,9 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
   useEffect(() => {
     if (tool === 'merge-reviewer' || tool === 'release-reviewer') onLoadReviewerCapabilities?.(tool);
   }, [tool, skillsContext?.revision, operationScope]);
+  useEffect(() => {
+    if (tool === 'commit-reviewer' && repo) onLoadCommitReviewSessions?.(repo);
+  }, [tool, repo, skillsContext?.revision]);
   let prompt = '', promptError = '';
   const modelRouting = false;
   const promptContext = repositoryTool ? { ...context, repositories, modelRouting } : context;
@@ -201,6 +211,21 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
           <p class="skills-next-step">在 Codex Chat 核對草稿後自行送出。</p>
         <OperationFeedback resourceKey={`skill:${card.id}`} scopeRevision={operationScope} />
         <OperationFeedback resourceKey="skills" scopeRevision={operationScope} />
+        {tool === 'commit-reviewer' && repo && onLoadCommitReviewSessions && <section class="commit-review-sessions" aria-label="CommitReviewer 審查紀錄">
+          <div class="commit-review-sessions-header"><h3>本機審查紀錄</h3><button type="button" class="secondary" onClick={() => onLoadCommitReviewSessions(repo)}>重新整理</button></div>
+          {commitReviewSessionsRepo === repo && commitReviewSessionsError && <p role="status">{commitReviewSessionsError}</p>}
+          {commitReviewSessionsRepo === repo && !commitReviewSessionsError && !commitReviewSessions.length && <p class="subtle">目前沒有可讀取的審查紀錄。</p>}
+          {commitReviewSessionsRepo === repo && commitReviewSessions.map(session => <article class="commit-review-session" key={`${session.rootId}:${session.sessionId}`}>
+            <div><strong>{session.mode === 'commit' ? 'Commit 草稿' : 'MR 前檢查'}</strong> · {new Date(session.capturedAt).toLocaleString()}</div>
+            <div class="subtle">分支：{session.branch ?? 'detached HEAD'} · HEAD：{session.headSha ?? '尚無 Commit'} · 尚未重查</div>
+            {session.aliases && <div class="subtle">原明示本人別名：{session.aliases.length ? session.aliases.join('、') : '無'}</div>}
+            {session.schema === 'commit-reviewer-facts/v1' && <p class="subtle">舊紀錄缺少身分證據，請重新檢查。</p>}
+            {session.schema === 'commit-reviewer-facts/v2' && !session.aliases && <p class="subtle">紀錄缺少身分證據，請重新檢查。</p>}
+            {!session.inWorkspace && <p class="subtle">請將原證據目錄加入 VS Code 工作區後續跑。</p>}
+            <button type="button" class="secondary" disabled={!available || !session.inWorkspace || session.schema !== 'commit-reviewer-facts/v2' || !session.aliases || !onRunCommitReview}
+              onClick={() => onRunCommitReview?.(session)}>在 Codex Chat 續跑</button>
+          </article>)}
+        </section>}
         {(tool === 'merge-reviewer' || tool === 'release-reviewer') && onLoadReviewSessions && <ReviewSessions tool={tool}
           sessions={reviewSessionsTool === tool ? reviewSessions.filter(item => item.tool === tool) : []}
           privateRefCleanupRetry={supportsPrivateRefCleanup(context.reviewerCapabilities)}

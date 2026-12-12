@@ -8,6 +8,7 @@ import { commitReviewRuntime, readInstalledCommitReviewer } from '../../src/work
 import { canCopySkillPrompt, getSkillGuideCard, restoreSkillGuideState } from '../../src/webview/skillsGuideData';
 import { buildSkillGuidePrompt } from '../../src/workspace/skillGuideCommands';
 import { isWorkspaceRequest } from '../../src/workspace/workspaceRequestValidation';
+import { COMMIT_IDENTITY_CAPABILITY } from '../../src/workspace/commitReviewerProtocol';
 
 const repo = 'C:/工作區 with spaces/service';
 const context = { root: 'C:/工作區 with spaces', workspaceRoot: 'C:/工作區 with spaces', repositories: [{ name: 'service', path: repo }] };
@@ -29,7 +30,7 @@ test('CommitReviewer cards keep native mode inputs, data argv and current model 
     assert.match(prompt, /confirmations 記錄該項 ID、確認人及理由/);
     assert.doesNotMatch(prompt, /review_session\.py|\$model-routing|Luna/);
     assert.throws(() => buildSkillGuidePrompt(card, inputs, { ...context, repositories: [] }), /唯一/);
-    assert.throws(() => buildSkillGuidePrompt(card, inputs, { ...context, workspaceRootAmbiguous: true }), /工作區根目錄/);
+    assert.match(buildSkillGuidePrompt(card, inputs, { ...context, workspaceRootAmbiguous: true }), /\.commit-reviewer-runtime/);
     assert.equal(canCopySkillPrompt(card, { ...inputs, [`${feature}.effort`]: 'max' }), false);
   }
 });
@@ -44,11 +45,37 @@ test('draft references, alias lists and MR branch input reject incomplete or ret
     assert.equal(canCopySkillPrompt(mr, { 'mr-precheck.repo': repo, 'mr-precheck.target': target }), false);
   }
   assert.equal(canCopySkillPrompt(mr, { 'mr-precheck.repo': repo, 'mr-precheck.remote': '--all' }), false);
+  for (const remote of ['_upstream', '上游', 'team/upstream']) {
+    assert.equal(canCopySkillPrompt(mr, { 'mr-precheck.repo': repo, 'mr-precheck.remote': remote }), true);
+  }
   const state = restoreSkillGuideState({ tool: 'commit-reviewer', selections: { 'commit-reviewer': 'mr-precheck' },
     inputs: { 'mr-precheck.repo': repo, 'mr-precheck.remote': 'origin', 'mr-precheck.target': 'release/1.0' } });
   assert.equal(state.tool, 'commit-reviewer');
   assert.equal(state.inputs['mr-precheck.target'], 'release/1.0');
   assert.equal(canCopySkillPrompt(mr, state.inputs), true);
+});
+
+test('the selected Python executable is used for the runner and native helper', () => {
+  const card = getSkillGuideCard('commit-reviewer', 'commit-draft');
+  const inputs = { 'commit-draft.repo': repo, 'commit-draft.issues': '#123' };
+  const executable = 'C:/Python 3.14/python.exe';
+  const prompt = buildSkillGuidePrompt(card, inputs, { ...context, commitPython: { executable, args: [] },
+    workflowKitRunner: { script_path: 'C:/kit/run.py', script_sha256: 'a'.repeat(64) } });
+  for (const label of ['inspect argv：', 'report argv：']) {
+    const args = JSON.parse(prompt.split('\n').find(line => line.startsWith(label))!.slice(label.length));
+    assert.equal(args[0], executable);
+    assert.equal(args[args.indexOf('--') + 1], executable);
+  }
+});
+
+test('email aliases beginning with a hyphen stay one argument in inspect and report', () => {
+  const card = getSkillGuideCard('commit-reviewer', 'commit-draft');
+  const prompt = buildSkillGuidePrompt(card, { 'commit-draft.repo': repo, 'commit-draft.issues': '#123',
+    'commit-draft.selfEmails': '-alice@example.com' }, context);
+  for (const label of ['inspect argv：', 'report argv：']) {
+    const args = JSON.parse(prompt.split('\n').find(line => line.startsWith(label))!.slice(label.length));
+    assert.ok(args.includes('--self-email=-alice@example.com'));
+  }
 });
 
 test('CommitReviewer uses the Workflow Skill CLI request and rejects retired Git and Issue shortcuts', () => {
@@ -88,6 +115,8 @@ test('installed native CLI binding checks required payload bytes and old capabil
   const marker = path.join(root, '.gitlab-workspace/tool-manifests/workflow-kit.json');
   await mkdir(path.dirname(marker), { recursive: true });
   await writeFile(marker, JSON.stringify({ version: '1.5.0', files, capabilities: ['commit-draft', 'mr-precheck'] }));
+  await assert.rejects(readInstalledCommitReviewer(root), /更新 Skills/);
+  await writeFile(marker, JSON.stringify({ version: '1.15.0', files, capabilities: ['commit-draft', 'mr-precheck', COMMIT_IDENTITY_CAPABILITY] }));
   const binding = await readInstalledCommitReviewer(root);
   assert.equal(binding.version, '0.1.0');
   assert.equal(binding.helper, path.join(root, prefix, 'scripts/commit_review.py'));

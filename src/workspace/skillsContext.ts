@@ -1,6 +1,7 @@
 import type { GroupWorkspaceMatch } from './workspaceEnvironmentProtocol';
 import type { InstalledWorkflowKitState, SkillsContext } from './workspaceProtocol';
 import { workflowKitCapabilityAvailable, workflowKitInterfaceCompatible, workflowKitInstallationVerified } from './workflowKitCompatibility';
+import { COMMIT_IDENTITY_CAPABILITY } from './commitReviewerProtocol';
 
 export function resolveSkillsContext(input: {
   match: GroupWorkspaceMatch;
@@ -16,7 +17,8 @@ export function resolveSkillsContext(input: {
   const compatible = workflowKitInterfaceCompatible(installed) && installed.profile === mode;
   const verified = workflowKitInstallationVerified(installed);
   const availableFeatures = root && compatible && verified
-    ? [...new Set(installed.capabilities ?? [])].filter(capability => workflowKitCapabilityAvailable(installed, capability, mode)) : [];
+    ? [...new Set(installed.capabilities ?? [])].filter(capability => workflowKitCapabilityAvailable(installed, capability, mode) &&
+      (!['commit-draft', 'mr-precheck'].includes(capability) || installed.capabilities?.includes(COMMIT_IDENTITY_CAPABILITY))) : [];
   const reason = mode === 'unavailable' ? match.reason ?? '請選擇目前 VS Code 專案資料夾。'
     : installed.profile && installed.profile !== mode ? '安裝的 Skills 流程與目前專案不同，請安裝對應流程。'
     : installed.version && !compatible ? '目前工作流程包的整合介面尚未受此工作台支援，部分功能暫不可用。'

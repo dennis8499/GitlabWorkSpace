@@ -354,6 +354,7 @@ export type WorkspaceRequest = (NotificationRequest
   | { type: 'pickSkillBranch'; repo: string; revision: string; requestId: string; field: 'merge-repo.base' | 'merge-repo.head' | 'release-review.base' | 'release-review.head'; localOnly?: boolean }
   | { type: 'loadReviewerCapabilities'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'loadReviewSessions'; revision: string; tool: import('./reviewSessionProtocol').ReviewerToolId; requestId?: string }
+  | { type: 'loadCommitReviewSessions'; revision: string; repo: string; requestId: string }
   | { type: 'cancelReviewSession'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'copyReviewRefresh'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'copyReviewResume'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
@@ -390,6 +391,7 @@ export type WorkspaceResponse =
   | { type: 'reviewerCapabilities'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId;
       capabilities?: import('./reviewSessionProtocol').ReviewerCapabilities; noFetchSupported?: boolean; error?: string }
   | { type: 'reviewSessions'; revision: string; tool: import('./reviewSessionProtocol').ReviewerToolId; sessions: import('./reviewSessionProtocol').ReviewSessionSummary[]; error?: string }
+  | { type: 'commitReviewSessions'; revision: string; repo: string; requestId: string; sessions: import('./commitReviewerProtocol').CommitReviewSessionSummary[]; error?: string }
   | { type: 'openAccountManager'; intent: AccountPanelIntent }
   | { type: 'accountLoginResult'; requestId: string; error?: string; name?: string }
   | GitPanelMessage

@@ -597,6 +597,12 @@ pre { max-height: 360px; overflow: auto; border: 1px solid var(--border); border
 .quick-issue-preview { flex:none; align-self:center; }
 .mr-native-diff { display:flex; align-items:center; gap:8px; width:100%; text-align:left; overflow-wrap:anywhere; }
 .mr-native-diff code { white-space:normal; overflow-wrap:anywhere; }
+.commit-review-sessions { display:grid; gap:10px; margin-top:18px; }
+.commit-review-sessions-header { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.commit-review-sessions-header h3 { margin:0; }
+.commit-review-session { display:grid; gap:6px; padding:10px; border:1px solid var(--border); border-radius:4px; overflow-wrap:anywhere; }
+.commit-review-session p { margin:0; }
+.commit-review-session button { justify-self:start; }
 .top-controls { min-width:0; gap:6px; }
 .top-controls .project-folder-select, .top-controls .group-picker { max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .top-controls .account-menu { min-width:0; }

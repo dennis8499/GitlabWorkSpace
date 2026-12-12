@@ -79,6 +79,7 @@ export const workspaceActionKinds = {
   pickSkillBranch: 'read',
   loadReviewerCapabilities: 'read',
   loadReviewSessions: 'read',
+  loadCommitReviewSessions: 'read',
   cancelReviewSession: 'write',
   copyReviewRefresh: 'write',
   copyReviewResume: 'write',
@@ -236,7 +237,7 @@ export const operationLabels: Record<string, string> = {
   pickSkillBranch: '選擇審查分支',
   gitPickRepository: '選擇 Repo', gitPickBranch: '選擇分支', gitPickRemote: '選擇遠端', openMergeRequestDiff: '開啟 MR 原生 Diff',
   checkWorkflowKitReleases: '檢查最新正式版',
-  loadReviewerCapabilities: '讀取 Reviewer 能力', loadReviewSessions: '讀取本機審查狀態', cancelReviewSession: '取消本機審查',
+  loadReviewerCapabilities: '讀取 Reviewer 能力', loadReviewSessions: '讀取本機審查狀態', loadCommitReviewSessions: '讀取 Commit 審查紀錄', cancelReviewSession: '取消本機審查',
   copyReviewRefresh: '複製重新同步指令', copyReviewResume: '恢復本機審查', openReviewReport: '開啟審查報告',
   openBmad: '開啟 BMAD 開發流程', refreshBmad: '更新 BMAD 流程',
   copyBmadCommand: '複製 BMAD 指令', openBmadTerminal: '開啟 BMAD 專案終端', openBmadArtifact: '查看 BMAD 產物',
@@ -250,7 +251,7 @@ export const operationLabels: Record<string, string> = {
   loadIssueRelations: '載入 Issue 關聯', loadIssueGraph: '載入工作圖', ensureWorkspaceSection: '載入篩選選項', loadDraftOptions: '載入欄位選項', gitOpenRepository: '開啟 Repo', selectProject: '載入專案', selectIssueBoard: '載入看板'
 };
 
-const latestActions = new Set(['selectIssue', 'selectMergeRequest', 'selectProject', 'selectIssueBoard', 'loadSkillBranches', 'loadReviewerCapabilities', 'gitOpenRepository']);
+const latestActions = new Set(['selectIssue', 'selectMergeRequest', 'selectProject', 'selectIssueBoard', 'loadSkillBranches', 'loadReviewerCapabilities', 'loadCommitReviewSessions', 'gitOpenRepository']);
 const connectionActions = new Set(['connect', 'addAccount', 'disconnect', 'switchAccount', 'removeAccount', 'logoutAccount', 'selectGroup']);
 const rootActions = new Set(['selectProjectFolder', 'selectProjectRoot', 'resetProjectRoot', 'selectCloneRoot', 'resetCloneRoot', 'selectWorkflowKitInstallRoot', 'resetWorkflowKitInstallRoot', 'clone', 'syncRepos', 'scanRepositories']);
 const skillsActions = new Set(['installWorkflowKit', 'refreshWorkflowKit', 'checkWorkflowKitReleases', 'setWorkflowKitSource', 'refreshBmad', 'openBmadTerminal']);
@@ -262,7 +263,7 @@ const localWorkspaceActions = new Set([
   'selectWorkflowKitInstallRoot', 'resetWorkflowKitInstallRoot',
   'installWorkflowKit', 'refreshWorkflowKit', 'checkWorkflowKitReleases', 'setWorkflowKitSource',
   'openWorkflowKitDownload', 'loadSkillBranches', 'copySkillGuidePrompt', 'copy',
-  'loadReviewerCapabilities', 'loadReviewSessions', 'cancelReviewSession', 'copyReviewRefresh', 'copyReviewResume', 'openReviewReport',
+  'loadReviewerCapabilities', 'loadReviewSessions', 'loadCommitReviewSessions', 'cancelReviewSession', 'copyReviewRefresh', 'copyReviewResume', 'openReviewReport',
   'refreshBmad', 'copyBmadCommand', 'openBmadTerminal', 'openBmadArtifact',
   'openLogs', 'openLocalWorkspace', 'openWorkspaceFolder',
   'openAnalysis', 'openBmad', 'openGit', 'openAdmin', 'openRepository'
@@ -298,6 +299,7 @@ export function codexReviewerTool(source: CodexCliSource): ReviewerToolId | unde
 
 export function codexCliResourceKey(source: CodexCliSource): string {
   if (source.kind === 'merge-request') return `mr:${source.projectId}:${source.iid}:codex:${source.reviewerTool}`;
+  if (source.kind === 'commit-review-resume') return `codex-cli:commit-reviewer:${source.rootId}:${source.sessionId}`;
   const reviewer = codexReviewerTool(source);
   if (!reviewer) return 'codex-cli:workflow';
   return source.kind === 'review' ? `codex-cli:${reviewer}:${source.requestId}` : `codex-cli:${reviewer}:start`;
@@ -372,6 +374,7 @@ export function describeAction(value: { type: string }, context: ActionContext =
   else if (action === 'copySkillGuidePrompt') resourceKey = 'skill:' + request.featureId;
   else if (action === 'pickSkillBranch') { resourceKey = 'skills'; slot = action + ':' + request.field + ':' + request.requestId; }
   else if (action === 'loadReviewerCapabilities') { resourceKey = 'review-capabilities:' + request.tool; slot = resourceKey; }
+  else if (action === 'loadCommitReviewSessions') { resourceKey = 'skills'; slot = action + ':' + request.repo; }
   else if (['loadReviewSessions', 'cancelReviewSession', 'copyReviewRefresh', 'copyReviewResume', 'openReviewReport'].includes(action)) resourceKey = 'review:' + request.tool + ':' + (request.requestId ?? 'sessions');
   else if (connectionActions.has(action)) resourceKey = 'connection';
   else if (rootActions.has(action) || action === 'refreshRepositories') resourceKey = 'repositories';

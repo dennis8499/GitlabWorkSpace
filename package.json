@@ -276,7 +276,7 @@
         },
         "gitlabWorkspace.pythonPath": {
           "default": "python",
-          "description": "匯入、檢查及安裝工具套件時使用的 Python 3.11+ 執行檔路徑。",
+          "description": "匯入、檢查及安裝工具套件與執行 CommitReviewer 時使用的 Python 3.11+ 執行檔路徑。",
           "type": "string"
         },
         "gitlabWorkspace.repositoryScan.excludeDirectories": {

@@ -63,6 +63,14 @@ class CommitReviewerReleaseTests(unittest.TestCase):
                         '--mode', 'commit', '--issue', '#123', '--output-dir', str(base / ('evidence-' + profile))], env=env, capture_output=True, text=True, encoding='utf-8')
                     self.assertEqual(0, inspected.returncode, inspected.stderr)
                     result = json.loads(inspected.stdout)
+                    # Old native tools must reject the new schema before interpreting its evidence.
+                    new_schema = json.loads(Path(result['snapshot']).read_text(encoding='utf-8'))
+                    new_schema['schema'] = 'commit-reviewer-facts/v2'
+                    incompatible = base / ('new-schema-' + profile + '.json')
+                    incompatible.write_text(json.dumps(new_schema), encoding='utf-8')
+                    rejected = subprocess.run([sys.executable, '-X', 'utf8', '-B', str(cli), 'verify',
+                        '--snapshot', str(incompatible)], env=env, capture_output=True, text=True, encoding='utf-8')
+                    self.assertEqual(2, rejected.returncode, rejected.stderr or rejected.stdout)
                     reported = subprocess.run([sys.executable, '-X', 'utf8', '-B', str(cli), 'report', '--snapshot', result['snapshot'],
                         '--analysis', result['analysis']], env=env, capture_output=True, text=True, encoding='utf-8')
                     self.assertEqual(3, reported.returncode, reported.stderr)

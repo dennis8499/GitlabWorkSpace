@@ -82,6 +82,10 @@ Issue 詳情分成三個任務分頁：
 
 WorkflowKit 的實際整包與工具版本以 **工具與環境** 核對結果為準。兩種 profile 提供共同 helper runner，為 Python、Node.js 與 uv 設定套件 runtime 下的暫存及快取；MergeReviewer 和 ReleaseReviewer 保留各自的 session runtime。
 
+CommitReviewer 可檢查已暫存變更並準備 Commit 草稿，或檢查已提交 HEAD 的 MR 前置條件。請使用支援身分證據核對的新版 WorkflowKit，並在 `gitlabWorkspace.pythonPath` 選擇 Python 3.11 以上的直譯器。工作流程頁會列出所選 Repo 的本機審查紀錄；選擇 **在 Codex Chat 繼續** 後，先核對原快照是否仍有效，再於對話中由開發者確認他人異動。舊版快照只供查看，須重新檢查；原證據不會被新檢查覆寫。
+
+新證據放在包含 Repo 的已開啟工作區資料夾下。若只開啟 Repo 子目錄，請先將完整 Repo 加入 VS Code 工作區；舊紀錄若位於工作區外，須先將其所在資料夾加入工作區才能繼續。作者身分、作者對照表、HEAD、暫存區或遠端目標變動後，必須重新檢查並確認適用的人工項目。
+
 Wiki 提供閱讀探索、知識維護、BA／SA／SD 與 NotebookLM 匯出。兩種 Reviewer 每次只接受一個 Repo、基礎分支、比較分支，由單一 Skill agent 依 Code Review 判準審查本次 Diff，僅延伸追查可連回變更的行為、契約與消費端；每次審查不建立子 Agent。
 
 Skill 收到完整輸入後，第一個 helper 凍結所選 Repo 的兩個分支及工作區其他 Repo 的當前本機 HEAD，再開始語意審查；提示詞預覽與複製不會開始擷取。本機分支與關聯 Repo HEAD 擷取不連線；明確遠端 base／head 每個 Repo／remote 批次精確 fetch 一次，失敗停止。之後讀取、搜尋及驗證只用固定證據，不再連線。

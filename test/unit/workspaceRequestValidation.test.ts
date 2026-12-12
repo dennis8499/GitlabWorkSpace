@@ -54,6 +54,7 @@ const requests = {
   loadSkillBranches: { type: 'loadSkillBranches', repo: 'C:/workspace', revision: 'root:1', requestId: 'branches-1' },
   pickSkillBranch: { type: 'pickSkillBranch', repo: 'C:/workspace', revision: 'root:1', requestId: 'branch-1', field: 'merge-repo.base' },
   loadReviewerCapabilities: { type: 'loadReviewerCapabilities', ...review },
+  loadCommitReviewSessions: { type: 'loadCommitReviewSessions', revision: 'root:1', repo: 'C:/workspace', requestId: 'commit-1' },
   loadReviewSessions: { type: 'loadReviewSessions', revision: 'root:1', tool: 'merge-reviewer' }, cancelReviewSession: { type: 'cancelReviewSession', ...review },
   copyReviewRefresh: { type: 'copyReviewRefresh', ...review }, copyReviewResume: { type: 'copyReviewResume', ...review }, openReviewReport: { type: 'openReviewReport', ...review },
   replyMergeRequest: { type: 'replyMergeRequest', ...mr, discussionId: 'discussion-1', body: 'Reply' }, approveMergeRequest: { type: 'approveMergeRequest', ...mr, sha }, mergeMergeRequest: { type: 'mergeMergeRequest', ...mr, sha },

@@ -3,6 +3,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { sameLocalPath } from './workspacePaths';
 import { readWorkflowKitRunnerBinding, type VerifiedWorkflowKitInstallation } from './workflowKitRunner';
+import { COMMIT_IDENTITY_CAPABILITY } from './commitReviewerProtocol';
 
 export function commitReviewRuntime(workspace: string, previous?: string): string {
   const parent = path.resolve(workspace, '.commit-reviewer-runtime');
@@ -16,7 +17,8 @@ export function commitReviewRuntime(workspace: string, previous?: string): strin
 export async function readInstalledCommitReviewer(root: string, installation?: VerifiedWorkflowKitInstallation) {
   const prefix = '.agents/skills/commit-reviewer/';
   const manifest = installation ? installation.marker : JSON.parse(await readFile(path.join(root, '.gitlab-workspace/tool-manifests/workflow-kit.json'), 'utf8'));
-  if (!manifest.capabilities?.includes('commit-draft') || !manifest.capabilities?.includes('mr-precheck')) {
+  if (!manifest.capabilities?.includes('commit-draft') || !manifest.capabilities?.includes('mr-precheck') ||
+      !manifest.capabilities?.includes(COMMIT_IDENTITY_CAPABILITY)) {
     throw new Error('目前工作流程包尚未提供 CommitReviewer，請更新 Skills。');
   }
   const rows = Object.entries(manifest.files as Record<string, string>).filter(([name]) => name.startsWith(prefix));

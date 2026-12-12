@@ -23,6 +23,7 @@ import { legacyWikiInputs, restoreSkillGuideState, type SkillGuideState } from '
 import { applyStateEdits, normalizeProjectRoot, projectDraftScope, recordStateEdits, sameHydratingIdentity, savedProjectScope, savedRootKey, scopeProjectRoot, type ExplicitStateEdits } from './projectUiState';
 import type { UiIntentField, UiIntentValues } from '../workspace/uiIntentProtocol';
 import type { ReviewerCapabilities, ReviewerToolId, ReviewSessionSummary } from '../workspace/reviewSessionProtocol';
+import type { CommitReviewSessionSummary } from '../workspace/commitReviewerProtocol';
 import { CodexSettings } from './CodexSettings';
 import { CodexCliRuns } from './CodexCliRuns';
 import { connectionLabel } from '../connection/connectionState';
@@ -531,6 +532,9 @@ function App() {
   const blockingWrite = useActionSelector(actions, () => ['repositories', 'skills'].some(resource => actions.hasPendingWrite(resource)));
   const [skillBranches, setSkillBranches] = useState<{ repo: string; revision: string; requestId: string; branches: string[]; status: 'loading' | 'ready' | 'error'; error?: string }>();
   const [reviewSessions, setReviewSessions] = useState<{ revision: string; tool: ReviewerToolId; sessions: ReviewSessionSummary[]; error?: string }>();
+  const [commitReviewSessions, setCommitReviewSessions] = useState<{ revision: string; repo: string; requestId: string; sessions: CommitReviewSessionSummary[]; error?: string }>();
+  const commitReviewRequest = useRef<{ revision: string; repo: string; requestId: string }>();
+  const commitReviewSequence = useRef(0);
   const [reviewerCapabilityRead, setReviewerCapabilityRead] = useState<{ revision: string; tool: ReviewerToolId; requestId: string;
     status: 'loading' | 'ready' | 'error'; capabilities?: ReviewerCapabilities; noFetchSupported?: boolean; error?: string }>();
   const reviewerCapabilityReadRef = useRef(reviewerCapabilityRead);
@@ -581,6 +585,15 @@ function App() {
       reviewerCapabilityReadRef.current = failed;
       setReviewerCapabilityRead(failed);
     }
+  };
+  const loadCommitReviewSessions = (repo: string): void => {
+    const revision = snapshotRef.current?.skillsContext?.revision;
+    if (!revision) return;
+    const request = { revision, repo, requestId: `commit-review-${Date.now()}-${++commitReviewSequence.current}` };
+    commitReviewRequest.current = request;
+    setCommitReviewSessions({ ...request, sessions: [] });
+    const result = post({ type: 'loadCommitReviewSessions', ...request });
+    if (result.status === 'blocked') setCommitReviewSessions({ ...request, sessions: [], error: result.reason ?? '無法讀取審查紀錄。' });
   };
   const updateSkillsGuide = (update: SkillGuideState | ((current: SkillGuideState) => SkillGuideState)): void => {
     const value = typeof update === 'function' ? update(skillsGuideRef.current) : update;
@@ -708,6 +721,12 @@ function App() {
             }) };
           });
         }
+        return;
+      }
+      if (message.type === 'commitReviewSessions') {
+        const pending = commitReviewRequest.current;
+        if (pending && message.revision === snapshotRef.current?.skillsContext?.revision && message.revision === pending.revision &&
+            message.repo === pending.repo && message.requestId === pending.requestId) setCommitReviewSessions(message);
         return;
       }
       if (message.type === 'openAccountManager') {
@@ -1529,6 +1548,17 @@ function App() {
               reviewSessions={reviewSessions?.revision === snapshot.skillsContext?.revision ? reviewSessions?.sessions : []}
               reviewSessionsTool={reviewSessions?.revision === snapshot.skillsContext?.revision ? reviewSessions?.tool : undefined}
               reviewSessionsError={reviewSessions?.revision === snapshot.skillsContext?.revision ? reviewSessions?.error : undefined}
+              commitReviewSessions={commitReviewSessions && commitReviewSessions.revision === snapshot.skillsContext?.revision ? commitReviewSessions.sessions : []}
+              commitReviewSessionsRepo={commitReviewSessions && commitReviewSessions.revision === snapshot.skillsContext?.revision ? commitReviewSessions.repo : undefined}
+              commitReviewSessionsError={commitReviewSessions && commitReviewSessions.revision === snapshot.skillsContext?.revision ? commitReviewSessions.error : undefined}
+              onLoadCommitReviewSessions={loadCommitReviewSessions}
+              onRunCommitReview={session => {
+                const selfEmails = skillsGuide.inputs[`${session.mode === 'commit' ? 'commit-draft' : 'mr-precheck'}.selfEmails`];
+                if (snapshot.skillsContext) post({ type: 'openCodexChatDraft', source: {
+                  kind: 'commit-review-resume', revision: snapshot.skillsContext.revision, repo: session.repository,
+                  rootId: session.rootId, sessionId: session.sessionId, snapshotId: session.snapshotId,
+                  ...(selfEmails === undefined ? {} : { selfEmails }) } });
+              }}
               reviewerCapabilities={reviewerCapabilityRead && reviewerCapabilityRead.revision === snapshot.skillsContext?.revision && reviewerCapabilityRead.tool === skillsGuide.tool
                 ? reviewerCapabilityRead.capabilities : undefined}
               reviewerCapabilitiesStatus={reviewerCapabilityRead && reviewerCapabilityRead.revision === snapshot.skillsContext?.revision && reviewerCapabilityRead.tool === skillsGuide.tool
