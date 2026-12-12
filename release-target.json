@@ -11,8 +11,8 @@
     "url": "http://127.0.0.1:8930"
   },
   "workflowKit": {
-    "version": "1.14.1",
-    "descriptorSha256": "996257237422e22e11e9ee69f9b7c14e11b45a16079c742ae6ab19e20baf6c9b"
+    "version": "1.15.0",
+    "descriptorSha256": "dcb7ab9c277f352ce602a4e5aab7e8fe91f08b46626b8eba5356377455bef955"
   },
   "powerShell": "7.7.1",
   "powerShellSha256": "8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48",
