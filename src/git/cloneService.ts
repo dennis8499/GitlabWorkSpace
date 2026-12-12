@@ -617,6 +617,11 @@ function buildGitEnvironment(remoteUrl: string, token: string, preserveCredentia
     env['GIT_CONFIG_KEY_' + (first + 1)] = 'credential.helper';
     env['GIT_CONFIG_VALUE_' + (first + 1)] = '';
     env.GCM_INTERACTIVE = 'Never';
+    // GIT_TERMINAL_PROMPT does not disable inherited askpass helpers. Empty
+    // values also survive the subprocess environment merge in gitProcess.
+    env.GIT_ASKPASS = '';
+    env.SSH_ASKPASS = '';
+    env.SSH_ASKPASS_REQUIRE = 'never';
   }
   env.GIT_TERMINAL_PROMPT = '0';
   return env;

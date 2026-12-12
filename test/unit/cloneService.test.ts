@@ -31,9 +31,13 @@ test('GUI scoped credentials preserve helpers while default clone credentials re
   const gui = createScopedGitEnvironment(remote, dummyToken, { preserveCredentialHelpers: true });
   assert.equal(Number(gui.GIT_CONFIG_COUNT), first + 1);
   assert.equal(gui.GCM_INTERACTIVE, process.env.GCM_INTERACTIVE);
+  assert.equal(gui.GIT_ASKPASS, process.env.GIT_ASKPASS);
+  assert.equal(gui.SSH_ASKPASS, process.env.SSH_ASKPASS);
+  assert.equal(gui.SSH_ASKPASS_REQUIRE, process.env.SSH_ASKPASS_REQUIRE);
   assert.equal(gui['GIT_CONFIG_KEY_' + first], 'http.' + remote + '/.extraheader');
   const clone = createCloneEnvironmentForTest(remote, dummyToken);
   assert.equal(Number(clone.GIT_CONFIG_COUNT), first + 2); assert.equal(clone.GCM_INTERACTIVE, 'Never');
+  assert.equal(clone.GIT_ASKPASS, ''); assert.equal(clone.SSH_ASKPASS, ''); assert.equal(clone.SSH_ASKPASS_REQUIRE, 'never');
   assert.equal(clone['GIT_CONFIG_KEY_' + (first + 1)], 'credential.helper'); assert.equal(clone['GIT_CONFIG_VALUE_' + (first + 1)], '');
 });
 
@@ -202,13 +206,18 @@ test('shows sanitized Git diagnostics when a clone is rejected by the server', a
     ...project('clone-auth'),
     http_url_to_repo: `${baseUrl}/group/clone-auth.git`
   };
+  const previousAskpass = process.env.GIT_ASKPASS;
+  process.env.GIT_ASKPASS = path.join(temp, 'inherited-askpass-must-not-run');
 
   try {
     const result = await cloneProjects(workspace, [repo], baseUrl, dummyToken);
     assert.match(result.failureReason ?? '', /git clone, exit \d+/);
     assert.match(result.failureReason ?? '', /could not read Username|Authentication failed/i);
     assert.doesNotMatch(result.failureReason ?? '', /clone-unit-test-token-do-not-use|Authorization:|Basic [A-Za-z0-9+/=]+/i);
+    assert.doesNotMatch(result.failureReason ?? '', /inherited-askpass-must-not-run/i);
   } finally {
+    if (previousAskpass === undefined) delete process.env.GIT_ASKPASS;
+    else process.env.GIT_ASKPASS = previousAskpass;
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     rmSync(temp, { recursive: true, force: true });
   }
