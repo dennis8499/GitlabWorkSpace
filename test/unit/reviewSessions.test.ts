@@ -472,15 +472,24 @@ test('published local status projects only persisted reviewer outcomes and leave
     const root = path.join(f.base, tool);
     await mkdir(path.join(root, 'jobs'), { recursive: true });
     await writeFile(path.join(root, `.${tool}-runtime.json`), JSON.stringify({ schema: runtimeSchema, directory: root }));
+    const releaseReport = path.join(f.repo, 'review-reports', 'release-valid.md');
+    const fixedBody = '# Fixed release\n';
+    if (tool === 'release-reviewer') {
+      await mkdir(path.dirname(releaseReport), { recursive: true });
+      await writeFile(releaseReport, fixedBody + '<!-- release-checklist:start -->\nPending\n<!-- release-checklist:end -->');
+    }
     const save = async (outcome?: unknown, receiptOutcome?: unknown) => writeFile(path.join(root, 'jobs', f.id + '.json'), JSON.stringify({
       ...f.job, schema: jobSchema, runtime_root: root, state: 'published', phase: 'complete', cleanup_pending: true,
-      report_path: path.join(f.repo, 'review-reports', 'not-read.md'), review_outcome: outcome,
+      report_path: tool === 'release-reviewer' ? releaseReport : path.join(f.repo, 'review-reports', 'not-read.md'), review_outcome: outcome,
+      ...(tool === 'release-reviewer' ? { fixed_identity: { base_sha: '1'.repeat(40), head_sha: '2'.repeat(40) },
+        report_static_sha256: createHash('sha256').update(fixedBody).digest('hex') } : {}),
       report_receipt: receiptOutcome === undefined ? undefined : { review_outcome: receiptOutcome },
     }));
     const read = async () => (await readReviewSessions(root, f.base, [f.repo], tool))[0];
     await save({ schema: outcomeSchema, outcome_available: true, review_complete: false, review_status: 'incomplete', gaps: ['Caller review remains open.'] });
     assert.deepEqual((await read()).reviewOutcome, {
       reviewComplete: false, reviewStatus: 'incomplete', gaps: ['Caller review remains open.'],
+      ...(tool === 'release-reviewer' ? { releaseCounts: { blockerCount: null, gapCount: null, pendingConfirmationCount: null } } : {}),
     });
     assert.equal((await read()).cleanupPending, true);
     await save({ schema: outcomeSchema, outcome_available: true, review_complete: true, review_status: 'complete', gaps: [] });

@@ -92,8 +92,8 @@ import { buildSkillGuideContext, canCopySkillPrompt, getSkillGuideCards, MERGE_N
 import { buildSkillGuidePrompt, resolveReviewerRepository } from './skillGuideCommands';
 import { collectReviewerRepositories } from './reviewerRepositories';
 import { readReviewerBranches } from './reviewerBranches';
-import { readReviewSessions, readReviewJob, assertMergeNetworkMode, sameReviewPath, readVerifiedReviewPublication, cancelReviewSession, reviewSessionScript, invalidateReviewAuth, reviewerAuthScope, defaultReviewRuntime, reviewRuntimeCandidates, resolveReviewRuntime, sharedReviewCacheRoot, sharedReviewCacheV2Root } from './reviewSessions';
-import { isReviewerTool, type ReviewerToolId } from './reviewSessionProtocol';
+import { readReviewSessions, readReviewJob, parseReleaseReviewProgress, assertMergeNetworkMode, sameReviewPath, readVerifiedReviewPublication, cancelReviewSession, reviewSessionScript, invalidateReviewAuth, reviewerAuthScope, defaultReviewRuntime, reviewRuntimeCandidates, resolveReviewRuntime, sharedReviewCacheRoot, sharedReviewCacheV2Root } from './reviewSessions';
+import { installedReviewerIdentity, isReviewerTool, type ReviewerToolId } from './reviewSessionProtocol';
 import { readInstalledReviewerBinding } from './installedReviewer';
 import { readWorkflowKitRunnerBinding, workflowKitBaHelper, workflowKitPythonCommand, type VerifiedWorkflowKitInstallation } from './workflowKitRunner';
 import { baWorkbenchHandoff, readBaEnvironmentKey, startBaVerification, type BaVerificationSelection } from './baVerificationTask';
@@ -2027,7 +2027,7 @@ export class WorkspacePanel implements vscode.Disposable {
         break;
       case 'openWorkflowKitDownload': await this.openWorkflowKitDownload(request.source); break;
       case 'copySkillGuidePrompt': await this.copySkillGuidePrompt(request); break;
-      case 'loadReviewSessions': await this.loadReviewSessions(request.revision, request.tool); break;
+      case 'loadReviewSessions': await this.loadReviewSessions(request.revision, request.tool, request.requestId); break;
       case 'cancelReviewSession': await this.controlReviewSession(request, 'cancel'); break;
       case 'copyReviewRefresh': await this.controlReviewSession(request, 'refresh'); break;
       case 'copyReviewResume': await this.controlReviewSession(request, 'resume'); break;
@@ -6043,7 +6043,7 @@ export class WorkspacePanel implements vscode.Disposable {
     }
   }
 
-  private async loadReviewSessions(revision: string, tool: ReviewerToolId): Promise<void> {
+  private async loadReviewSessions(revision: string, tool: ReviewerToolId, requestId?: string): Promise<void> {
     if (!isReviewerTool(tool)) throw new Error('無效的審查工具。');
     const skills = this.getSkillsContext();
     if (revision !== skills.revision) return;
@@ -6070,6 +6070,40 @@ export class WorkspacePanel implements vscode.Disposable {
     try {
       const sessions = (await Promise.all(reviewRuntimeCandidates(root, workspace, tool).map(runtime =>
         readReviewSessions(runtime, workspace, (skills.reviewerRepositories ?? []).map(repo => repo.path), tool)))).flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const selected = tool === 'release-reviewer' && requestId ? sessions.find(session => session.requestId === requestId) : undefined;
+      if (selected && requestId) {
+        try {
+          const located = await this.locateReviewSession({ revision, tool, requestId });
+          if (selected.updatedAt !== located.job.updated_at || selected.state !== located.job.state) throw new Error('審查狀態已更新，請重新讀取進度。');
+          if (!['ready', 'reviewing', 'validating'].includes(located.job.state)) throw new Error('這份審查目前沒有可讀取的進度。');
+          if (skills.installed.status !== 'installed' || !skills.root) throw new Error('請先安裝目前工作區的工作流程包。');
+          const { binding, marker } = await this.verifiedReviewer(skills.root, tool);
+          const saved = await readSavedReviewLaunch(located.root, requestId);
+          if (saved && JSON.stringify(installedReviewerIdentity(saved.binding)) !== JSON.stringify(installedReviewerIdentity(binding))) {
+            throw new Error('請使用原綁定的 Release Reviewer 與 WorkflowKit 套件讀取進度。');
+          }
+          const python = await resolvePythonRuntime(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'));
+          const capabilities = await readReviewerCapabilities(binding, python, workspace, marker);
+          if (capabilities?.schema !== 'ReviewCapabilities/v1' || capabilities.features?.status_summary !== true) {
+            throw new Error('目前安裝的 Release Reviewer 不支援唯讀進度。');
+          }
+          const command = await workflowKitPythonCommand(python, binding.workflow_kit_runner,
+            ['-X', 'utf8', '-B', binding.script_path, 'status', '--summary', '--runtime-root', located.root, '--request-id', requestId],
+            { readOnly: true, installation: marker });
+          const result = await execFileAsync(command.executable, command.args, { env: python.env, encoding: 'utf8',
+            windowsHide: true, timeout: 15_000, maxBuffer: 64 * 1024 });
+          await this.workflowKit.assertInstallationCurrent(marker, tool);
+          const latest = await readReviewJob(located.root, requestId, workspace, located.paths, tool);
+          if (latest.updated_at !== located.job.updated_at || latest.state !== located.job.state) throw new Error('審查狀態已更新，請重新讀取進度。');
+          const summary: unknown = JSON.parse(result.stdout);
+          if (!summary || typeof summary !== 'object' || (summary as { state?: unknown }).state !== latest.state) {
+            throw new Error('審查狀態已更新，請重新讀取進度。');
+          }
+          selected.releaseProgress = parseReleaseReviewProgress(summary, requestId);
+        } catch (error) {
+          selected.releaseProgressError = readableError(error);
+        }
+      }
       if (!this.disposed && revision === this.getSkillsContext().revision) this.post({ type: 'reviewSessions', revision, tool, sessions });
     } catch (error) {
       if (!this.disposed && revision === this.getSkillsContext().revision) this.post({ type: 'reviewSessions', revision, tool, sessions: [], error: readableError(error) });
@@ -6184,6 +6218,10 @@ export class WorkspacePanel implements vscode.Disposable {
           [`${cardId}.head`]: job.inputs.head, ...(request.tool === 'merge-reviewer' ? {
             [`${cardId}.network`]: launch.request.no_fetch ? MERGE_NETWORK_LOCAL : MERGE_NETWORK_DEFAULT } : {}) }, { root: skills.root, workspaceRoot: launch.request.workspace, repositories: promptRepositories,
           reviewerRequestId: request.requestId, reviewLaunch: launch });
+      }
+      if (request.tool === 'release-reviewer' && job.phase === 'publication-retry' && Array.isArray(job.errors) &&
+          job.errors.some((item: unknown) => item && typeof item === 'object' && (item as { code?: unknown }).code === 'publication.io')) {
+        prompt += '\n前次報告輸出失敗。先確認使用者已修復輸出位置，再沿用原 request 與固定證據重試 finish；不可重新擷取。';
       }
       prompt = '本次停用 Model Routing，由目前 Agent 沿原 request 完成原生審查，沿用目前模型與強度。\n' +
         (request.tool === 'merge-reviewer' && job.inputs.no_fetch === true ? '沿用僅本機模式：不執行 Git fetch 或套件上游 Web Search。\n' : '') + prompt;

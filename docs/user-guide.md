@@ -90,6 +90,8 @@ MergeReviewer 表單可選擇「僅本機」：選擇已存在的本機分支與
 
 每次在所選 Repo 的 `review-reports/` 產生一份繁體中文 Markdown，標題為「合併審查: {Repo}」或「上版檢查: {Repo}」。報告固定依序為「審查結論、問題總攬、問題詳情（工程師參考）、範圍與限制、技術審查紀錄（工程師參考）」；問題先說明影響、操作情境與建議，再列觸發條件、技術原因、影響範圍、工程修正與固定證據。ReleaseReviewer 的新增部署依賴及人工 Checklist 放在範圍與限制，與直接上版阻擋、證據缺口分開。人工確認需核對人、日期與開通／套用後證據，工單申請不算完成。已儲存工作區的 `.code-workspace` 只界定相關 Repo 範圍，不改變報告位置。
 
+ReleaseReviewer 審查紀錄可按 **更新進度**，唯讀查看該筆固定工作清單與待檢查項；工作清單完成不代表語意審查已完成。報告發布後顯示當時的阻擋、缺口及人工核對數，這些不是人工修改 Checklist 後的即時計數。報告輸出失敗時，先依診斷修復輸出位置，再從同一筆紀錄在 Codex Chat 接續；若原工具綁定已變更，需使用原版本恢復。
+
 **本地 Codebase Wiki** 在 **工作流程 → Skills** 中提供建立／更新、查詢與品質檢查。Group 視窗使用 `GroupRoot/wiki/`，直接開啟單 Repo 時使用 `RepoRoot/wiki/`。在 Group 中選 Repo 只縮小來源範圍。完整單 Repo 更新檢查所選 Repo 的 coverage，局部更新檢查指定範圍。[Wiki 工作流程](wiki-workflows.md)
 
 MR 詳情的 **在 Codex Chat 開啟 MergeReviewer** 與 **在 Codex Chat 開啟 ReleaseReviewer** 會帶入核對後的 MR head 與目標分支 SHA。依草稿備妥 Repo 與提交，送出後可在對話查看本機報告位置。一般留言、核准與合併在原 MR 頁操作。

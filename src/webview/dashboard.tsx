@@ -697,7 +697,17 @@ function App() {
         return;
       }
       if (message.type === 'reviewSessions') {
-        if (message.revision === snapshotRef.current?.skillsContext?.revision && message.tool === skillsGuideRef.current.tool) setReviewSessions(message);
+        if (message.revision === snapshotRef.current?.skillsContext?.revision && message.tool === skillsGuideRef.current.tool) {
+          setReviewSessions(previous => {
+            if (!previous || previous.revision !== message.revision || previous.tool !== message.tool) return message;
+            return { ...message, sessions: message.sessions.map(session => {
+              const prior = previous.sessions.find(item => item.requestId === session.requestId && item.updatedAt === session.updatedAt &&
+                item.state === session.state && item.phase === session.phase);
+              return prior && session.releaseProgress === undefined && session.releaseProgressError === undefined
+                ? { ...session, releaseProgress: prior.releaseProgress, releaseProgressError: prior.releaseProgressError } : session;
+            }) };
+          });
+        }
         return;
       }
       if (message.type === 'openAccountManager') {
@@ -1526,6 +1536,7 @@ function App() {
               reviewerNoFetchSupported={reviewerCapabilityRead && reviewerCapabilityRead.revision === snapshot.skillsContext?.revision && reviewerCapabilityRead.tool === skillsGuide.tool
                 ? reviewerCapabilityRead.noFetchSupported : undefined}
               onLoadReviewSessions={tool => snapshot.skillsContext && post({ type: 'loadReviewSessions', revision: snapshot.skillsContext.revision, tool })}
+              onLoadReviewProgress={(tool, requestId) => snapshot.skillsContext && post({ type: 'loadReviewSessions', revision: snapshot.skillsContext.revision, tool, requestId })}
               onLoadReviewerCapabilities={loadReviewerCapabilities}
               onRunReview={(tool, requestId, action) => snapshot.skillsContext && post({ type: 'openCodexChatDraft', source: { kind: 'review', revision: snapshot.skillsContext.revision, tool, requestId, action } })}
               onCancelReview={(tool, requestId) => snapshot.skillsContext && post({ type: 'cancelReviewSession', revision: snapshot.skillsContext.revision, tool, requestId })}

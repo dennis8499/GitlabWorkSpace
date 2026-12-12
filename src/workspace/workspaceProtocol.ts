@@ -353,7 +353,7 @@ export type WorkspaceRequest = (NotificationRequest
   | { type: 'loadSkillBranches'; repo: string; revision: string; requestId: string }
   | { type: 'pickSkillBranch'; repo: string; revision: string; requestId: string; field: 'merge-repo.base' | 'merge-repo.head' | 'release-review.base' | 'release-review.head'; localOnly?: boolean }
   | { type: 'loadReviewerCapabilities'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
-  | { type: 'loadReviewSessions'; revision: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
+  | { type: 'loadReviewSessions'; revision: string; tool: import('./reviewSessionProtocol').ReviewerToolId; requestId?: string }
   | { type: 'cancelReviewSession'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'copyReviewRefresh'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'copyReviewResume'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }

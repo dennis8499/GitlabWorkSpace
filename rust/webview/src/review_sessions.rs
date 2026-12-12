@@ -11,6 +11,8 @@ struct Model {
     sessions: Vec<Session>,
     error: Option<String>,
     can_run: bool,
+    #[serde(default)]
+    can_load_progress: bool,
     private_ref_cleanup_retry: bool,
 }
 
@@ -35,6 +37,9 @@ struct Session {
     remaining: Option<Vec<(String, u64)>>,
     budget: Option<Budget>,
     progress: Option<Progress>,
+    release_progress: Option<ReleaseProgress>,
+    release_progress_error: Option<String>,
+    publication_diagnostic: Option<PublicationDiagnostic>,
     review_outcome: Option<Outcome>,
     git_coordination: Option<Coordination>,
     #[serde(default)]
@@ -73,6 +78,29 @@ struct Outcome {
     review_complete: Option<bool>,
     #[serde(default)]
     gaps: Vec<String>,
+    release_counts: Option<ReleaseCounts>,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseCounts {
+    blocker_count: Option<u64>,
+    gap_count: Option<u64>,
+    pending_confirmation_count: Option<u64>,
+}
+
+#[derive(Deserialize, PartialEq)]
+struct ReleaseProgress {
+    completed: u64,
+    total: u64,
+    remaining: Option<Vec<(String, u64)>>,
+}
+
+#[derive(Deserialize, PartialEq)]
+struct PublicationDiagnostic {
+    message: String,
+    stage: Option<String>,
+    path: Option<String>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -136,6 +164,7 @@ fn phase_label(phase: &str) -> &str {
         "input-repair" => "修正操作輸入後續跑",
         "wrap-up" => "停止新增追查並收尾",
         "publication-repair" => "修復報告輸出後續跑",
+        "publication-retry" => "修復報告輸出後重試",
         "validation" => "驗證固定證據",
         "complete" => "發布完成",
         "terminal" => "結束",
@@ -149,6 +178,7 @@ fn budget_label(phase: &str) -> &str {
         "extended-investigation" => "延長追查",
         "wrap-up" => "收尾",
         "incomplete" => "審查未完成",
+        "unknown" => "審查狀態未知",
         "complete" => "審查完成",
         "stopped" => "已停止",
         _ => phase,
@@ -162,6 +192,7 @@ fn work_label(category: &str) -> &str {
         "parents" => "合併來源",
         "impacts" => "影響節點",
         "repositories" => "Repo",
+        "dependencies" => "部署依賴",
         "contracts" => "契約",
         "searches" => "搜尋",
         _ => category,
@@ -186,6 +217,10 @@ fn duration(seconds: f64) -> String {
         (seconds / 60.0).floor() as u64,
         (seconds % 60.0).floor() as u64
     )
+}
+
+fn count_text(value: Option<u64>) -> String {
+    value.map(|number| number.to_string()).unwrap_or_else(|| "未知".to_owned())
 }
 
 fn progress_text(value: &Progress) -> String {
@@ -250,6 +285,15 @@ fn render_session(session: &Session, props: &Props) -> Html {
             if let Some(progress) = &session.progress {
                 <p class="subtle">{progress_text(progress)}</p>
             }
+            if let Some(progress) = &session.release_progress {
+                <p class="subtle">{format!("固定工作清單 {}/{}；不代表語意審查已完成。", progress.completed, progress.total)}</p>
+                if let Some(remaining) = &progress.remaining {
+                    <p class="subtle">{"待檢查："}{remaining.iter().map(|(key, count)| format!("{} {count}", work_label(key))).collect::<Vec<_>>().join(" · ")}</p>
+                }
+            }
+            if let Some(error) = &session.release_progress_error {
+                <p class="warning" role="status">{error}</p>
+            }
             if let Some(remaining) = &session.remaining {
                 <p class="subtle">
                     {"最近檢查待完成："}
@@ -267,6 +311,12 @@ fn render_session(session: &Session, props: &Props) -> Html {
                         Some(true) => "完整", Some(false) => "未完整", None => "未知",
                     })}</p>
                     if let Some(outcome) = &session.review_outcome {
+                        if props.model.tool == "release-reviewer" {
+                            <p>{format!("發布時：阻擋 {} 項 · 缺口 {} 項 · 人工核對 {} 項",
+                                count_text(outcome.release_counts.as_ref().and_then(|counts| counts.blocker_count)),
+                                count_text(outcome.release_counts.as_ref().and_then(|counts| counts.gap_count)),
+                                count_text(outcome.release_counts.as_ref().and_then(|counts| counts.pending_confirmation_count)))}</p>
+                        }
                         if !outcome.gaps.is_empty() { <ul>{for outcome.gaps.iter().map(|gap| html! { <li>{gap}</li> })}</ul> }
                     } else {
                         <p>{"發布紀錄未保存有效的審查結果摘要，無法確認初次審查完整性。"}</p>
@@ -294,6 +344,11 @@ fn render_session(session: &Session, props: &Props) -> Html {
             if let Some(error) = session.error.as_deref().filter(|message| !message.is_empty()) {
                 <p class="warning">{error}</p>
             }
+            if let Some(diagnostic) = &session.publication_diagnostic {
+                <p class="warning" role="status">{format!("報告輸出失敗：{}。修復後可接續原審查重試發布。", diagnostic.message)}</p>
+                if let Some(stage) = &diagnostic.stage { <p class="subtle">{format!("輸出階段：{stage}")}</p> }
+                if let Some(path) = &diagnostic.path { <p class="subtle">{"輸出位置："}<code>{path}</code></p> }
+            }
             if terminal {
                 <p class="subtle">{"此 request 已終止，保留診斷供檢視；重新同步會建立新的審查。"}
                     {if retained { "固定證據仍保留，可清理診斷暫存。" } else { "" }}</p>
@@ -304,6 +359,9 @@ fn render_session(session: &Session, props: &Props) -> Html {
                     {if retry_refs { "可重試回收，或在下次同步時重新核對。" } else { "下次同步時會重新核對程序狀態。" }}</p>
             }
             <div class="review-session-actions">
+                if props.model.tool == "release-reviewer" && props.model.can_load_progress && matches!(status, "ready" | "reviewing" | "validating") {
+                    <button class="secondary" type="button" onclick={handle("progress")}>{"更新進度"}</button>
+                }
                 if actions.report {
                     <button class="primary" type="button" onclick={handle("report")}>{"開啟報告"}</button>
                 } else if can_run && actions.resume {

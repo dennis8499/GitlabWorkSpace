@@ -405,6 +405,33 @@ test('Release local controls keep same-ID Merge sessions separate and resume the
   assert.equal(view.requests.some(request => ['refresh', 'refreshMergeRequest', 'gitAction', 'openCodexTerminal'].includes(request.type)), false);
 });
 
+test('Release session loads one progress summary on demand and distinguishes publication counts and errors', async t => {
+  const view = await mount(t, 'group', undefined, ['release-review']);
+  view.document.getElementById('skill-tool-release-reviewer').click(); await view.tick();
+  const id = 'a'.repeat(32), revision = 'group-revision';
+  const row = { tool: 'release-reviewer', requestId: id, repository: 'service', repositoryPath: 'C:/service',
+    base: 'main', head: 'feature', state: 'reviewing', phase: 'publication-retry', updatedAt: '2026-12-12T00:00:00Z',
+    fetchCount: 0, packCacheHits: 0, publicationDiagnostic: { code: 'publication.io', message: 'Access denied', stage: 'write' } };
+  await view.send({ type: 'reviewSessions', revision, tool: 'release-reviewer', sessions: [row] });
+  assert.match(view.document.body.textContent, /報告輸出失敗/);
+  assert.equal(view.requests.some(request => request.type === 'loadReviewSessions' && request.requestId), false);
+  const progressButton = [...view.document.querySelectorAll('button')].find(button => button.textContent === '更新進度');
+  assert.ok(progressButton); progressButton.click(); await view.tick();
+  assert.equal(view.requests.findLast(request => request.type === 'loadReviewSessions').requestId, id);
+  await view.send({ type: 'reviewSessions', revision, tool: 'release-reviewer', sessions: [{ ...row,
+    releaseProgress: { completed: 2, total: 4, remaining: { dependencies: 1 } } }] });
+  assert.match(view.document.body.textContent, /固定工作清單 2\/4/);
+  assert.match(view.document.body.textContent, /不代表語意審查已完成/);
+  await view.send({ type: 'reviewSessions', revision, tool: 'release-reviewer', sessions: [row] });
+  assert.match(view.document.body.textContent, /固定工作清單 2\/4/);
+  await view.send({ type: 'reviewSessions', revision, tool: 'release-reviewer', sessions: [{ ...row,
+    updatedAt: '2026-12-12T00:01:00Z', state: 'published', phase: 'complete', publicationDiagnostic: undefined,
+    reviewOutcome: { reviewComplete: true, reviewStatus: 'complete', gaps: [],
+      releaseCounts: { blockerCount: 0, gapCount: 1, pendingConfirmationCount: 2 } } }] });
+  assert.match(view.document.body.textContent, /發布時：阻擋 0 項 · 缺口 1 項 · 人工核對 2 項/);
+  assert.doesNotMatch(view.document.body.textContent, /固定工作清單 2\/4/);
+});
+
 test('the terminal Release row offers ref retry only with the installed helper capability', async t => {
   const view = await mount(t, 'group', undefined, ['release-review'], undefined, false);
   view.document.getElementById('skill-tool-release-reviewer').click(); await view.tick();

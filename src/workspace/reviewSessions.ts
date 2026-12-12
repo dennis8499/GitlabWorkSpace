@@ -7,7 +7,7 @@ import { atomicNetworkJson, networkRuntimeRoot } from '../api/localNetworkLease'
 import type { PythonRuntime } from './pythonRuntime';
 import { reviewSessionActions } from './reviewSessionPolicy';
 import { isReviewerTool, type ReviewerToolId, type ReviewOutcomeSummary, type ReviewSessionSummary, type ReviewBudgetSummary,
-  type ReviewProgressSummary,
+  type ReviewProgressSummary, type ReleaseReviewProgress, type ReleasePublicationDiagnostic,
   type WorkflowKitRunnerBinding } from './reviewSessionProtocol';
 import { workflowKitPythonCommand } from './workflowKitRunner';
 import type { VerifiedWorkflowKitManifest } from './workflowKitIntegration';
@@ -56,6 +56,7 @@ interface ReviewJob {
   report_sha256?: string;
   report_static_sha256?: string;
   error?: string;
+  errors?: unknown;
   git_coordination?: { phase?: string; code?: string; lock_path?: string; native_code?: number };
   network_activity?: { fetch_attempt_count?: number };
   network_log?: { private_ref_cleanup_pending?: boolean };
@@ -107,7 +108,7 @@ function inspectionSummary(job: ReviewJob): Pick<ReviewSessionSummary, 'progress
 }
 
 /** Local display projection only; the native helper enforces the actual checkpoints. */
-function budgetSummary(job: ReviewJob, tool: ReviewerToolId): ReviewBudgetSummary | undefined {
+function budgetSummary(job: ReviewJob, outcome: ReviewOutcomeSummary | undefined): ReviewBudgetSummary | undefined {
   const value = job.budget as Record<string, unknown> | undefined;
   if (!value || value.schema !== 'ReviewBudget/v1' || !['balanced', 'unlimited'].includes(String(value.profile)) ||
     typeof value.started_at_epoch !== 'number' || !Number.isFinite(value.started_at_epoch) ||
@@ -126,26 +127,62 @@ function budgetSummary(job: ReviewJob, tool: ReviewerToolId): ReviewBudgetSummar
   // Project the granted window here; native checkpoints enforce the actual limit.
   let phase: ReviewBudgetSummary['phase'] = elapsed < 0 || (job.phase === 'wrap-up' && !extension) || limit !== undefined && elapsed >= limit
     ? 'wrap-up' : extension ? 'extended-investigation' : 'within-budget';
-  if (job.state === 'published') phase = reviewOutcome(job, tool)?.reviewComplete === true ? 'complete' : 'incomplete';
+  if (job.state === 'published') phase = outcome?.reviewComplete === true ? 'complete'
+    : outcome?.reviewComplete === false ? 'incomplete' : 'unknown';
   else if (terminal) phase = 'stopped';
   return { profile: value.profile as ReviewBudgetSummary['profile'], elapsedSeconds: Math.max(0, elapsed),
     ...(balanced ? { baseSeconds: Number(value.base_seconds), limitSeconds: limit,
       remainingSeconds: Math.max(0, limit! - Math.max(0, elapsed)) } : {}), extensionUsed: !!extension, phase };
 }
 
-function reviewOutcome(job: ReviewJob, tool: ReviewerToolId): ReviewOutcomeSummary | undefined {
+function reviewOutcome(job: ReviewJob, tool: ReviewerToolId, verifiedRelease = true): ReviewOutcomeSummary | undefined {
   if (job.state !== 'published') return undefined;
+  const releaseCounts = tool === 'release-reviewer'
+    ? { blockerCount: null, gapCount: null, pendingConfirmationCount: null } : undefined;
   const receiptOutcome = job.report_receipt?.review_outcome;
   const outcome = (job.review_outcome ?? receiptOutcome) as Record<string, unknown> | undefined;
   const schema = tool === 'merge-reviewer' ? 'MergeReviewOutcome/v1' : 'ReleaseReviewOutcome/v1';
-  if (outcome && outcome.schema === schema && outcome.outcome_available === true && typeof outcome.review_complete === 'boolean' &&
+  if (verifiedRelease && outcome && outcome.schema === schema && outcome.outcome_available === true && typeof outcome.review_complete === 'boolean' &&
       typeof outcome.review_status === 'string' && outcome.review_status.trim() &&
       Array.isArray(outcome.gaps) && outcome.gaps.every(gap => typeof gap === 'string') &&
       (receiptOutcome === undefined || isDeepStrictEqual(outcome, receiptOutcome))) {
-    return { reviewComplete: outcome.review_complete, reviewStatus: outcome.review_status, gaps: outcome.gaps };
+    const count = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const pending = count(outcome.pending_count), confirmation = count(outcome.pending_confirmation_count);
+    const pendingCount = pending !== null && confirmation !== null && pending !== confirmation ? null : pending ?? confirmation;
+    return { reviewComplete: outcome.review_complete, reviewStatus: outcome.review_status, gaps: outcome.gaps,
+      ...(releaseCounts ? { releaseCounts: { blockerCount: count(outcome.blocker_count), gapCount: count(outcome.gap_count),
+        pendingConfirmationCount: pendingCount } } : {}) };
   }
   return { reviewComplete: null, reviewStatus: 'unknown',
-    gaps: ['發布紀錄未保存有效的審查結果摘要，無法確認初次審查完整性。'] };
+    gaps: ['發布紀錄未保存有效的審查結果摘要，無法確認初次審查完整性。'], ...(releaseCounts ? { releaseCounts } : {}) };
+}
+
+function publicationDiagnostic(job: ReviewJob, tool: ReviewerToolId): ReleasePublicationDiagnostic | undefined {
+  if (tool !== 'release-reviewer' || job.state !== 'reviewing' || job.phase !== 'publication-retry' || !Array.isArray(job.errors)) return;
+  const value = job.errors.find(item => item && typeof item === 'object' && item.code === 'publication.io') as Record<string, unknown> | undefined;
+  if (!value) return;
+  const safe = (item: unknown, maximum: number): string | undefined => typeof item === 'string' && item.length > 0
+    ? Array.from(item, char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? ' ' : char).join('').slice(0, maximum) : undefined;
+  return { code: 'publication.io', message: safe(value.message, 2048) ?? '報告輸出失敗。',
+    ...(safe(value.stage, 128) ? { stage: safe(value.stage, 128) } : {}),
+    ...(safe(value.path, 4096) ? { path: safe(value.path, 4096) } : {}) };
+}
+
+/** Project only the selected Release helper's bounded, read-only status response. */
+export function parseReleaseReviewProgress(value: unknown, requestId: string): ReleaseReviewProgress {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('無法讀取這份上版審查的進度。');
+  const summary = value as Record<string, unknown>, counts = summary.counts as Record<string, unknown> | undefined;
+  const count = (item: unknown): item is number => typeof item === 'number' && Number.isSafeInteger(item) && item >= 0;
+  if (summary.schema !== 'ReleaseReviewStatusSummary/v1' || summary.request_id !== requestId ||
+      !['ready', 'reviewing', 'validating'].includes(String(summary.state)) ||
+      !counts || !count(counts.worklist_completed) || !count(counts.worklist_operations) ||
+      counts.worklist_completed > counts.worklist_operations) throw new Error('這份上版審查的進度尚不可用。');
+  const raw = summary.draft_remaining;
+  const remaining = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.fromEntries(
+    ['changes', 'parents', 'repositories', 'dependencies'].filter(key => count((raw as Record<string, unknown>)[key]))
+      .map(key => [key, (raw as Record<string, number>)[key]])) : undefined;
+  return { completed: counts.worklist_completed, total: counts.worklist_operations,
+    ...(remaining && Object.keys(remaining).length ? { remaining } : {}) };
 }
 
 async function plain(file: string): Promise<void> {
@@ -166,7 +203,7 @@ async function plainBytes(file: string, maxBytes = 512 * 1024): Promise<Buffer> 
   return bytes;
 }
 async function json(file: string, maxBytes = 512 * 1024): Promise<any> { return JSON.parse((await plainBytes(file, maxBytes)).toString('utf8')); }
-interface FixedReviewIdentity { baseSha: string; headSha: string; capturedAt?: string; }
+interface FixedReviewIdentity { baseSha: string; headSha: string; capturedAt?: string; releaseOutcomeConsistent?: boolean; }
 const fullSha = (value: unknown): value is string => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const digest = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex');
 function fixedPair(value: unknown): FixedReviewIdentity | undefined {
@@ -257,6 +294,38 @@ export async function readReviewFixedIdentity(job: ReviewJob, root: string, tool
   } catch { return; } // Missing or conflicting evidence is unknown, never an authorization to bypass the MR SHA gate.
 }
 
+/** Compare independent published metadata when present; old reports can lack the marker. */
+function releaseOutcomeConsistent(body: string, job: ReviewJob, fixed: FixedReviewIdentity): boolean | undefined {
+  const prefix = '<!-- release-review-report:';
+  const first = body.indexOf(prefix);
+  if (first < 0) return true;
+  if (body.indexOf(prefix, first + prefix.length) >= 0) return;
+  const marker = /^<!-- release-review-report:([A-Za-z0-9+/]+={0,2}) -->/.exec(body.slice(first));
+  if (!marker) return;
+  try {
+    const bytes = Buffer.from(marker[1], 'base64');
+    if (bytes.toString('base64') !== marker[1]) return;
+    const text = bytes.toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(bytes)) return;
+    const metadata = JSON.parse(text) as Record<string, unknown>;
+    const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+    if (!metadata || Array.isArray(metadata) || metadata.schema !== 'ReleaseReviewReport/v3' ||
+        typeof metadata.review_complete !== 'boolean' || !count(metadata.blocker_count) || !count(metadata.gap_count) ||
+        !count(metadata.pending_count)) return;
+    const reported = fixedPair(metadata);
+    if (!reported || !samePair(reported, fixed)) return;
+    const outcome = (job.review_outcome ?? job.report_receipt?.review_outcome) as Record<string, unknown> | undefined;
+    if (!outcome || typeof outcome !== 'object' || Array.isArray(outcome)) return true;
+    if (Object.hasOwn(outcome, 'review_complete') && metadata.review_complete !== outcome.review_complete) return false;
+    for (const [source, target] of [['blocker_count', 'blocker_count'], ['gap_count', 'gap_count'],
+      ['pending_count', 'pending_count'], ['pending_confirmation_count', 'pending_count']]) {
+      if (Object.hasOwn(outcome, source) && (!count(outcome[source]) || outcome[source] !== metadata[target])) return false;
+    }
+    if (Object.hasOwn(outcome, 'release_assessment') && outcome.release_assessment !== metadata.release_assessment) return false;
+    return true;
+  } catch { return; }
+}
+
 /** Verify the native report receipt before acting on a published request. */
 export async function readVerifiedReviewPublication(job: ReviewJob, runtime: string, tool: ReviewerToolId): Promise<FixedReviewIdentity | undefined> {
   if (job.state !== 'published' || !job.report_path) return;
@@ -274,6 +343,10 @@ export async function readVerifiedReviewPublication(job: ReviewJob, runtime: str
     const first = body.indexOf(start), last = body.indexOf(end);
     if (first < 0 || last <= first || body.indexOf(start, first + 1) >= 0 || body.indexOf(end, last + 1) >= 0 ||
       digest(body.slice(0, first) + body.slice(last + end.length)) !== job.report_static_sha256) return;
+    const fixed = await readReviewFixedIdentity(job, runtime, tool);
+    if (!fixed) return;
+    const consistent = releaseOutcomeConsistent(body.slice(0, first) + body.slice(last + end.length), job, fixed);
+    return consistent === undefined ? undefined : { ...fixed, releaseOutcomeConsistent: consistent };
   }
   return readReviewFixedIdentity(job, runtime, tool);
 }
@@ -382,12 +455,21 @@ export async function readReviewSessions(root: string, workspace: string, reposi
   let files: string[];
   try { files = await readdir(path.join(root, 'jobs')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
-  const results: ReviewSessionSummary[] = [];
+  const jobs: ReviewJob[] = [];
   for (const name of files.filter(file => REQUEST_ID.test(file.replace(/\.json$/, '')) && file.endsWith('.json')).slice(-1000)) {
     let job: ReviewJob;
     try { job = await readReviewJob(root, name.slice(0, -5), workspace, repositories, tool); }
     catch { continue; } // Another declared workspace may share an explicit runtime.
-    const fixed = await readReviewFixedIdentity(job, root, tool);
+    jobs.push(job);
+  }
+  const results: ReviewSessionSummary[] = [];
+  for (const job of jobs.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 100)) {
+    const publication = tool === 'release-reviewer' && job.state === 'published'
+      ? await readVerifiedReviewPublication(job, root, tool).catch(() => undefined) : undefined;
+    const fixed = tool === 'release-reviewer' && job.state === 'published' ? publication : await readReviewFixedIdentity(job, root, tool);
+    const verifiedRelease = tool !== 'release-reviewer' || job.state !== 'published' ||
+      !!publication && publication.releaseOutcomeConsistent === true;
+    const outcome = reviewOutcome(job, tool, verifiedRelease);
     const detail = job.git_coordination;
     results.push({ tool, requestId: job.request_id, repository: path.basename(job.inputs.project), repositoryPath: job.inputs.project,
       base: job.inputs.base, head: job.inputs.head, state: job.state, phase: job.phase, updatedAt: job.updated_at,
@@ -398,14 +480,14 @@ export async function readReviewSessions(root: string, workspace: string, reposi
       } } : {}),
       packCacheHits: job.pack_cache_hits ?? 0, cleanupPending: job.cleanup_pending === true,
       ...(job.network_log?.private_ref_cleanup_pending === true ? { privateRefCleanupPending: true } : {}),
-      reviewOutcome: reviewOutcome(job, tool),
-      budget: budgetSummary(job, tool),
+      reviewOutcome: outcome, publicationDiagnostic: publicationDiagnostic(job, tool),
+      budget: budgetSummary(job, outcome),
       ...inspectionSummary(job),
       baseSha: fixed?.baseSha, headSha: fixed?.headSha, capturedAt: fixed?.capturedAt,
       syncObservations: (job.sync_activity ?? []).filter(row => ['owner', 'joined', 'cached'].includes(row.mode ?? '') &&
         typeof row.synced_at === 'number' && Number.isFinite(row.synced_at)).map(row => ({ mode: row.mode!, at: new Date(row.synced_at! * 1000).toISOString() })) });
   }
-  return results.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 100);
+  return results;
 }
 export async function cancelReviewSession(root: string, id: string, workspace: string, repositories: readonly string[],
   python: PythonRuntime, skillsDirectory: string, tool: ReviewerToolId = 'merge-reviewer',

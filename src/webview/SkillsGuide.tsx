@@ -26,7 +26,7 @@ const wikiGroups = [
 
 export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, onCopy, onRun, onRunReview, onOpenSettings, kitInstalled, skillsContext,
   reviewerRepositories, onPickBranch, operationScope,
-  reviewSessions = [], reviewSessionsTool, reviewSessionsError, onLoadReviewSessions, reviewerCapabilitiesStatus, reviewerNoFetchSupported,
+  reviewSessions = [], reviewSessionsTool, reviewSessionsError, onLoadReviewSessions, onLoadReviewProgress, reviewerCapabilitiesStatus, reviewerNoFetchSupported,
   onLoadReviewerCapabilities, onCancelReview, onCopyReviewRefresh, onCopyReviewResume, onOpenReviewReport, ...context }: SkillGuideContext & {
   skillsContext?: SkillsContext;
   state: SkillGuideState;
@@ -48,6 +48,7 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
   reviewSessionsTool?: ReviewerToolId;
   reviewSessionsError?: string;
   onLoadReviewSessions?: (tool: ReviewerToolId) => void;
+  onLoadReviewProgress?: (tool: ReviewerToolId, id: string) => void;
   onCancelReview?: (tool: ReviewerToolId, id: string) => void;
   onCopyReviewRefresh?: (tool: ReviewerToolId, id: string) => void;
   onCopyReviewResume?: (tool: ReviewerToolId, id: string) => void;
@@ -183,8 +184,13 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
           <FeatureNotices id="skills-branches" items={{ '選擇分支': branchesBlocked }} />
         </div>}
         {reviewer && reviewerCapabilitiesStatus === 'error' && <p class="subtle reviewer-capabilities-error" role="status">
-          無法讀取 Reviewer 能力；提示詞仍可依已安裝 Skill 使用現有 session 介面。{' '}
+          無法讀取 Reviewer 能力；執行前仍會核對已安裝的工具。{' '}
           <button class="quiet small reviewer-capabilities-retry" type="button" onClick={() => onLoadReviewerCapabilities?.(tool as ReviewerToolId)}>重試讀取能力</button>
+        </p>}
+        {tool === 'release-reviewer' && reviewerCapabilitiesStatus === 'ready' && <p class="subtle" role="status">
+          {context.reviewerCapabilities?.schema === 'ReviewCapabilities/v1'
+            ? `已核對 ReleaseReviewer ${context.reviewerCapabilities.skill_version}；${context.reviewerCapabilities.features?.status_summary ? '支援唯讀進度' : '未宣告唯讀進度'}。`
+            : '已核對舊版 Reviewer 介面；未宣告唯讀進度。'}
         </p>}
           <details class="wiki-prompt-details"><summary>檢視提示詞預覽</summary><pre class="wiki-prompt-preview">{card.id === 'ba-verification' && prompt
             ? `在 Codex Chat 開啟時，工作台會核對三個引擎並加入受管任務交接。以下是獨立複製版的標準驗證提示詞：\n\n${prompt}` : prompt || promptError}</pre></details>
@@ -199,6 +205,7 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
           sessions={reviewSessionsTool === tool ? reviewSessions.filter(item => item.tool === tool) : []}
           privateRefCleanupRetry={supportsPrivateRefCleanup(context.reviewerCapabilities)}
           error={reviewSessionsTool === tool ? reviewSessionsError : undefined} onRefresh={() => onLoadReviewSessions(tool)}
+          onLoadProgress={tool === 'release-reviewer' && onLoadReviewProgress ? id => onLoadReviewProgress(tool, id) : undefined}
           onRun={onRunReview ? (id, action) => onRunReview(tool, id, action) : undefined} onCancel={id => onCancelReview?.(tool, id)} onCopyRefresh={id => onCopyReviewRefresh?.(tool, id)}
           onCopyResume={id => onCopyReviewResume?.(tool, id)} onOpenReport={id => onOpenReviewReport?.(tool, id)} />}
       </section>

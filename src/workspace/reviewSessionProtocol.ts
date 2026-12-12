@@ -49,6 +49,20 @@ export interface ReviewOutcomeSummary {
   reviewComplete: boolean | null;
   reviewStatus: string;
   gaps: string[];
+  releaseCounts?: { blockerCount: number | null; gapCount: number | null; pendingConfirmationCount: number | null };
+}
+
+export interface ReleaseReviewProgress {
+  completed: number;
+  total: number;
+  remaining?: Partial<Record<'changes' | 'parents' | 'repositories' | 'dependencies', number>>;
+}
+
+export interface ReleasePublicationDiagnostic {
+  code: 'publication.io';
+  message: string;
+  stage?: string;
+  path?: string;
 }
 
 /** Browser-safe projection of a local review job. */
@@ -70,6 +84,9 @@ export interface ReviewSessionSummary {
   cleanupPending?: boolean;
   privateRefCleanupPending?: boolean;
   reviewOutcome?: ReviewOutcomeSummary;
+  releaseProgress?: ReleaseReviewProgress;
+  releaseProgressError?: string;
+  publicationDiagnostic?: ReleasePublicationDiagnostic;
   baseSha?: string;
   headSha?: string;
   capturedAt?: string;
@@ -109,7 +126,7 @@ export interface ReviewBudgetSummary {
   limitSeconds?: number;
   remainingSeconds?: number;
   extensionUsed: boolean;
-  phase: 'within-budget' | 'extended-investigation' | 'wrap-up' | 'complete' | 'incomplete' | 'stopped';
+  phase: 'within-budget' | 'extended-investigation' | 'wrap-up' | 'complete' | 'incomplete' | 'unknown' | 'stopped';
 }
 export type ReviewerCapabilityFeature =
   | 'request_id' | 'read_only_view' | 'status_summary' | 'read_window' | 'updates_file'

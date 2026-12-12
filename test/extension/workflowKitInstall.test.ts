@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { parseDescriptor, WORKFLOW_KIT_RELEASES, WorkflowKitReleaseManager } from '../../src/workspace/workflowKitReleases';
@@ -10,6 +10,14 @@ import { WorkspacePanel } from '../../src/workspace/workspacePanel';
 import { readBmadWorkflow } from '../../src/workspace/bmadWorkflow';
 import { buildBmadCommand } from '../../src/workspace/bmadCommand';
 import { OperationLog } from '../../src/logging/operationLog';
+
+async function seedOfflineWheels(root: string): Promise<void> {
+  const source = process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_WHEELHOUSE;
+  if (!source) return;
+  const destination = path.join(root, '.gitlab-workspace', 'runtime', 'ba-verification', 'wheelhouse');
+  await mkdir(path.dirname(destination), { recursive: true });
+  await cp(source, destination, { recursive: true, force: false, errorOnExist: true });
+}
 
 async function pinnedReleaseTransport(source: 'github' | 'gitea', pin: { version: string; descriptorSha256: string }): Promise<typeof fetch> {
   const tag = `v${pin.version}`;
@@ -89,6 +97,7 @@ suite('Pinned WorkflowKit installation', () => {
       const target = path.join(temporary, 'Repo 中文');
       await mkdir(target); execFileSync('git', ['init', '--quiet', target]);
       const root = await realpath(target);
+      await seedOfflineWheels(root);
       // The native Git extension applies its parent-repository policy outside the workspace.
       // Register the fixture as a workspace folder, as a user selecting this Repo would.
       const added = new Promise<void>(resolve => {
@@ -102,10 +111,16 @@ suite('Pinned WorkflowKit installation', () => {
       const extensionRoot = path.resolve(__dirname, '../../..');
       const packageJSON = JSON.parse(await readFile(path.join(extensionRoot, 'package.json'), 'utf8'));
       const pinned = JSON.parse(await readFile(path.join(extensionRoot, 'release-target.json'), 'utf8'));
+      const candidateSha = process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_DESCRIPTOR_SHA256;
+      if (candidateSha) {
+        assert.ok(process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_ASSETS, 'candidate descriptor requires isolated local assets');
+        assert.match(candidateSha, /^[a-f0-9]{64}$/);
+      }
+      const pinnedKit = candidateSha ? { ...pinned.workflowKit, descriptorSha256: candidateSha } : pinned.workflowKit;
       const source = process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_SOURCE ?? 'github';
       assert.ok(source === 'github' || source === 'gitea');
       assert.equal(execFileSync('python', ['--version'], { encoding: 'utf8' }).trim(), 'Python ' + pinned.python);
-      const transport = await pinnedReleaseTransport(source, pinned.workflowKit);
+      const transport = await pinnedReleaseTransport(source, pinnedKit);
       let online = true, requests = 0;
       const manager = new WorkflowKitReleaseManager(path.join(temporary, 'storage'), async (input, init) => {
         requests++;
@@ -114,8 +129,8 @@ suite('Pinned WorkflowKit installation', () => {
       });
       const [selected] = await manager.refresh(source);
       assert.ok(selected, 'the pinned WorkflowKit release is available from ' + source);
-      assert.equal(selected.version, pinned.workflowKit.version);
-      assert.equal(selected.descriptorSha256, pinned.workflowKit.descriptorSha256);
+      assert.equal(selected.version, pinnedKit.version);
+      assert.equal(selected.descriptorSha256, pinnedKit.descriptorSha256);
       const expectedSkills = [...selected.descriptor.skills].sort();
       configuration = vscode.workspace.getConfiguration('gitlabWorkspace', vscode.Uri.file(root));
       previous = configuration.inspect<string>(setting);
@@ -203,6 +218,7 @@ suite('Pinned WorkflowKit installation', () => {
         const external = path.join(temporary, `外部 ${profile}`); await mkdir(external);
         if (profile === 'repository') execFileSync('git', ['init', '--quiet', external]);
         const externalRoot = await realpath(external);
+        await seedOfflineWheels(externalRoot);
         await mkdir(path.join(externalRoot, '_bmad'), { recursive: true });
         await writeFile(path.join(externalRoot, '_bmad', 'config.toml'), '# user BMAD\n');
         await configuration.update(setting, externalRoot, configurationTarget);

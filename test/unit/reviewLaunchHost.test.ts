@@ -8,6 +8,7 @@ import * as installed from '../../src/workspace/installedReviewer';
 import * as capabilities from '../../src/workspace/reviewerCapabilities';
 import * as pythonRuntime from '../../src/workspace/pythonRuntime';
 import * as sessions from '../../src/workspace/reviewSessions';
+import * as kitRunner from '../../src/workspace/workflowKitRunner';
 import { reviewRunnerRuntime } from '../../src/workspace/reviewLaunch';
 import type { ReviewLaunchRequest } from '../../src/workspace/reviewLaunchProtocol';
 import type { InstalledReviewerBinding } from '../../src/workspace/reviewSessionProtocol';
@@ -51,6 +52,40 @@ async function fixture(t: test.TestContext) {
   };
   return { root, runtime, project, panel, requestId, job, save, binding };
 }
+
+test('Host reads only the selected Release progress on demand and rejects a changed saved binding', async t => {
+  const f = await fixture(t), context = f.panel.getSkillsContext();
+  context.releaseReviewRuntimeRoot = f.runtime; context.availableFeatures.push('release-review');
+  f.binding.tool = 'release-reviewer';
+  f.binding.script_path = path.join(f.root, '.agents/skills/release-reviewer/scripts/review_session.py');
+  await mkdir(path.join(f.runtime, 'jobs'), { recursive: true });
+  await writeFile(path.join(f.runtime, '.release-reviewer-runtime.json'), JSON.stringify({ schema: 'ReleaseReviewRuntime/v1', directory: f.runtime }));
+  await writeFile(path.join(f.runtime, 'jobs', f.requestId + '.json'), JSON.stringify({ ...f.job, schema: 'ReleaseReviewSession/v1' }));
+  t.mock.method(capabilities, 'readReviewerCapabilities', async () => ({ schema: 'ReviewCapabilities/v1', tool: 'release-reviewer',
+    prepare_evidence: true, features: { status_summary: true } } as any));
+  const summary = { schema: 'ReleaseReviewStatusSummary/v1', request_id: f.requestId, state: 'reviewing',
+    counts: { worklist_completed: 2, worklist_operations: 4 }, draft_remaining: { changes: 1, dependencies: 2 } };
+  const command = t.mock.method(kitRunner, 'workflowKitPythonCommand', async (...[_python, _runner, args, options]: Parameters<typeof kitRunner.workflowKitPythonCommand>) => {
+    assert.equal(options?.readOnly, true);
+    assert.deepEqual(args.slice(-6), ['status', '--summary', '--runtime-root', f.runtime, '--request-id', f.requestId]);
+    return { executable: process.execPath, args: ['-e', `process.stdout.write(${JSON.stringify(JSON.stringify(summary))})`] };
+  });
+  const messages: any[] = [];
+  f.panel.post = (message: unknown) => messages.push(message);
+  await f.panel.loadReviewSessions('r', 'release-reviewer');
+  assert.equal(command.mock.callCount(), 0);
+  await f.panel.loadReviewSessions('r', 'release-reviewer', f.requestId);
+  assert.equal(command.mock.callCount(), 1);
+  assert.deepEqual(messages.at(-1).sessions[0].releaseProgress, { completed: 2, total: 4, remaining: { changes: 1, dependencies: 2 } });
+  const launch = path.join(reviewRunnerRuntime(f.runtime), 'launch', f.requestId + '.json');
+  await mkdir(path.dirname(launch), { recursive: true });
+  await writeFile(launch, JSON.stringify({ schema: 'ReviewLaunchRequest/v1', tool: 'release-reviewer', request_id: f.requestId,
+    workspace: f.root, project: f.project, runtime_root: f.runtime, base: 'origin/main', head: 'feature/change', draft_format: 'v3',
+    binding: { ...f.binding, payload_sha256: 'f'.repeat(64) } }));
+  await f.panel.loadReviewSessions('r', 'release-reviewer', f.requestId);
+  assert.equal(command.mock.callCount(), 1);
+  assert.match(messages.at(-1).sessions[0].releaseProgressError, /原綁定/);
+});
 test('an unverified installation blocks the copy and launch capability probes', async t => {
   const f = await fixture(t), inputs = { 'merge-repo.repo': f.project, 'merge-repo.base': 'origin/main', 'merge-repo.head': 'feature/change' };
   const probe = t.mock.method(capabilities, 'readReviewerCapabilities', async () => assert.fail('the helper was executed'));
