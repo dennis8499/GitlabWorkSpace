@@ -559,8 +559,14 @@ test('both published reviewer cards distinguish publication from incomplete, com
     open.click(); await view.tick();
     assert.equal(view.requests.findLast(request => request.type === 'openReviewReport').tool, tool);
     await send({ reviewComplete: true, reviewStatus: 'complete', gaps: [] });
-    assert.equal(view.document.querySelector('.review-outcome').textContent, '審查覆蓋：完整');
-    assert.equal(view.document.querySelector('.review-outcome').classList.contains('warning'), false);
+    const outcome = view.document.querySelector('.review-outcome');
+    assert.equal(outcome.querySelector('p').textContent, '審查覆蓋：完整');
+    assert.equal(outcome.classList.contains('warning'), false);
+    if (tool === 'release-reviewer') {
+      assert.match(outcome.textContent, /發布時：阻擋 未知 項 · 缺口 未知 項 · 人工核對 未知 項/);
+    } else {
+      assert.doesNotMatch(outcome.textContent, /發布時：/);
+    }
     await send({ reviewComplete: null, reviewStatus: 'unknown', gaps: ['舊發布紀錄無摘要。'] });
     assert.match(view.document.querySelector('.review-outcome').textContent, /審查覆蓋：未知/);
     assert.match(view.document.querySelector('.review-outcome').textContent, /舊發布紀錄無摘要/);
