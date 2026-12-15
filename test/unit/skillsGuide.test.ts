@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 import { buildSkillGuideContext, canCopySkillPrompt, getSkillGuideCard, restoreSkillGuideState, skillGuideTools, getSkillGuideCards } from '../../src/webview/skillsGuideData';
 import { buildSkillGuidePrompt, resolveReviewerRepository } from '../../src/workspace/skillGuideCommands';
@@ -43,38 +41,16 @@ test('an explicit user output style request survives copied prompts without dupl
   assert.equal(withOutputStyle(prompt), prompt);
 });
 
-test('both Analysis profiles expose the frozen analysis capabilities while BMAD has its own page', () => {
-  const snapshot = JSON.parse(readFileSync(path.join(__dirname, '../../../test/fixtures/workflowkit-release-1.0.0/capabilities.json'), 'utf8'));
-  const current = JSON.parse(readFileSync(path.join(__dirname, '../../../test/fixtures/workflowkit-release-1.3.1/capabilities.json'), 'utf8'));
+test('both profiles expose the supported Wiki and review cards', () => {
   for (const profile of ['group', 'repository'] as const) {
-    assert.equal(snapshot.capabilities[profile].includes('bmad-workflow'), false);
-    assert.equal(snapshot.capabilities[profile].length, 14);
-    const legacyCards = getSkillGuideCards(profile).filter(card => card.tool !== 'commit-reviewer' && card.id !== 'ba-verification');
-    assert.deepEqual(legacyCards.filter(card => card.id !== 'visualize').map(card => card.id).sort(), snapshot.capabilities[profile]);
-    assert.ok(current.capabilities[profile].includes('bmad-workflow'));
-    assert.deepEqual(legacyCards.map(card => card.id).sort(),
-      current.capabilities[profile].filter((capability: string) => capability !== 'bmad-workflow'));
-    const latest = JSON.parse(readFileSync(path.join(__dirname, '../../../test/fixtures/workflowkit-release-1.5.0/capabilities.json'), 'utf8'));
-    assert.deepEqual(getSkillGuideCards(profile).filter(card => card.id !== 'ba-verification').map(card => card.id).sort(),
-      latest.capabilities[profile].filter((capability: string) => !['bmad-workflow', 'model-routing'].includes(capability)));
+    assert.deepEqual(getSkillGuideCards(profile).map(card => card.id).sort(), [
+      'adr', 'archaeology', 'audit', 'functional-exploration', 'ingest', 'lint', 'merge-repo', 'query',
+      'release-review', 'synthesis', 'visualize'
+    ]);
   }
 });
 
-test('copied BA prompts keep the standard-library workflow in both profiles', () => {
-  for (const profile of ['group', 'repository'] as const) {
-    const card = getSkillGuideCards(profile).find(candidate => candidate.id === 'ba-verification');
-    assert.ok(card);
-    assert.equal(card.fields.some(field => field.id === 'repo'), profile === 'group');
-    const inputs = { 'ba-verification.repo': context.repositories[0].path, 'ba-verification.document': 'docs/自撰 BA.md',
-      'ba-verification.destination': '對話', 'wiki.profile': profile };
-    const prompt = buildSkillGuidePrompt(card, inputs, { ...context, profile, root: context.repositories[0].path });
-    assert.match(prompt, /docs\/自撰 BA\.md/);
-    assert.match(prompt, /ba-verification-workflow\.md/);
-    assert.doesNotMatch(prompt, /WorkflowKit runner|\.venv|agent\/model\.json/);
-  }
-});
-
-test('four tool entrances retain Wiki drafts and supported default selections', () => {
+test('three tool entrances retain Wiki drafts and supported default selections', () => {
   const state = restoreSkillGuideState(undefined, { 'query.question': '退款流程？\n請附來源。' }, 'query');
   assert.equal(state.tool, 'codebase-wiki');
   assert.equal(state.selections['codebase-wiki'], 'query');
@@ -105,7 +81,7 @@ test('release checks require manual Repo/base/head and preserve literal Unicode 
   assert.match(prompt, /審查準則、固定證據、報告與完成門檻以該 Skill 為準/);
   assert.doesNotMatch(prompt, /technical_details|ReleaseReviewDraft|base_sha/);
   assert.doesNotMatch(prompt, /release_report\.py|evidence\.py batch|--retain-on-validation-error/);
-  assert.throws(() => buildSkillGuidePrompt(card, { ...inputs, 'release-review.mode': '直接比較', 'release-review.output': 'Markdown＋JSON' }, context), /只接受 Repo/);
+  assert.throws(() => buildSkillGuidePrompt(card, { ...inputs, 'release-review.mode': '直接比較', 'release-review.output': 'Markdown＋JSON' }, context), /不支援的欄位/);
   for (const ref of ['HEAD', 'refs/tags/v1', 'f'.repeat(40), 'main~1']) assert.equal(canCopySkillPrompt(card, { ...inputs, 'release-review.head': ref }), false);
 });
 

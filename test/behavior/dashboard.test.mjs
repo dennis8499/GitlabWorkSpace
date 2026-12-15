@@ -2279,8 +2279,7 @@ test('shows one selected Wiki feature and builds prompts from the actual local R
   assert.equal(document.querySelector('.wiki-guide-intro'), null);
   assert.deepEqual([...document.querySelectorAll('.skills-feature-navigation button')].map(button => button.id.replace('skill-feature-','')).sort(), [
     'ingest', 'query', 'functional-exploration', 'lint', 'audit', 'adr',
-    'synthesis', 'visualize', 'business-analysis', 'ba-verification',
-    'system-analysis', 'system-design', 'notebooklm-export', 'archaeology'
+    'synthesis', 'visualize', 'archaeology'
   ].sort());
 
   assert.equal(selectedSkillFeature(document), 'query');
@@ -2561,7 +2560,7 @@ test('blocks Wiki prompt copying until the VS Code Group workspace, Repo scan, a
   assert.ok(document.querySelector('.skills-feature-navigation'));
   assert.equal(document.querySelector('.wiki-guide-intro'), null);
 });
-test('four Skills tools preserve legacy Wiki drafts and isolate release inputs across roots and reopening', async (t) => {
+test('Skills tabs preserve legacy Wiki drafts and isolate release inputs across roots and reopening', async (t) => {
   const selectedRepo = 'C:/工作區 with spaces/service';
   const data = withGroupGuide(snapshot('sa'), [{ name: 'service', path: selectedRepo }, { name: 'alpha', path: 'C:/workspace/team/alpha' }]);
   const view = await mount({ mode: 'sa', scopeKey: 'team-scope',
@@ -2576,7 +2575,8 @@ test('four Skills tools preserve legacy Wiki drafts and isolate release inputs a
     input.dispatchEvent(new view.dom.window.Event(event, { bubbles: true }));
     await view.tick();
   };
-  assert.equal(document.querySelectorAll('.skills-tool-tabs [role=tab]').length, 4);
+  assert.deepEqual([...document.querySelectorAll('.skills-tool-tabs [role=tab]')].map(tab => tab.id),
+    ['skill-tool-codebase-wiki', 'skill-tool-merge-reviewer', 'skill-tool-release-reviewer']);
   assert.equal(document.querySelector('[id="wiki-input-query.question"]').value, '保留的 Wiki 問題');
   await change('.skills-tool-selector select', 'release-reviewer');
   assert.equal(selectedSkillFeature(document), 'release-review');

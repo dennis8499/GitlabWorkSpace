@@ -1,7 +1,69 @@
 import type { InstalledReviewerBinding, ReviewerCapabilities, ReviewerToolId } from './reviewSessionProtocol';
 
-export interface ReviewLaunchRequest {
-  schema: 'ReviewLaunchRequest/v1';
+export type DeploymentOrder = 'entry' | 'peer' | 'either';
+export interface RolloutPeer {
+  path: string;
+  rollout: { current?: string; planned?: string; deploy_first?: DeploymentOrder; rollback_first?: DeploymentOrder | 'none' };
+}
+export interface ReviewOptions {
+  compare_with?: string;
+  previous_request_id?: string;
+  workspace_context?: { repositories: RolloutPeer[] };
+  no_fsmonitor?: boolean;
+}
+export function advancedReviewFeatures(v2: boolean, capabilities?: ReviewerCapabilities) {
+  const merge = capabilities?.schema === 'MergeReviewCapabilities/v1' ? capabilities.features : undefined;
+  const release = capabilities?.schema === 'ReviewCapabilities/v1' && capabilities.tool === 'release-reviewer' ? capabilities.features : undefined;
+  return { compare: v2 && (merge?.compare_with === true || release?.review_history === true),
+    rollout: v2 && release?.rollout_review === true, fsmonitor: v2 && release?.fsmonitor_control === true };
+}
+
+export function reviewOptions(request: ReviewOptions): ReviewOptions {
+  return { ...(request.compare_with !== undefined ? { compare_with: request.compare_with } : {}),
+    ...(request.previous_request_id !== undefined ? { previous_request_id: request.previous_request_id } : {}),
+    ...(request.workspace_context !== undefined ? { workspace_context: request.workspace_context } : {}),
+    ...(request.no_fsmonitor !== undefined ? { no_fsmonitor: request.no_fsmonitor } : {}) };
+}
+
+export function parseReviewOptions(tool: ReviewerToolId, inputs: Record<string, string>): ReviewOptions {
+  const previous = inputs[tool === 'merge-reviewer' ? 'merge-repo.previous' : 'release-review.previous'];
+  if (tool === 'merge-reviewer') return previous ? { compare_with: previous } : {};
+  const peers = inputs['release-review.rollout'];
+  const monitor = inputs['release-review.noFsmonitor'];
+  if (monitor && monitor !== 'true' && monitor !== 'false') throw new Error('檔案監控設定無效。');
+  return { ...(previous ? { previous_request_id: previous } : {}),
+    ...(peers ? { workspace_context: { repositories: JSON.parse(peers) } } : {}),
+    ...(monitor === 'true' ? { no_fsmonitor: true } : {}) };
+}
+
+export function validateReviewOptions(tool: ReviewerToolId, options: ReviewOptions, project: string, id?: string) {
+  const invalid = new Error('進階審查參數無效，請檢查歷次審查、關聯 Repo、版本及部署順序。');
+  if (tool === 'merge-reviewer' ? options.previous_request_id !== undefined || options.workspace_context !== undefined ||
+    options.no_fsmonitor !== undefined : options.compare_with !== undefined) throw invalid;
+  if (options.no_fsmonitor !== undefined && typeof options.no_fsmonitor !== 'boolean') throw invalid;
+  for (const previous of [options.previous_request_id, options.compare_with]) {
+    if (previous !== undefined && (typeof previous !== 'string' || !/^[a-f0-9]{32}$/.test(previous) || previous === id)) throw invalid;
+  }
+  const context = options.workspace_context;
+  if (context === undefined) return;
+  if (!context || Object.keys(context).length !== 1 || !Array.isArray(context.repositories) || !context.repositories.length) throw invalid;
+  const paths = new Set([project]);
+  for (const peer of context.repositories) {
+    if (!peer || Object.keys(peer).length !== 2 || typeof peer.path !== 'string' || !peer.path || paths.has(peer.path)) throw invalid;
+    paths.add(peer.path);
+    const plan = peer.rollout;
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan) ||
+      Object.keys(plan).some(k => !['current', 'planned', 'deploy_first', 'rollback_first'].includes(k)) ||
+      plan.deploy_first !== undefined && !['entry', 'peer', 'either'].includes(plan.deploy_first) ||
+      plan.rollback_first !== undefined && !['entry', 'peer', 'either', 'none'].includes(plan.rollback_first)) throw invalid;
+    for (const ref of [plan.current, plan.planned]) {
+      if (ref !== undefined && (typeof ref !== 'string' || !ref || /^-|[\s\p{Cc}]|^refs\/(?!heads\/|remotes\/)/u.test(ref))) throw invalid;
+    }
+  }
+}
+
+export interface ReviewLaunchRequest extends ReviewOptions {
+  schema: 'ReviewLaunchRequest/v1' | 'ReviewLaunchRequest/v2';
   tool: ReviewerToolId;
   request_id: string;
   workspace: string;

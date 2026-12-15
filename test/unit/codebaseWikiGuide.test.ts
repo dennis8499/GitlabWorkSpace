@@ -5,21 +5,17 @@ import {
 } from '../../src/webview/codebaseWikiGuideData';
 
 test('defines the complete offline Codebase LLM Wiki guide and working default selections', () => {
-  assert.equal(wikiGuideCards.length, 15);
+  assert.equal(wikiGuideCards.length, 10);
   assert.deepEqual(wikiGuideCards.map((card) => card.id), [
-    'install', 'ingest', 'query', 'functional-exploration', 'lint', 'audit', 'adr', 'synthesis', 'visualize', 'business-analysis',
-    'ba-verification', 'system-analysis', 'system-design', 'notebooklm-export', 'archaeology'
+    'install', 'ingest', 'query', 'functional-exploration', 'lint', 'audit', 'adr', 'synthesis', 'visualize', 'archaeology'
   ]);
 
   const defaults = createDefaultWikiGuideInputs();
   assert.equal(defaults['install.operation'], undefined);
   assert.equal(defaults['ingest.mode'], '互動');
   assert.equal(defaults['lint.operation'], '品質檢查');
-  assert.equal(defaults['notebooklm-export.root'], '.');
-  assert.equal(defaults['ba-verification.destination'], '對話');
   assert.equal(wikiGuideCards.find((card) => card.id === 'install')!.fields.length, 0);
   assert.equal(canCopyWikiPrompt(wikiGuideCards.find((card) => card.id === 'install')!, defaults), false);
-  assert.equal(canCopyWikiPrompt(wikiGuideCards.find((card) => card.id === 'notebooklm-export')!, defaults), true);
 });
 
 test('Wiki workspace context points helpers at the managed WorkflowKit runner', () => {
@@ -80,7 +76,6 @@ test('preserves the selected Wiki authorization policy in generated prompts', ()
   assert.match(buildWikiGuidePrompt('query', inputs), /不修改任何檔案/);
   assert.match(buildWikiGuidePrompt('lint', inputs), /修復前等待我確認/);
   assert.match(buildWikiGuidePrompt('audit', inputs), /不得執行程式、測試或自動修正/);
-  assert.match(buildWikiGuidePrompt('notebooklm-export', inputs), /等待我一次確認/);
   assert.match(buildWikiGuidePrompt('archaeology', inputs), /唯讀調查/);
 
   const batchInputs = { ...inputs, 'ingest.mode': '批次' };
@@ -89,9 +84,6 @@ test('preserves the selected Wiki authorization policy in generated prompts', ()
   assert.match(buildWikiGuidePrompt('lint', { ...inputs, 'lint.operation': '重建索引' }), /重建 wiki\/index\.md/);
   assert.match(buildWikiGuidePrompt('adr', inputs), /改採事件佇列/);
   assert.match(buildWikiGuidePrompt('synthesis', inputs), /付款重試/);
-  assert.match(buildWikiGuidePrompt('business-analysis', inputs), /整體系統/);
-  assert.match(buildWikiGuidePrompt('system-analysis', inputs), /solution-neutral/);
-  assert.match(buildWikiGuidePrompt('system-design', inputs), /architecture views/);
 });
 
 test('adds the selected Group and actual local Repo names and paths to copied prompts', () => {
@@ -198,4 +190,19 @@ test('selected Group Repo remains the source for full ingest and exploration', (
   assert.match(exploration, /只探索所選 Repo/);
   assert.doesNotMatch(exploration, /逐一探索所選 Group/);
   assert.doesNotMatch(exploration, /品質檢查只讀檔/);
+});
+
+test('v9 business page types preserve the Group source, preview and whole-scope coverage', () => {
+  const context = { profile: 'group' as const, root: 'C:/group', wikiContractVersion: 9, repositories: [{ name: 'alpha', path: 'C:/group/alpha' }] };
+  for (const [pageType, directory] of [['業務流程', 'processes'], ['業務規則', 'rules'], ['業務需求', 'requirements']]) {
+    const inputs = { 'wiki.sourceRepo': 'C:/group/alpha', 'wiki.scope': 'repository', 'ingest.scope': '全部專案', 'ingest.pageType': pageType };
+    const prompt = buildWikiGuidePrompt('ingest', inputs, context);
+    assert.ok(prompt.includes('wiki/' + directory + '/'));
+    assert.match(prompt, /預覽/);
+    assert.match(prompt, /alpha/);
+    assert.match(prompt, /ingest-coverage/);
+    if (pageType === '業務需求') assert.match(prompt, /AC-\*/);
+    assert.throws(() => buildWikiGuidePrompt('ingest', inputs, { ...context, wikiContractVersion: 8 }), /v9/);
+    assert.match(buildWikiGuidePrompt('ingest', { ...inputs, 'ingest.mode': '批次' }, context), /批次/);
+  }
 });

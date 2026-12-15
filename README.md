@@ -1,13 +1,17 @@
 # GitLab Workspace for VS Code
 
-在 VS Code 管理本機 Git 倉庫與 GitLab 群組的專案、Issue 和 Merge Request。工作台也提供 Skills、Codebase Wiki、BA 可行性驗證、BMAD 及 Reviewer 流程。
+在 VS Code 管理本機 Git 倉庫與 GitLab 群組的專案、Issue 和 Merge Request。工作台也提供 Skills、Codebase Wiki、BMAD 及 Reviewer 流程。
+
+## 工作流程包相容性
+
+0.63.0 保留 Git 提交、MR、BMAD 和一般分支審查。正式 WorkflowKit 2.0.0 支援新版 Wiki 頁面。離線安裝 2.1.0 後，可直接執行唯讀 Wiki Doctor、比對已發布的審查，以及設定跨 Repo 部署與回復順序。詳見[離線安裝與審查操作](docs/user-guide.md#skillswiki-與審查)。
 
 ## 快速開始
 
 1. 在 VS Code 選擇 **Extensions → Install from VSIX…**，安裝 [正式發布的 VSIX](https://github.com/dennis8499/GitlabWorkSpace/releases)。
 2. 開啟專案資料夾，從命令面板執行 **開啟工作台**。側欄的 **儲存庫** 和 **一鍵掃描工作區 Repo** 可直接使用。
 3. 要瀏覽遠端工作時，執行 **連線 GitLab**，輸入站台及個人存取權杖，再選擇 Group。多帳號可從 **管理 GitLab 帳號** 切換。
-4. 要執行 Skills、Wiki、BA 或 BMAD，從 **工具與環境** 安裝 WorkflowKit，再開啟 **工作流程**。選擇 **在 Codex Chat 開啟**，確認草稿後自行送出。
+4. 要執行 Skills、Wiki 或 BMAD，從 **工具與環境** 安裝 WorkflowKit，再開啟 **工作流程**。選擇 **在 Codex Chat 開啟**，確認草稿後自行送出。
 
 VS Code 的相容版本範圍以套件的 [`engines.vscode`](package.json) 為準，GitLab CE 最低版本為 16.11.10。版本、權限與可用能力會影響個別遠端操作。本機 Git、已安裝的 Skills 與 BMAD 可在 GitLab 離線時使用。完整環境、帳號及安全設定見 [使用指南](docs/user-guide.md)及[本機工作流程](docs/gitlab-independent-workflows.md)。
 
@@ -19,7 +23,7 @@ VS Code 的相容版本範圍以套件的 [`engines.vscode`](package.json) 為�
 | 我的工作 | 查看指派的 Issue、看板及關係圖，編輯需求、討論、附件、子工作與工時 |
 | 待審查 | 查閱 MR 與固定版本的 diff，執行 Reviewer，留言及依伺服器能力執行核准或合併 |
 | 版控 | 使用原生 Diff、暫存與提交、操作分支、遠端及 Stash |
-| 工作流程 | 查詢與維護 Wiki、驗證 BA 需求，透過 BMAD 和 Codex Chat 工作 |
+| 工作流程 | 查詢與維護 Wiki、整理業務流程、規則及需求，透過 BMAD 和 Codex Chat 工作 |
 | 工具與環境 | 管理帳號及 WorkflowKit、查看診斷和 VS Code 原生 Log |
 
 側欄、工作台與鍵盤操作見 [介面操作說明](docs/ui-navigation.md)。安全寫入、快取及連線復原見 [本機網路負載控制](docs/network-policy.md)。

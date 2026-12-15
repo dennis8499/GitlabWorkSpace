@@ -7,6 +7,8 @@ export interface WorkflowKitRunnerBinding {
   script_path: string;
   script_sha256: string;
   review_launch_request?: 1;
+  review_launch_versions?: readonly number[];
+  wiki_doctor?: 1;
   review_launch_no_fetch?: true;
   review_launch_sha256?: string;
   read_only_inspection?: true;
@@ -18,6 +20,7 @@ export interface WorkflowKitRunnerBinding {
 export function workflowKitRunnerIdentity(binding: WorkflowKitRunnerBinding): WorkflowKitRunnerBinding {
   return {
     script_path: binding.script_path, script_sha256: binding.script_sha256,
+    ...(binding.review_launch_versions ? { review_launch_versions: binding.review_launch_versions } : {}),
     ...(binding.review_launch_request !== undefined ? { review_launch_request: binding.review_launch_request } : {}),
     ...(binding.review_launch_no_fetch !== undefined ? { review_launch_no_fetch: binding.review_launch_no_fetch } : {}),
     ...(binding.review_launch_sha256 !== undefined ? { review_launch_sha256: binding.review_launch_sha256 } : {}),
@@ -53,6 +56,10 @@ export interface ReviewOutcomeSummary {
 }
 
 export interface ReleaseReviewProgress {
+  pendingUpdate?: boolean;
+  readEvidence?: number;
+  unread?: boolean;
+  nextAction?: string;
   completed: number;
   total: number;
   remaining?: Partial<Record<'changes' | 'parents' | 'repositories' | 'dependencies', number>>;
@@ -83,9 +90,11 @@ export interface ReviewSessionSummary {
   packCacheHits: number;
   cleanupPending?: boolean;
   privateRefCleanupPending?: boolean;
+  comparisonAvailable?: boolean;
   reviewOutcome?: ReviewOutcomeSummary;
   releaseProgress?: ReleaseReviewProgress;
   releaseProgressError?: string;
+  publicationDetails?: string[];
   publicationDiagnostic?: ReleasePublicationDiagnostic;
   baseSha?: string;
   headSha?: string;
@@ -131,7 +140,9 @@ export interface ReviewBudgetSummary {
 export type ReviewerCapabilityFeature =
   | 'request_id' | 'read_only_view' | 'status_summary' | 'read_window' | 'updates_file'
   | 'durable_review_progress' | 'phase_metrics' | 'literal_search_batch' | 'patch_encoding'
-  | 'operation_diagnostics' | 'launch_preflight' | 'read_only_inspection' | 'managed_paging' | 'private_ref_cleanup_retry';
+  | 'operation_diagnostics' | 'launch_preflight' | 'read_only_inspection' | 'managed_paging' | 'private_ref_cleanup_retry'
+  | 'rollout_review' | 'review_history' | 'fsmonitor_control' | 'published_outcome_paging'
+  | 'published_network_log_paging' | 'evidence_completion_guard' | 'release_candidates';
 export interface ReviewerSessionCapabilities {
   schema: 'ReviewCapabilities/v1';
   tool: ReviewerToolId;
@@ -166,6 +177,11 @@ export interface NativeMergeReviewerCapabilities {
     completion_preview?: boolean;
     scope_notes?: boolean;
     no_fetch?: boolean;
+    summary_status?: boolean;
+    compare_with?: boolean;
+    outcome_summaries?: boolean;
+    verified_coverage_v5?: boolean;
+    publication_receipt_v2?: boolean;
   };
 }
 

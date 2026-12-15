@@ -47,7 +47,8 @@ interface ReviewJob {
   phase: string;
   updated_at: string;
   inputs: { workspace: string; workspace_file?: string | null; project: string; base: string; head: string;
-    no_fetch?: boolean; refresh?: boolean };
+    no_fetch?: boolean; refresh?: boolean; compare_with?: string; previous_request_id?: string; no_fsmonitor?: boolean;
+    workspace_context?: ReviewLaunchRequest['workspace_context'] | null };
   input_digest?: string;
   context_dir?: string;
   selected_repo?: string;
@@ -65,7 +66,7 @@ interface ReviewJob {
   sync_activity?: Array<{ mode?: string; synced_at?: number }>;
   cleanup_pending?: boolean;
   review_outcome?: unknown;
-  report_receipt?: { policy?: string; static_body_sha256?: string; review_outcome?: unknown };
+  report_receipt?: { policy?: string; fixed_byte_counts?: unknown; static_body_sha256?: string; review_outcome?: unknown };
   finished_at_epoch?: number;
   budget?: unknown;
   progress?: unknown;
@@ -135,21 +136,22 @@ function budgetSummary(job: ReviewJob, outcome: ReviewOutcomeSummary | undefined
       remainingSeconds: Math.max(0, limit! - Math.max(0, elapsed)) } : {}), extensionUsed: !!extension, phase };
 }
 
-function reviewOutcome(job: ReviewJob, tool: ReviewerToolId, verifiedRelease = true): ReviewOutcomeSummary | undefined {
+function reviewOutcome(job: ReviewJob, tool: ReviewerToolId, verifiedPublication = true): ReviewOutcomeSummary | undefined {
   if (job.state !== 'published') return undefined;
   const releaseCounts = tool === 'release-reviewer'
     ? { blockerCount: null, gapCount: null, pendingConfirmationCount: null } : undefined;
   const receiptOutcome = job.report_receipt?.review_outcome;
   const outcome = (job.review_outcome ?? receiptOutcome) as Record<string, unknown> | undefined;
   const schema = tool === 'merge-reviewer' ? 'MergeReviewOutcome/v1' : 'ReleaseReviewOutcome/v1';
-  if (verifiedRelease && outcome && outcome.schema === schema && outcome.outcome_available === true && typeof outcome.review_complete === 'boolean' &&
+  if (verifiedPublication && outcome && outcome.schema === schema && outcome.outcome_available === true && typeof outcome.review_complete === 'boolean' &&
       typeof outcome.review_status === 'string' && outcome.review_status.trim() &&
       Array.isArray(outcome.gaps) && outcome.gaps.every(gap => typeof gap === 'string') &&
       (receiptOutcome === undefined || isDeepStrictEqual(outcome, receiptOutcome))) {
     const count = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
     const pending = count(outcome.pending_count), confirmation = count(outcome.pending_confirmation_count);
     const pendingCount = pending !== null && confirmation !== null && pending !== confirmation ? null : pending ?? confirmation;
-    return { reviewComplete: outcome.review_complete, reviewStatus: outcome.review_status, gaps: outcome.gaps,
+    return { reviewComplete: outcome.review_complete, reviewStatus: outcome.review_status.slice(0, 256),
+      gaps: [...outcome.gaps.slice(0, 50).map(gap => gap.slice(0, 512)), ...(outcome.gaps.length > 50 ? [`另有 ${outcome.gaps.length - 50} 項，請開啟報告。`] : [])],
       ...(releaseCounts ? { releaseCounts: { blockerCount: count(outcome.blocker_count), gapCount: count(outcome.gap_count),
         pendingConfirmationCount: pendingCount } } : {}) };
   }
@@ -181,7 +183,12 @@ export function parseReleaseReviewProgress(value: unknown, requestId: string): R
   const remaining = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.fromEntries(
     ['changes', 'parents', 'repositories', 'dependencies'].filter(key => count((raw as Record<string, unknown>)[key]))
       .map(key => [key, (raw as Record<string, number>)[key]])) : undefined;
+  const progress = summary.review_progress as Record<string, unknown> | undefined;
   return { completed: counts.worklist_completed, total: counts.worklist_operations,
+    ...(typeof progress?.pending_update === 'boolean' ? { pendingUpdate: progress.pending_update } : {}),
+    ...(count(progress?.read_evidence_count) ? { readEvidence: progress.read_evidence_count } : {}),
+    ...(progress && Object.hasOwn(progress, 'unread_cursor') ? { unread: progress.unread_cursor != null } : {}),
+    ...(typeof progress?.next_action === 'string' && progress.next_action ? { nextAction: progress.next_action.slice(0, 512) } : {}),
     ...(remaining && Object.keys(remaining).length ? { remaining } : {}) };
 }
 
@@ -214,6 +221,38 @@ function fixedPair(value: unknown): FixedReviewIdentity | undefined {
 }
 function samePair(first: FixedReviewIdentity, second: FixedReviewIdentity): boolean { return first.baseSha === second.baseSha && first.headSha === second.headSha; }
 
+// Match the native helpers' UTF-8, compact, key-sorted JSON for publication indexes.
+function canonicalIndex(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(canonicalIndex).join(',') + ']';
+  if (value && typeof value === 'object') return '{' + Object.entries(value)
+    .sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+    .map(([key, item]) => JSON.stringify(key) + ':' + canonicalIndex(item)).join(',') + '}';
+  return JSON.stringify(value);
+}
+
+function validMergeReceipt(job: ReviewJob, raw: Buffer, staticBody: string, start: string, end: string) {
+  const receipt = job.report_receipt!;
+  const outcome = receipt.review_outcome as Record<string, unknown> | undefined;
+  if (job.review_outcome && outcome && !isDeepStrictEqual(job.review_outcome, outcome)) return false;
+  if (receipt.policy === 'merge-report-static-body/v1') return digest(staticBody) === receipt.static_body_sha256;
+  if (receipt.policy !== 'merge-report-static-body/v2' || !outcome || outcome.schema !== 'MergeReviewOutcome/v1' ||
+      outcome.outcome_available !== true || typeof outcome.review_complete !== 'boolean' || !Array.isArray(outcome.gaps) ||
+      typeof outcome.review_status !== 'string' || !outcome.remaining || typeof outcome.remaining !== 'object' ||
+      typeof outcome.pending_confirmation_count !== 'number' || !Number.isSafeInteger(outcome.pending_confirmation_count) ||
+      outcome.pending_confirmation_count < 0) return false;
+  if (('comparison_index' in outcome || 'comparison_sha256' in outcome) &&
+      (!outcome.comparison_index || typeof outcome.comparison_index !== 'object' || Array.isArray(outcome.comparison_index) ||
+        digest(canonicalIndex(outcome.comparison_index)) !== outcome.comparison_sha256)) return false;
+  const counts = receipt.fixed_byte_counts;
+  if (outcome.pending_confirmation_count === 0) return counts == null && digest(raw) === receipt.static_body_sha256;
+  if (!Array.isArray(counts) || counts.length !== 2 || !counts.every(n => Number.isSafeInteger(n) && n > 0) ||
+      counts[0] + counts[1] > raw.length + 1) return false;
+  const left = raw.subarray(0, counts[0]), right = raw.subarray(-counts[1]);
+  const opening = Buffer.from('\n' + start + '\n'), closing = Buffer.from('\n' + end + '\n');
+  return left.subarray(-opening.length).equals(opening) && right.subarray(0, closing.length).equals(closing) &&
+    digest(Buffer.concat([left, Buffer.from('<editable-human-confirmations>'), right])) === receipt.static_body_sha256;
+}
+
 /** Only the fixed body may supply legacy identity; editable human prose never does. */
 async function mergeReportIdentity(job: ReviewJob): Promise<{ identity?: FixedReviewIdentity; hasFixedTable: boolean } | undefined> {
   if (job.state !== 'published' || !job.report_path) return;
@@ -232,8 +271,7 @@ async function mergeReportIdentity(job: ReviewJob): Promise<{ identity?: FixedRe
     fixedBody = body.slice(0, first) + body.slice(last + end.length);
   }
   if (job.report_receipt != null) {
-    if (job.report_receipt.policy !== 'merge-report-static-body/v1' || digest(staticBody) !== job.report_receipt.static_body_sha256 ||
-        job.review_outcome && job.report_receipt.review_outcome && !isDeepStrictEqual(job.review_outcome, job.report_receipt.review_outcome)) return;
+    if (!validMergeReceipt(job, bytes, staticBody, start, end)) return;
   } else if (digest(bytes) !== job.report_sha256) return;
   const lines = fixedBody.split(/\r?\n/), headings = lines.flatMap((line, index) => line === '### 固定版本' ? [index] : []);
   if (headings.length === 0) return { hasFixedTable: false };
@@ -298,7 +336,7 @@ export async function readReviewFixedIdentity(job: ReviewJob, root: string, tool
 function releaseOutcomeConsistent(body: string, job: ReviewJob, fixed: FixedReviewIdentity): boolean | undefined {
   const prefix = '<!-- release-review-report:';
   const first = body.indexOf(prefix);
-  if (first < 0) return true;
+  if (first < 0) return !(job.review_outcome && typeof job.review_outcome === 'object' && 'risk_index' in job.review_outcome);
   if (body.indexOf(prefix, first + prefix.length) >= 0) return;
   const marker = /^<!-- release-review-report:([A-Za-z0-9+/]+={0,2}) -->/.exec(body.slice(first));
   if (!marker) return;
@@ -315,7 +353,10 @@ function releaseOutcomeConsistent(body: string, job: ReviewJob, fixed: FixedRevi
     const reported = fixedPair(metadata);
     if (!reported || !samePair(reported, fixed)) return;
     const outcome = (job.review_outcome ?? job.report_receipt?.review_outcome) as Record<string, unknown> | undefined;
-    if (!outcome || typeof outcome !== 'object' || Array.isArray(outcome)) return true;
+    if (!outcome || typeof outcome !== 'object' || Array.isArray(outcome)) return !('risk_index_sha256' in metadata);
+    if (('risk_index_sha256' in metadata || 'risk_index' in outcome) &&
+        (!Array.isArray(outcome.risk_index) || metadata.risk_index_sha256 !== digest(canonicalIndex(outcome.risk_index)) ||
+          metadata.review_complete !== outcome.review_complete)) return false;
     if (Object.hasOwn(outcome, 'review_complete') && metadata.review_complete !== outcome.review_complete) return false;
     for (const [source, target] of [['blocker_count', 'blocker_count'], ['gap_count', 'gap_count'],
       ['pending_count', 'pending_count'], ['pending_confirmation_count', 'pending_count']]) {
@@ -336,13 +377,12 @@ export async function readVerifiedReviewPublication(job: ReviewJob, runtime: str
     if (!await sameReviewPath(path.dirname(report), await realpath(reports))) return;
     const bytes = await plainBytes(report, 8 * 1024 * 1024), utf8 = bytes.toString('utf8');
     if (!Buffer.from(utf8, 'utf8').equals(bytes)) return;
-    // Native Python read_text normalizes line endings before hashing. Only the
-    // editable human checklist is excluded from the fixed report body.
-    const body = utf8.replace(/\r\n?/g, '\n');
+    const body = utf8;
     const start = '<!-- release-checklist:start -->', end = '<!-- release-checklist:end -->';
     const first = body.indexOf(start), last = body.indexOf(end);
-    if (first < 0 || last <= first || body.indexOf(start, first + 1) >= 0 || body.indexOf(end, last + 1) >= 0 ||
-      digest(body.slice(0, first) + body.slice(last + end.length)) !== job.report_static_sha256) return;
+    if (first < 0 || last <= first || body.indexOf(start, first + 1) >= 0 || body.indexOf(end, last + 1) >= 0) return;
+    const immutable = body.slice(0, first) + body.slice(last + end.length);
+    if (digest(immutable) !== job.report_static_sha256 && digest(immutable.replace(/\r\n/g, '\n')) !== job.report_static_sha256) return;
     const fixed = await readReviewFixedIdentity(job, runtime, tool);
     if (!fixed) return;
     const consistent = releaseOutcomeConsistent(body.slice(0, first) + body.slice(last + end.length), job, fixed);
@@ -367,7 +407,7 @@ async function ownedRuntime(root: string, tool: ReviewerToolId = 'merge-reviewer
 export async function readReviewJob(root: string, id: string, workspace: string, repositories: readonly string[],
   tool: ReviewerToolId = 'merge-reviewer'): Promise<ReviewJob> {
   if (!REQUEST_ID.test(id) || !await ownedRuntime(root, tool)) throw new Error('找不到這份本機審查。');
-  const job = await json(path.join(root, 'jobs', id + '.json')) as ReviewJob;
+  const job = await json(path.join(root, 'jobs', id + '.json'), 16 * 1024 * 1024) as ReviewJob;
   if (job.schema !== DEFINITIONS[tool].jobSchema || job.request_id !== id || !await sameReviewPath(job.runtime_root, root) ||
       !STATES.has(job.state) || !job.inputs || !await sameReviewPath(job.inputs.workspace, workspace) ||
       !(await Promise.all(repositories.map(repo => sameReviewPath(repo, job.inputs.project)))).some(Boolean) ||
@@ -455,21 +495,22 @@ export async function readReviewSessions(root: string, workspace: string, reposi
   let files: string[];
   try { files = await readdir(path.join(root, 'jobs')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
-  const jobs: ReviewJob[] = [];
+  const jobs: Pick<ReviewJob, 'request_id' | 'updated_at'>[] = [];
   for (const name of files.filter(file => REQUEST_ID.test(file.replace(/\.json$/, '')) && file.endsWith('.json')).slice(-1000)) {
     let job: ReviewJob;
     try { job = await readReviewJob(root, name.slice(0, -5), workspace, repositories, tool); }
     catch { continue; } // Another declared workspace may share an explicit runtime.
-    jobs.push(job);
+    jobs.push({ request_id: job.request_id, updated_at: job.updated_at });
   }
   const results: ReviewSessionSummary[] = [];
-  for (const job of jobs.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 100)) {
-    const publication = tool === 'release-reviewer' && job.state === 'published'
-      ? await readVerifiedReviewPublication(job, root, tool).catch(() => undefined) : undefined;
-    const fixed = tool === 'release-reviewer' && job.state === 'published' ? publication : await readReviewFixedIdentity(job, root, tool);
-    const verifiedRelease = tool !== 'release-reviewer' || job.state !== 'published' ||
-      !!publication && publication.releaseOutcomeConsistent === true;
-    const outcome = reviewOutcome(job, tool, verifiedRelease);
+  for (const listing of jobs.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 100)) {
+    const job = await readReviewJob(root, listing.request_id, workspace, repositories, tool).catch(() => undefined);
+    if (!job) continue;
+    const fixed = job.state === 'published' ? await readVerifiedReviewPublication(job, root, tool).catch(() => undefined)
+      : await readReviewFixedIdentity(job, root, tool);
+    const verifiedPublication = job.state === 'published' && !!fixed &&
+      (tool === 'merge-reviewer' || fixed.releaseOutcomeConsistent === true);
+    const outcome = reviewOutcome(job, tool, verifiedPublication);
     const detail = job.git_coordination;
     results.push({ tool, requestId: job.request_id, repository: path.basename(job.inputs.project), repositoryPath: job.inputs.project,
       base: job.inputs.base, head: job.inputs.head, state: job.state, phase: job.phase, updatedAt: job.updated_at,
@@ -480,11 +521,11 @@ export async function readReviewSessions(root: string, workspace: string, reposi
       } } : {}),
       packCacheHits: job.pack_cache_hits ?? 0, cleanupPending: job.cleanup_pending === true,
       ...(job.network_log?.private_ref_cleanup_pending === true ? { privateRefCleanupPending: true } : {}),
-      reviewOutcome: outcome, publicationDiagnostic: publicationDiagnostic(job, tool),
+      comparisonAvailable: verifiedPublication, reviewOutcome: outcome, publicationDiagnostic: publicationDiagnostic(job, tool),
       budget: budgetSummary(job, outcome),
       ...inspectionSummary(job),
       baseSha: fixed?.baseSha, headSha: fixed?.headSha, capturedAt: fixed?.capturedAt,
-      syncObservations: (job.sync_activity ?? []).filter(row => ['owner', 'joined', 'cached'].includes(row.mode ?? '') &&
+      syncObservations: (job.sync_activity ?? []).slice(-50).filter(row => ['owner', 'joined', 'cached'].includes(row.mode ?? '') &&
         typeof row.synced_at === 'number' && Number.isFinite(row.synced_at)).map(row => ({ mode: row.mode!, at: new Date(row.synced_at! * 1000).toISOString() })) });
   }
   return results;

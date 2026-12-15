@@ -26,7 +26,7 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
     workspace, python.env.GITLAB_WORKSPACE_RUNTIME_DIR, python.env.REVIEW_SHARED_CACHE_DIR,
     binding.workflow_kit_runner?.script_sha256,
     binding.workflow_kit_runner?.review_launch_sha256, binding.workflow_kit_runner?.read_only_inspection,
-    binding.workflow_kit_runner?.review_launch_no_fetch,
+    binding.workflow_kit_runner?.review_launch_no_fetch, binding.workflow_kit_runner?.review_launch_versions,
     binding.workflow_kit_runner?.review_launch_tools, installation?.sha256]);
   const existing = cache.get(key);
   if (existing) return existing;
@@ -79,8 +79,9 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
           .some(name => typeof features[name as keyof typeof features] !== 'boolean')) {
         throw new Error('已安裝 Reviewer 功能或來源身分不相容，請重新安裝相同來源的工作流程包。');
       }
-      if (features.no_fetch !== undefined && typeof features.no_fetch !== 'boolean') {
-        throw new Error('已安裝 Reviewer 的離線能力格式不相容。');
+      if ((['no_fetch', 'compare_with', 'summary_status', 'outcome_summaries', 'verified_coverage_v5', 'publication_receipt_v2'] as const)
+        .some(key => features[key] !== undefined && typeof features[key] !== 'boolean')) {
+        throw new Error('已安裝 Reviewer 的能力格式不相容。');
       }
       return native;
     }
@@ -91,7 +92,9 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
       : legacy.updates_schema === 'ReviewUpdates/v1';
     const featureNames = ['request_id', 'read_only_view', 'status_summary', 'read_window', 'updates_file',
       'durable_review_progress', 'phase_metrics', 'literal_search_batch', 'patch_encoding', 'operation_diagnostics',
-      'launch_preflight', 'read_only_inspection', 'managed_paging', 'private_ref_cleanup_retry'];
+      'launch_preflight', 'read_only_inspection', 'managed_paging', 'private_ref_cleanup_retry',
+      'rollout_review', 'review_history', 'fsmonitor_control', 'published_outcome_paging', 'published_network_log_paging',
+      'evidence_completion_guard', 'release_candidates'];
     const rawFeatures = legacy.features as unknown;
     const featuresValid = rawFeatures === undefined || (typeof rawFeatures === 'object' && rawFeatures !== null && !Array.isArray(rawFeatures)
       && featureNames.every(name => { const flag = (rawFeatures as Record<string, unknown>)[name]; return flag === undefined || typeof flag === 'boolean'; }));

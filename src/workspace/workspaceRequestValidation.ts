@@ -1,5 +1,5 @@
 import type { WorkspaceRequest } from './workspaceProtocol';
-import { workspaceSettingIds } from './workspaceProtocol';
+import { skillGuideFeatureIds, workspaceSettingIds } from './workspaceProtocol';
 import type { IssueAction, IssuePanelRequest } from '../issues/protocol';
 import type { GitAction } from '../git/gitProtocol';
 import { isGitPanelRequest } from '../git/gitProtocol';
@@ -129,10 +129,9 @@ const time: Shape = { duration: string(100, 1), summary: text, spentAt: optional
 const recovery = object({ requestId: identity, resourceKey: key, action: identity, label: string(200, 1),
   correlationId: optional(identity), lockKey: optional(key), kind: optional(one('local', 'control', 'read', 'write')) });
 const codexSourceSchemas: Record<string, Shape> = {
-  skill: { featureId: identity, inputs: dictionary(text, 100), revision: key },
+  skill: { featureId: one(...skillGuideFeatureIds), inputs: dictionary(text, 100), revision: key },
   bmad: { request: object({ ...bmad, command: one('task', 'skill', 'entry') }) },
   review: { ...review, action: one('resume', 'refresh') },
-  'commit-review-resume': { revision: key, repo: path, rootId: identity, sessionId: identity, snapshotId: identity, selfEmails: optional(text) },
   'merge-request': { ...projectMr, reviewerTool: tool, expectedScope: optional(key) }
 };
 const codexCliSource = variant(codexSourceSchemas, {}, 'kind');
@@ -174,11 +173,11 @@ export const workspaceRequestSchemas = {
   loadSkillBranches: { repo: path, revision: key, requestId: identity },
   pickSkillBranch: { repo: path, revision: key, requestId: identity, field: one('merge-repo.base', 'merge-repo.head', 'release-review.base', 'release-review.head'), localOnly: optional(boolean) },
   loadReviewerCapabilities: review, loadReviewSessions: { revision: key, tool, requestId: optional(identity) },
-  loadCommitReviewSessions: { revision: key, repo: path, requestId: identity },
+  runWikiDoctor: { revision: key, requestId: identity },
   cancelReviewSession: review, copyReviewRefresh: review, copyReviewResume: review, openReviewReport: review,
   replyMergeRequest: { ...projectMr, discussionId: key, body: string(1_100_000, 1) }, approveMergeRequest: { ...projectMr, sha: string(64, 40) }, mergeMergeRequest: { ...projectMr, sha: string(64, 40) },
   setWorkflowKitSource: { source }, openWorkflowKitDownload: { source }, refreshWorkflowKit: {}, checkWorkflowKitReleases: { source },
-  copySkillGuidePrompt: { featureId: identity, inputs: dictionary(text, 100), revision: key }, openWorkspaceFolder: {}, selectWorkflowKitInstallRoot: {}, resetWorkflowKitInstallRoot: {}, installWorkflowKit: { releaseId: key },
+  copySkillGuidePrompt: { featureId: one(...skillGuideFeatureIds), inputs: dictionary(text, 100), revision: key }, openWorkspaceFolder: {}, selectWorkflowKitInstallRoot: {}, resetWorkflowKitInstallRoot: {}, installWorkflowKit: { releaseId: key },
   publishNotification: { level: one('info', 'warn', 'error'), message: string(4096), title: optional(string(200)) },
   markNotificationsRead: { ids: array(identity, 500), revision: integer }, markAllNotificationsRead: { revision: integer }, removeNotification: { id: identity }, clearNotifications: { revision: integer },
   gitReady: {}, gitAcknowledgeResult: { requestId: identity }, gitOpenRepository: { path }, gitOpenMergeEditor: { repositoryId: identity, path }, gitOpenFile: { repositoryId: identity, path },

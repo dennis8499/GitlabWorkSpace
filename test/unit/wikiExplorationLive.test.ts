@@ -8,7 +8,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
-const installed = (process.env.GITLAB_WORKSPACE_BA_TEST_ROOTS ?? '').split(path.delimiter).filter(Boolean)[0];
+const installed = (process.env.GITLAB_WORKSPACE_WIKI_TEST_ROOTS ?? '').split(path.delimiter).filter(Boolean)[0];
 const helper = path.resolve('resources/wiki-exploration-write.py');
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const env = { ...process.env, PYTHONUTF8: '1' };

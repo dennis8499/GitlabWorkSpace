@@ -41,7 +41,7 @@ try { ({ WorkspacePanel } = require('../../src/workspace/workspacePanel')); }
 finally { moduleLoader._load = originalLoad; }
 
 const revision = 'verified-revision';
-const skill: CodexCliSource = { kind: 'skill', featureId: 'commit-draft', inputs: { 'commit-draft.repo': 'verified' }, revision };
+const skill: CodexCliSource = { kind: 'skill', featureId: 'query', inputs: { 'query.question': 'verified' }, revision };
 const bmad: CodexCliSource = { kind: 'bmad', request: { command: 'task', requirement: '核對本機變更', revision } };
 const review: CodexCliSource = { kind: 'review', tool: 'release-reviewer', requestId: 'native-review-1', action: 'resume', revision };
 const mergeRequest = (reviewerTool: 'merge-reviewer' | 'release-reviewer'): CodexCliSource =>

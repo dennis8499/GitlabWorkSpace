@@ -16,14 +16,14 @@ test('unknown saved tools and inputs restore to Query without mixing supported i
   assert.equal(state.inputs[`${id}.task`], undefined);
   assert.deepEqual(restoreSkillGuideState(state), state);
   assert.throws(() => buildWikiGuidePrompt(id, saved.inputs), /未知/);
-  assert.deepEqual(skillGuideTools.map(tool => tool.id), ['codebase-wiki', 'merge-reviewer', 'release-reviewer', 'commit-reviewer']);
+  assert.deepEqual(skillGuideTools.map(tool => tool.id), ['codebase-wiki', 'merge-reviewer', 'release-reviewer']);
   for (const profile of ['group', 'repository'] as const) {
-    assert.equal(getSkillGuideCards(profile).length, 18);
+    assert.equal(getSkillGuideCards(profile).length, 11);
   }
 });
 
 test('retired delivery and Issue task messages have no executable action policy', () => {
-  for (const type of ['prepareDelivery', 'commitDelivery', 'pushDelivery', 'createDeliveryMergeRequest', 'copyWikiUpdatePrompt', 'copyAndOpenCodex']) {
+  for (const type of ['loadCommitReviewSessions', 'prepareDelivery', 'commitDelivery', 'pushDelivery', 'createDeliveryMergeRequest', 'copyWikiUpdatePrompt', 'copyAndOpenCodex']) {
     assert.throws(() => describeAction({ type }), /已移除/);
   }
 });
@@ -36,4 +36,17 @@ test('an unknown active tool restores Query while retaining other Wiki drafts', 
   assert.equal(state.selections['codebase-wiki'], 'query');
   assert.equal(state.inputs['synthesis.topic'], 'saved analysis');
   assert.deepEqual(restoreSkillGuideState(state), state);
+});
+
+test('retired cards fall back to Query without clearing active drafts or mutating saved user data', () => {
+  for (const id of ['commit-draft', 'mr-precheck', 'ba-verification', 'business-analysis', 'system-analysis', 'system-design', 'notebooklm-export']) {
+    const tool = ['commit-draft', 'mr-precheck'].includes(id) ? 'commit-reviewer' : 'codebase-wiki';
+    const saved = { tool, selections: { [tool]: id }, inputs: { [id + '.path']: 'saved', 'query.question': '保留', 'release-review.head': 'next' } };
+    const state = restoreSkillGuideState(saved as unknown as SkillGuideState);
+    assert.equal(state.selections['codebase-wiki'], 'query');
+    assert.equal(state.inputs[id + '.path'], undefined);
+    assert.equal(state.inputs['query.question'], '保留');
+    assert.equal(state.inputs['release-review.head'], 'next');
+    assert.equal(saved.inputs[id + '.path'], 'saved');
+  }
 });

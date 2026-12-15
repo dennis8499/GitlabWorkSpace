@@ -1,24 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdtemp, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { inspectWiki } from '../../src/workspace/wikiDoctor';
+import { resolvePythonRuntime } from '../../src/workspace/pythonRuntime';
+import { mkdtemp, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { parseDescriptor, WORKFLOW_KIT_RELEASES, WorkflowKitReleaseManager } from '../../src/workspace/workflowKitReleases';
 import { WorkflowKitService } from '../../src/workspace/workflowKitService';
 import { WorkspacePanel } from '../../src/workspace/workspacePanel';
-import { readInstalledCommitReviewer } from '../../src/workspace/commitReviewer';
 import { readBmadWorkflow } from '../../src/workspace/bmadWorkflow';
 import { buildBmadCommand } from '../../src/workspace/bmadCommand';
 import { OperationLog } from '../../src/logging/operationLog';
-
-async function seedOfflineWheels(root: string): Promise<void> {
-  const source = process.env.GITLAB_WORKSPACE_WORKFLOWKIT_TEST_WHEELHOUSE;
-  if (!source) return;
-  const destination = path.join(root, '.gitlab-workspace', 'runtime', 'ba-verification', 'wheelhouse');
-  await mkdir(path.dirname(destination), { recursive: true });
-  await cp(source, destination, { recursive: true, force: false, errorOnExist: true });
-}
 
 async function pinnedReleaseTransport(source: 'github' | 'gitea', pin: { version: string; descriptorSha256: string }): Promise<typeof fetch> {
   const tag = `v${pin.version}`;
@@ -98,7 +91,6 @@ suite('Pinned WorkflowKit installation', () => {
       const target = path.join(temporary, 'Repo 中文');
       await mkdir(target); execFileSync('git', ['init', '--quiet', target]);
       const root = await realpath(target);
-      await seedOfflineWheels(root);
       // The native Git extension applies its parent-repository policy outside the workspace.
       // Register the fixture as a workspace folder, as a user selecting this Repo would.
       const added = new Promise<void>(resolve => {
@@ -176,8 +168,7 @@ suite('Pinned WorkflowKit installation', () => {
         writeSource: async source => { await host.context.globalState.update('gitlabWorkspace.workflowKit.source', source); },
         pythonPath: () => 'python', reportPhase: () => undefined, onMessage: () => undefined,
         runWithInstallProgress: (_version, task) => task(), releaseManager: manager,
-        baInstallRuntime: root => host.baInstallRuntime(root),
-        runHelper: (args, timeout, installerPath, beforeLaunch, ba) => host.runWorkflowKitHelper([...args], timeout, beforeLaunch, installerPath, ba),
+        runHelper: (args, timeout, installerPath, beforeLaunch) => host.runWorkflowKitHelper([...args], timeout, beforeLaunch, installerPath),
         onDidChange: () => host.sendSnapshot()
       });
       await host.refreshWorkflowKitInstallState(false);
@@ -220,17 +211,19 @@ suite('Pinned WorkflowKit installation', () => {
       await host.refreshWorkflowKit(false);
       const skills = host.getSkillsContext();
       assert.equal(skills.root, root); assert.equal(skills.installed.status, 'installed');
-      if (candidateVersion === '1.15.0') {
-        assert.ok(skills.availableFeatures.includes('commit-draft'));
-        assert.ok(skills.availableFeatures.includes('mr-precheck'));
-        const binding = await readInstalledCommitReviewer(root, await host.workflowKit.verifyInstallation(root));
-        assert.equal(binding.version, '0.2.0');
+      assert.ok(!skills.availableFeatures.includes('commit-draft') && !skills.availableFeatures.includes('ba-verification'));
+      if (pinnedKit.version === '2.0.0' || pinnedKit.version === '2.1.0') {
+        assert.equal(skills.installed.wikiContractVersion, 9);
+        assert.equal(skills.installed.wikiDoctor, pinnedKit.version === '2.1.0');
+        if (skills.installed.wikiDoctor) {
+          const result = await inspectWiki(await host.workflowKit.verifyInstallation(root), await resolvePythonRuntime('python'), () => {});
+          assert.ok(result.checks.length > 0);
+        }
       }
       for (const profile of externalProfiles) {
         const external = path.join(temporary, `外部 ${profile}`); await mkdir(external);
         if (profile === 'repository') execFileSync('git', ['init', '--quiet', external]);
         const externalRoot = await realpath(external);
-        await seedOfflineWheels(externalRoot);
         await mkdir(path.join(externalRoot, '_bmad'), { recursive: true });
         await writeFile(path.join(externalRoot, '_bmad', 'config.toml'), '# user BMAD\n');
         await configuration.update(setting, externalRoot, configurationTarget);

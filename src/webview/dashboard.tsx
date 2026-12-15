@@ -23,7 +23,6 @@ import { legacyWikiInputs, restoreSkillGuideState, type SkillGuideState } from '
 import { applyStateEdits, normalizeProjectRoot, projectDraftScope, recordStateEdits, sameHydratingIdentity, savedProjectScope, savedRootKey, scopeProjectRoot, type ExplicitStateEdits } from './projectUiState';
 import type { UiIntentField, UiIntentValues } from '../workspace/uiIntentProtocol';
 import type { ReviewerCapabilities, ReviewerToolId, ReviewSessionSummary } from '../workspace/reviewSessionProtocol';
-import type { CommitReviewSessionSummary } from '../workspace/commitReviewerProtocol';
 import { CodexSettings } from './CodexSettings';
 import { CodexCliRuns } from './CodexCliRuns';
 import { connectionLabel } from '../connection/connectionState';
@@ -532,11 +531,8 @@ function App() {
   const blockingWrite = useActionSelector(actions, () => ['repositories', 'skills'].some(resource => actions.hasPendingWrite(resource)));
   const [skillBranches, setSkillBranches] = useState<{ repo: string; revision: string; requestId: string; branches: string[]; status: 'loading' | 'ready' | 'error'; error?: string }>();
   const [reviewSessions, setReviewSessions] = useState<{ revision: string; tool: ReviewerToolId; sessions: ReviewSessionSummary[]; error?: string }>();
-  const [commitReviewSessions, setCommitReviewSessions] = useState<{ revision: string; repo: string; requestId: string; sessions: CommitReviewSessionSummary[]; error?: string }>();
-  const commitReviewRequest = useRef<{ revision: string; repo: string; requestId: string }>();
-  const commitReviewSequence = useRef(0);
   const [reviewerCapabilityRead, setReviewerCapabilityRead] = useState<{ revision: string; tool: ReviewerToolId; requestId: string;
-    status: 'loading' | 'ready' | 'error'; capabilities?: ReviewerCapabilities; noFetchSupported?: boolean; error?: string }>();
+    status: 'loading' | 'ready' | 'error'; capabilities?: ReviewerCapabilities; noFetchSupported?: boolean; launchV2?: boolean; error?: string }>();
   const reviewerCapabilityReadRef = useRef(reviewerCapabilityRead);
   reviewerCapabilityReadRef.current = reviewerCapabilityRead;
   const branchRequest = useRef<{ repo: string; revision: string; requestId: string; operationId?: string }>();
@@ -586,14 +582,17 @@ function App() {
       setReviewerCapabilityRead(failed);
     }
   };
-  const loadCommitReviewSessions = (repo: string): void => {
+  const [doctor, setDoctor] = useState<{ revision: string; loading?: boolean; result?: import('../workspace/workspaceProtocol').WikiDoctorResult; error?: string }>();
+  const doctorRequest = useRef('');
+  const doctorSequence = useRef(0);
+  const runWikiDoctor = (): void => {
     const revision = snapshotRef.current?.skillsContext?.revision;
     if (!revision) return;
-    const request = { revision, repo, requestId: `commit-review-${Date.now()}-${++commitReviewSequence.current}` };
-    commitReviewRequest.current = request;
-    setCommitReviewSessions({ ...request, sessions: [] });
-    const result = post({ type: 'loadCommitReviewSessions', ...request });
-    if (result.status === 'blocked') setCommitReviewSessions({ ...request, sessions: [], error: result.reason ?? '無法讀取審查紀錄。' });
+    const requestId = 'wiki-doctor-' + ++doctorSequence.current;
+    doctorRequest.current = requestId;
+    setDoctor({ revision, loading: true });
+    const result = post({ type: 'runWikiDoctor', revision, requestId });
+    if (result.status === 'blocked') setDoctor({ revision, error: result.reason ?? '目前無法執行 Wiki Doctor。' });
   };
   const updateSkillsGuide = (update: SkillGuideState | ((current: SkillGuideState) => SkillGuideState)): void => {
     const value = typeof update === 'function' ? update(skillsGuideRef.current) : update;
@@ -604,7 +603,7 @@ function App() {
     const previous = skillsGuideRef.current, value = update(previous);
     if (!skillsBoundRoot.current) {
       const edits = unresolvedSkillEdits.current;
-      recordStateEdits(edits, previous, value, ['selections', 'inputs', 'commitRepositoryRequired']);
+      recordStateEdits(edits, previous, value, ['selections', 'inputs']);
       edits.tool = value.tool;
       edits.selections = { ...(edits.selections as object ?? {}), [value.tool]: value.selections[value.tool] };
       if (input) edits.inputs = { ...(edits.inputs as object ?? {}), [input.key]: input.value };
@@ -703,7 +702,7 @@ function App() {
           && message.tool === pending.tool && message.requestId === pending.requestId) {
           const result = { revision: message.revision, tool: message.tool, requestId: message.requestId,
             status: message.error ? 'error' as const : 'ready' as const, capabilities: message.capabilities,
-            noFetchSupported: message.noFetchSupported, error: message.error };
+            noFetchSupported: message.noFetchSupported, launchV2: message.launchV2, error: message.error };
           reviewerCapabilityReadRef.current = result;
           setReviewerCapabilityRead(result);
         }
@@ -723,10 +722,8 @@ function App() {
         }
         return;
       }
-      if (message.type === 'commitReviewSessions') {
-        const pending = commitReviewRequest.current;
-        if (pending && message.revision === snapshotRef.current?.skillsContext?.revision && message.revision === pending.revision &&
-            message.repo === pending.repo && message.requestId === pending.requestId) setCommitReviewSessions(message);
+      if (message.type === 'wikiDoctor') {
+        if (message.revision === snapshotRef.current?.skillsContext?.revision && message.requestId === doctorRequest.current) setDoctor(message);
         return;
       }
       if (message.type === 'openAccountManager') {
@@ -789,7 +786,7 @@ function App() {
             ?? unboundLegacyKey : undefined;
           let restored = restoreSkillGuideState(legacyKey ? savedSkillsGuideRef.current[legacyKey] : undefined,
             legacyKey ? savedWikiGuideInputsRef.current[legacyKey] : undefined, legacyKey ? savedWikiGuideSelectionsRef.current[legacyKey] : undefined);
-          if (!skillsBoundRoot.current) restored = applyStateEdits(restored, unresolvedSkillEdits.current, ['selections', 'inputs', 'commitRepositoryRequired']);
+          if (!skillsBoundRoot.current) restored = applyStateEdits(restored, unresolvedSkillEdits.current, ['selections', 'inputs']);
           wikiGuideScopeRef.current = nextGuideScope;
           savedSkillsGuideRef.current[nextGuideScope] = restored;
           updateSkillsGuide(restored);
@@ -1548,21 +1545,12 @@ function App() {
               reviewSessions={reviewSessions?.revision === snapshot.skillsContext?.revision ? reviewSessions?.sessions : []}
               reviewSessionsTool={reviewSessions?.revision === snapshot.skillsContext?.revision ? reviewSessions?.tool : undefined}
               reviewSessionsError={reviewSessions?.revision === snapshot.skillsContext?.revision ? reviewSessions?.error : undefined}
-              commitReviewSessions={commitReviewSessions && commitReviewSessions.revision === snapshot.skillsContext?.revision ? commitReviewSessions.sessions : []}
-              commitReviewSessionsRepo={commitReviewSessions && commitReviewSessions.revision === snapshot.skillsContext?.revision ? commitReviewSessions.repo : undefined}
-              commitReviewSessionsError={commitReviewSessions && commitReviewSessions.revision === snapshot.skillsContext?.revision ? commitReviewSessions.error : undefined}
-              onLoadCommitReviewSessions={loadCommitReviewSessions}
-              onRunCommitReview={session => {
-                const selfEmails = skillsGuide.inputs[`${session.mode === 'commit' ? 'commit-draft' : 'mr-precheck'}.selfEmails`];
-                if (snapshot.skillsContext) post({ type: 'openCodexChatDraft', source: {
-                  kind: 'commit-review-resume', revision: snapshot.skillsContext.revision, repo: session.repository,
-                  rootId: session.rootId, sessionId: session.sessionId, snapshotId: session.snapshotId,
-                  ...(selfEmails === undefined ? {} : { selfEmails }) } });
-              }}
+              doctor={doctor?.revision === snapshot.skillsContext?.revision ? doctor : undefined} onRunDoctor={runWikiDoctor}
               reviewerCapabilities={reviewerCapabilityRead && reviewerCapabilityRead.revision === snapshot.skillsContext?.revision && reviewerCapabilityRead.tool === skillsGuide.tool
                 ? reviewerCapabilityRead.capabilities : undefined}
               reviewerCapabilitiesStatus={reviewerCapabilityRead && reviewerCapabilityRead.revision === snapshot.skillsContext?.revision && reviewerCapabilityRead.tool === skillsGuide.tool
                 ? reviewerCapabilityRead.status : undefined}
+              launchV2={reviewerCapabilityRead?.revision === snapshot.skillsContext?.revision && reviewerCapabilityRead?.tool === skillsGuide.tool && reviewerCapabilityRead.launchV2}
               reviewerNoFetchSupported={reviewerCapabilityRead && reviewerCapabilityRead.revision === snapshot.skillsContext?.revision && reviewerCapabilityRead.tool === skillsGuide.tool
                 ? reviewerCapabilityRead.noFetchSupported : undefined}
               onLoadReviewSessions={tool => snapshot.skillsContext && post({ type: 'loadReviewSessions', revision: snapshot.skillsContext.revision, tool })}

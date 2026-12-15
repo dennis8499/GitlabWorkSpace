@@ -39,7 +39,7 @@ HTTP 連線不會加密 Token 傳輸，建議使用 HTTPS。GitLab Token 不會�
 
 - **我的工作**：預設顯示指派給目前帳號的未結案 Issue。使用 **清單／圖譜** 切換顯示方式；清單模式可選 Issue Board，查看看板中指派給你的 Issue；圖譜模式會顯示相關 Issue 與關係，可選 Board 來醒目標示所屬項目。可搜尋標題、Repo 或編號，依狀態、專案、標籤及 Group Milestone 篩選，並新增 Issue。Board、搜尋與圖譜顯示偏好會隨群組保存。
 - **專案**：查看遠端專案與本機狀態。下載、更新與 Skills 共用 **設定 → gitlabWorkspace.projectRoot**，預設為 VS Code 開啟的資料夾；同視窗多個根資料夾時，先選本次操作的專案資料夾。開啟 A Repo 時，更新 A 使用原目錄，下載 B 放在 A/B。更新會逐個驗證本機 Repo 的 origin；勾選、搜尋、逐項進度與成功後清除選取的行為相同。
-- **工作流程**提供 Codebase Wiki、MergeReviewer、ReleaseReviewer、CommitReviewer 與 BMAD。填妥表單後按 **在 Codex Chat 開啟**，確認草稿後自行送出。
+- **工作流程**提供 Codebase Wiki、MergeReviewer、ReleaseReviewer 與 BMAD。填妥表單後按 **在 Codex Chat 開啟**，確認草稿後自行送出。
 - **待審查**：查看指派給自己的 Merge Request，詳情分為 **變更、討論、審查報告**。分支狀態與下一步操作顯示在主要區域；完整 SHA 位於技術詳情。
 - **BMAD 開發流程**提供入口、能力參考、既有產物及手動指令。選入口並輸入需求後可開啟 Codex Chat 草稿，無須登入 GitLab。
 - **版控**：開啟所有由 VS Code 內建 Git 偵測到的本機 Repo。左側檢視分支、標籤、Stash 與復原點，中央顯示提交圖或 Diff，右側檢視工作中變更、提交內容並撰寫 Commit；此頁不需要 GitLab 連線或選取 Group。
@@ -82,11 +82,28 @@ Issue 詳情分成三個任務分頁：
 
 WorkflowKit 的實際整包與工具版本以 **工具與環境** 核對結果為準。兩種 profile 提供共同 helper runner，為 Python、Node.js 與 uv 設定套件 runtime 下的暫存及快取；MergeReviewer 和 ReleaseReviewer 保留各自的 session runtime。
 
-CommitReviewer 可檢查已暫存變更並準備 Commit 草稿，或檢查已提交 HEAD 的 MR 前置條件。請使用支援身分證據核對的新版 WorkflowKit，並在 `gitlabWorkspace.pythonPath` 選擇 Python 3.11 以上的直譯器。工作流程頁會列出所選 Repo 的本機審查紀錄；選擇 **在 Codex Chat 繼續** 後，先核對原快照是否仍有效，再於對話中由開發者確認他人異動。舊版快照只供查看，須重新檢查；原證據不會被新檢查覆寫。
+### 本機安裝 2.1.0
 
-新證據放在包含 Repo 的已開啟工作區資料夾下。若只開啟 Repo 子目錄，請先將完整 Repo 加入 VS Code 工作區；舊紀錄若位於工作區外，須先將其所在資料夾加入工作區才能繼續。作者身分、作者對照表、HEAD、暫存區或遠端目標變動後，必須重新檢查並確認適用的人工項目。
+本次 0.63.0 為本機測試版本。GitHub／Gitea 仍依正式來源供應 WorkflowKit，驗證基準為 2.0.0。離線安裝請將 ZIP、獨立安裝器、`release.json` 與 `SHA256SUMS` 放在同一目錄。先核對 SHA-256，再於該目錄執行下列 PowerShell 命令。將目標改為實際專案根目錄，Group 根目錄使用 `group`，單一 Repo 使用 `repository`。
 
-Wiki 提供閱讀探索、知識維護、BA／SA／SD 與 NotebookLM 匯出。兩種 Reviewer 每次只接受一個 Repo、基礎分支、比較分支，由單一 Skill agent 依 Code Review 判準審查本次 Diff，僅延伸追查可連回變更的行為、契約與消費端；每次審查不建立子 Agent。
+```powershell
+$target = 'C:\projects\MyGroup'
+$zip = 'gitlab-workspace-kit-2.1.0.zip'
+$installer = 'workflowkit-installer-2.1.0.py'
+$sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+python -X utf8 -B $installer install $zip $target 2.1.0 bundled --format zip --entry-root workflow-kit --archive-sha256 $sha --profile group
+python -X utf8 -B $installer status $target --expected-version 2.1.0
+```
+
+回到 **工具與環境** 重新檢查安裝，確認整包版本為 2.1.0。工作台不會自動降級既有安裝。若使用舊工作台狀態，已退役的工作流程會回到查詢，既有 Git 提交、Wiki、報告與使用者紀錄保留。
+
+### 審查與進階選項
+
+Wiki 可維護一般、業務流程、業務規則和業務需求頁面，見 [Wiki 操作](wiki-workflows.md)。兩種 Reviewer 每次選擇一個入口 Repo、基礎分支和比較分支。一般操作沿用啟動格式 v1。安裝支援 v2 的 WorkflowKit 2.1.0 與對應 Reviewer 後，可展開 **進階審查選項**。
+
+- **歷次比較** 只列出同一工具、Repo 和執行目錄中通過驗證的發布紀錄。重新同步會建立新請求，續跑沿用原請求與比對設定。
+- **跨 Repo 部署與回復** 可在上版檢查逐一加入其他工作區 Repo。在單一 Repo 安裝下，可將相關 Repo 加到同一個已儲存的 VS Code 工作區。指定目前與計畫版本，預設為 `HEAD`。部署和回復可分別指定主 Repo 先、關聯 Repo 先或皆可。回復另可選擇不回復。
+- 視需要勾選 **本次停用 Git 檔案監控**，僅影響本次上版檢查。缺少進階能力時，工作台會阻止送出帶有舊進階值的草稿，可先清除設定。
 
 Skill 收到完整輸入後，第一個 helper 凍結所選 Repo 的兩個分支及工作區其他 Repo 的當前本機 HEAD，再開始語意審查；提示詞預覽與複製不會開始擷取。本機分支與關聯 Repo HEAD 擷取不連線；明確遠端 base／head 每個 Repo／remote 批次精確 fetch 一次，失敗停止。之後讀取、搜尋及驗證只用固定證據，不再連線。
 
@@ -94,7 +111,9 @@ MergeReviewer 表單可選擇「僅本機」：選擇已存在的本機分支與
 
 每次在所選 Repo 的 `review-reports/` 產生一份繁體中文 Markdown，標題為「合併審查: {Repo}」或「上版檢查: {Repo}」。報告固定依序為「審查結論、問題總攬、問題詳情（工程師參考）、範圍與限制、技術審查紀錄（工程師參考）」；問題先說明影響、操作情境與建議，再列觸發條件、技術原因、影響範圍、工程修正與固定證據。ReleaseReviewer 的新增部署依賴及人工 Checklist 放在範圍與限制，與直接上版阻擋、證據缺口分開。人工確認需核對人、日期與開通／套用後證據，工單申請不算完成。已儲存工作區的 `.code-workspace` 只界定相關 Repo 範圍，不改變報告位置。
 
-ReleaseReviewer 審查紀錄可按 **更新進度**，唯讀查看該筆固定工作清單與待檢查項；工作清單完成不代表語意審查已完成。報告發布後顯示當時的阻擋、缺口及人工核對數，這些不是人工修改 Checklist 後的即時計數。報告輸出失敗時，先依診斷修復輸出位置，再從同一筆紀錄在 Codex Chat 接續；若原工具綁定已變更，需使用原版本恢復。
+已發布紀錄可按 **讀取發布摘要**。合併審查列出問題優先序、覆蓋、依賴、受影響 Repo 及歷次比較。上版檢查分別續讀結果與網路紀錄，摘要顯示風險與待辦。若讀取失敗，請重新整理並核對原報告。發布成功仍可能有未完成項目，無法驗證的完整性顯示為未知。
+
+ReleaseReviewer 審查紀錄可按 **更新進度**，唯讀查看該筆固定工作清單、待處理更新、未讀證據與待檢查項；工作清單完成不代表語意審查已完成。報告發布後顯示當時的阻擋、缺口及人工核對數，這些不是人工修改 Checklist 後的即時計數。報告輸出失敗時，先依診斷修復輸出位置，再從同一筆紀錄在 Codex Chat 接續；若原工具綁定已變更，需使用原版本恢復。
 
 **本地 Codebase Wiki** 在 **工作流程 → Skills** 中提供建立／更新、查詢與品質檢查。Group 視窗使用 `GroupRoot/wiki/`，直接開啟單 Repo 時使用 `RepoRoot/wiki/`。在 Group 中選 Repo 只縮小來源範圍。完整單 Repo 更新檢查所選 Repo 的 coverage，局部更新檢查指定範圍。[Wiki 工作流程](wiki-workflows.md)
 

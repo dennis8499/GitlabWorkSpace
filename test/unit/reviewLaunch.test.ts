@@ -176,3 +176,40 @@ test('new runner capabilities and launcher are authenticated, including on subse
   await writeFile(path.join(f.root, prefix, 'review_launch.py'), '# changed');
   await assert.rejects(workflowKitPythonCommand(python, binding, ['status'], { readOnly: true }), /安裝紀錄不符/);
 });
+
+test('v2 comparison requires a matching runner and stays immutable on resume', async t => {
+  const { request, runtime } = await fixture(t);
+  const compare_with = 'f'.repeat(32);
+  await assert.rejects(saveReviewLaunchRequest({ ...request, compare_with }), /版本/);
+  request.schema = 'ReviewLaunchRequest/v2';
+  await assert.rejects(saveReviewLaunchRequest({ ...request, compare_with }), /版本/);
+  request.binding.workflow_kit_runner!.review_launch_versions = [1, 2];
+  await assert.rejects(saveReviewLaunchRequest({ ...request, compare_with: request.request_id }), /參數/);
+  await assert.rejects(saveReviewLaunchRequest({ ...request, no_fsmonitor: true }), /參數/);
+  const launch = await saveReviewLaunchRequest({ ...request, compare_with, no_fetch: true });
+  const saved = await readSavedReviewLaunch(runtime, request.request_id);
+  assert.equal(saved?.compare_with, compare_with);
+  assert.equal((await saveReviewLaunchRequest(saved!, 'status', true)).sha256, launch.sha256);
+  await assert.rejects(saveReviewLaunchRequest({ ...saved!, compare_with: 'b'.repeat(32) }, 'status', true), /啟動輸入/);
+});
+
+test('v2 release options preserve distinct rollout peers and reject invalid orders and duplicate paths', async t => {
+  const { request, workspace } = await fixture(t);
+  request.schema = 'ReviewLaunchRequest/v2';
+  request.binding.tool = request.tool = 'release-reviewer';
+  request.binding.workflow_kit_runner!.review_launch_versions = [1, 2];
+  request.draft_format = 'v3';
+  request.previous_request_id = 'b'.repeat(32);
+  request.no_fsmonitor = true;
+  const peer = { path: path.join(workspace, '另一個 Repo'), rollout: { current: 'HEAD', planned: 'release/next',
+    deploy_first: 'entry', rollback_first: 'none' } } as const;
+  await assert.rejects(saveReviewLaunchRequest({ ...request, workspace_context: { repositories: [peer, peer] } }), /參數/);
+  for (const rollout of [{ current: '--help' }, { planned: 'refs/tags/v1' }, { rollback_first: 'invalid' }]) {
+    await assert.rejects(saveReviewLaunchRequest({ ...request, workspace_context: { repositories: [{ ...peer, rollout } as any] } }), /參數/);
+  }
+  request.workspace_context = { repositories: [peer] };
+  const launch = await saveReviewLaunchRequest(request);
+  assert.deepEqual((await readSavedReviewLaunch(request.runtime_root, request.request_id))?.workspace_context, request.workspace_context);
+  await assert.rejects(saveReviewLaunchRequest({ ...request, no_fsmonitor: false }, 'start', true), /啟動輸入/);
+  assert.equal((await saveReviewLaunchRequest(request, 'finish', true)).sha256, launch.sha256);
+});

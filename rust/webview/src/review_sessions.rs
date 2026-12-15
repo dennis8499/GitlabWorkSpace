@@ -39,6 +39,7 @@ struct Session {
     progress: Option<Progress>,
     release_progress: Option<ReleaseProgress>,
     release_progress_error: Option<String>,
+    publication_details: Option<Vec<String>>,
     publication_diagnostic: Option<PublicationDiagnostic>,
     review_outcome: Option<Outcome>,
     git_coordination: Option<Coordination>,
@@ -90,7 +91,12 @@ struct ReleaseCounts {
 }
 
 #[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 struct ReleaseProgress {
+    pending_update: Option<bool>,
+    read_evidence: Option<u64>,
+    unread: Option<bool>,
+    next_action: Option<String>,
     completed: u64,
     total: u64,
     remaining: Option<Vec<(String, u64)>>,
@@ -220,7 +226,9 @@ fn duration(seconds: f64) -> String {
 }
 
 fn count_text(value: Option<u64>) -> String {
-    value.map(|number| number.to_string()).unwrap_or_else(|| "未知".to_owned())
+    value
+        .map(|number| number.to_string())
+        .unwrap_or_else(|| "未知".to_owned())
 }
 
 fn progress_text(value: &Progress) -> String {
@@ -287,9 +295,24 @@ fn render_session(session: &Session, props: &Props) -> Html {
             }
             if let Some(progress) = &session.release_progress {
                 <p class="subtle">{format!("固定工作清單 {}/{}；不代表語意審查已完成。", progress.completed, progress.total)}</p>
+                if progress.pending_update == Some(true) {
+                    <p class="warning">{"有待套用的審查更新"}</p>
+                }
+                if let Some(read) = progress.read_evidence {
+                    <p class="subtle">{format!("已讀證據 {read} 筆")}</p>
+                }
+                if progress.unread == Some(true) {
+                    <p class="warning">{"尚有未讀證據，請接續讀取。"}</p>
+                }
+                if let Some(next) = &progress.next_action {
+                    <p class="subtle">{next}</p>
+                }
                 if let Some(remaining) = &progress.remaining {
                     <p class="subtle">{"待檢查："}{remaining.iter().map(|(key, count)| format!("{} {count}", work_label(key))).collect::<Vec<_>>().join(" · ")}</p>
                 }
+            }
+            if let Some(details) = &session.publication_details {
+                <ul class="review-publication">{for details.iter().map(|line| html! { <li>{line}</li> })}</ul>
             }
             if let Some(error) = &session.release_progress_error {
                 <p class="warning" role="status">{error}</p>
@@ -359,6 +382,9 @@ fn render_session(session: &Session, props: &Props) -> Html {
                     {if retry_refs { "可重試回收，或在下次同步時重新核對。" } else { "下次同步時會重新核對程序狀態。" }}</p>
             }
             <div class="review-session-actions">
+                if status == "published" && props.model.can_load_progress {
+                    <button class="secondary" type="button" onclick={handle("progress")}>{"讀取發布摘要"}</button>
+                }
                 if props.model.tool == "release-reviewer" && props.model.can_load_progress && matches!(status, "ready" | "reviewing" | "validating") {
                     <button class="secondary" type="button" onclick={handle("progress")}>{"更新進度"}</button>
                 }

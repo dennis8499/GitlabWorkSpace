@@ -8,7 +8,7 @@
 | Repo 掃描、搜尋、選擇 | 本機專案資料夾與 Git |
 | Git 差異、暫存、提交、分支、歷史、Stash | Git 與可操作的 Repo；保留衝突、未存檔及寫入鎖檢查 |
 | Skills、本地 Wiki、BMAD | WorkflowKit 與工作流程所需工具。執行時需可用的 Codex 對話與模型服務 |
-| 分支審查、ReleaseReviewer、CommitReviewer | 已安裝的工具；遠端分支可能需要 Fetch；Commit 草稿仍要求 Issue 引用 |
+| MergeReviewer、ReleaseReviewer | 已安裝的工具。遠端分支可能需要 Fetch，歷次比較需同一 Repo 的已驗證發布紀錄 |
 | Git Fetch、Pull、Push、帶 Fetch 的 Rebase／預覽 | 遠端可達與該遠端的 Git 認證，不要求 GitLab Group 清單 |
 | WorkflowKit 狀態 | 本機安裝與 Python；下載／更新另需要 GitHub 或 Gitea 來源可達 |
 | GitLab 專案清單、Group 批次 Clone／同步、Issue／MR、從 MR 啟動 Reviewer | 有效的 GitLab 登入、連線及該資源權限 |

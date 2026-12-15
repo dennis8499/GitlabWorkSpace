@@ -17,7 +17,7 @@ function snapshot(mode = 'sa', selectedRoot = root) {
     path_with_namespace: 'team/service-' + id, web_url: `https://gitlab.test/team/service-${id}`,
     http_url_to_repo: `https://gitlab.test/team/service-${id}.git`, default_branch: 'main' }));
   const repo = { name: 'service', path: selectedRoot + '/service', matched: true };
-  const installed = { status: 'installed', version: '1.5.0', profile: 'group', capabilities: ['query', 'merge-repo', 'release-review', 'commit-draft'] };
+  const installed = { status: 'installed', version: '1.5.0', profile: 'group', capabilities: ['query', 'merge-repo', 'release-review'] };
   return { connected: true, baseUrl: 'https://gitlab.test', currentUser: { id: 7, username: 'tester', name: 'Tester' },
     group: { id: 3, name: 'Team', full_path: 'team' }, groups: [], projects, issues: [], mergeRequests: [],
     groupMilestones: [], groupIssueBoards: [], groupRoot: selectedRoot, cloneRoot: selectedRoot,

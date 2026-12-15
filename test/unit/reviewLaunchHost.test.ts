@@ -14,7 +14,8 @@ import type { ReviewLaunchRequest } from '../../src/workspace/reviewLaunchProtoc
 import type { InstalledReviewerBinding } from '../../src/workspace/reviewSessionProtocol';
 
 const loader = require('node:module'), original = loader._load;
-loader._load = (name: string, ...args: unknown[]) => name === 'vscode' ? { workspace: { getConfiguration: () => ({ get: () => 'python' }) } } : original(name, ...args);
+const workspace = { isTrusted: true, getConfiguration: () => ({ get: () => 'python' }) };
+loader._load = (name: string, ...args: unknown[]) => name === 'vscode' ? { workspace } : original(name, ...args);
 let WorkspacePanel: any;
 try { ({ WorkspacePanel } = require('../../src/workspace/workspacePanel')); } finally { loader._load = original; }
 
@@ -74,6 +75,14 @@ test('Host reads only the selected Release progress on demand and rejects a chan
   f.panel.post = (message: unknown) => messages.push(message);
   await f.panel.loadReviewSessions('r', 'release-reviewer');
   assert.equal(command.mock.callCount(), 0);
+  workspace.isTrusted = false;
+  try {
+    await f.panel.loadReviewSessions('r', 'release-reviewer', f.requestId);
+    assert.equal(command.mock.callCount(), 0);
+    assert.match(messages.at(-1).sessions[0].releaseProgressError, /工作區環境已變更/);
+  } finally {
+    workspace.isTrusted = true;
+  }
   await f.panel.loadReviewSessions('r', 'release-reviewer', f.requestId);
   assert.equal(command.mock.callCount(), 1);
   assert.deepEqual(messages.at(-1).sessions[0].releaseProgress, { completed: 2, total: 4, remaining: { changes: 1, dependencies: 2 } });

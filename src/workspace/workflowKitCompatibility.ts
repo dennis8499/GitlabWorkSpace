@@ -1,9 +1,10 @@
 /** Stable WorkflowKit interfaces supported by the current workspace integration. */
 export const WORKFLOW_KIT_INTERFACE = Object.freeze({ workspaceContract: 2, installerApi: 1, statusApi: 1 });
-export const WORKFLOW_KIT_BA_INSTALLER_API = 2;
+// Older descriptors can still supply a status reader for an installed kit.
+const LEGACY_INSTALLER_API = 2;
 
 function supportedInstallerApi(value: unknown): boolean {
-  return value === WORKFLOW_KIT_INTERFACE.installerApi || value === WORKFLOW_KIT_BA_INSTALLER_API;
+  return value === WORKFLOW_KIT_INTERFACE.installerApi || value === LEGACY_INSTALLER_API;
 }
 
 export interface WorkflowKitCompatibilityState {
@@ -21,7 +22,7 @@ export function workflowKitInterfaceCompatible(value: WorkflowKitCompatibilitySt
 }
 
 export function workflowKitReleaseCompatible(value: WorkflowKitCompatibilityState): boolean {
-  return value.workspaceContract === WORKFLOW_KIT_INTERFACE.workspaceContract && supportedInstallerApi(value.installerApi);
+  return workflowKitInterfaceCompatible(value);
 }
 
 export function workflowKitStatusApiCompatible(value: { statusApi?: unknown; installerApi?: unknown }): boolean {

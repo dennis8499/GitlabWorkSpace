@@ -54,7 +54,7 @@ const requests = {
   loadSkillBranches: { type: 'loadSkillBranches', repo: 'C:/workspace', revision: 'root:1', requestId: 'branches-1' },
   pickSkillBranch: { type: 'pickSkillBranch', repo: 'C:/workspace', revision: 'root:1', requestId: 'branch-1', field: 'merge-repo.base' },
   loadReviewerCapabilities: { type: 'loadReviewerCapabilities', ...review },
-  loadCommitReviewSessions: { type: 'loadCommitReviewSessions', revision: 'root:1', repo: 'C:/workspace', requestId: 'commit-1' },
+  runWikiDoctor: { type: 'runWikiDoctor', revision: 'root:1', requestId: 'wiki-1' },
   loadReviewSessions: { type: 'loadReviewSessions', revision: 'root:1', tool: 'merge-reviewer' }, cancelReviewSession: { type: 'cancelReviewSession', ...review },
   copyReviewRefresh: { type: 'copyReviewRefresh', ...review }, copyReviewResume: { type: 'copyReviewResume', ...review }, openReviewReport: { type: 'openReviewReport', ...review },
   replyMergeRequest: { type: 'replyMergeRequest', ...mr, discussionId: 'discussion-1', body: 'Reply' }, approveMergeRequest: { type: 'approveMergeRequest', ...mr, sha }, mergeMergeRequest: { type: 'mergeMergeRequest', ...mr, sha },
@@ -108,6 +108,9 @@ test('Codex CLI accepts only the retained workflows and keeps Merge and Release 
   for (const source of [
     { kind: 'merge-request', ...mr },
     { kind: 'merge-request', ...mr, reviewerTool: 'commit-reviewer' },
+    { kind: 'commit-review-resume', revision: 'r', repo: 'C:/project', rootId: 'a', sessionId: 'b', snapshotId: 'c' },
+    { kind: 'skill', featureId: 'ba-verification', inputs: {}, revision: 'r' },
+    { kind: 'skill', featureId: 'commit-draft', inputs: {}, revision: 'r' },
     { kind: 'bmad', request: { command: 'task', revision: 'r', requirement: 'build', executable: 'arbitrary' } },
     { kind: 'review', action: 'publish', ...review },
     { kind: 'issue', ...issue }, { kind: 'project-wiki', projectId: 1 },

@@ -1376,6 +1376,11 @@ async function nativeSelectGitRepository(ui: WebviewCdp, page: Page, name: strin
   await ui.waitForVisible('button.git-repo-picker', 20_000);
   const picker = page.locator('.quick-input-widget');
   await picker.waitFor({ state: 'hidden' });
+  // A scripted click skips pointer focus. Let VS Code return focus to the Webview
+  // before opening the next Quick Pick during rapid Repo switching.
+  await ui.evaluate("document.querySelector('button.git-repo-picker')?.focus()");
+  await ui.waitUntil("document.hasFocus() && document.activeElement?.matches('button.git-repo-picker')",
+    5_000, 'The native picker did not return focus to the Repo selector.');
   await ui.click('button.git-repo-picker');
   const input = picker.locator('.quick-input-filter input');
   await input.waitFor({ state: 'visible', timeout: 25_000 });

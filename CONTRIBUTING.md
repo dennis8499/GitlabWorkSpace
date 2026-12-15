@@ -91,7 +91,7 @@ node scripts/live-validation.mjs cleanup-acceptance --environment ce16 --run-id 
 
 依序執行並確認各步結果。Setup 建立 manifest 後，遇到失敗也使用相同 Run ID 執行清理。使用 `--evidence-dir .gitlab-workspace-validation/runs/<new-directory>` 指定一個新目錄。效能比較使用 `--compare-with` 指向先前執行的 benchmark 報告。
 
-WorkflowKit 1.13.0 的 BA 安裝整合以 `GITLAB_WORKSPACE_BA_CANDIDATE` 指向已核對的正式附件目錄，`GITLAB_WORKSPACE_BA_WHEELHOUSE` 指向 Python 3.11／3.14 的離線依賴，`GITLAB_WORKSPACE_BA_PY311` 指向 Python 3.11。測試程序的主要 Python 採 3.14。使用現行 Extension Host 安裝相容性測試查驗 Group 和 Repo 兩種安裝。
+`release-target.json` 固定正式 WorkflowKit 2.0.0。使用本機候選包時，將 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_ASSETS` 指向附件目錄、`GITLAB_WORKSPACE_WORKFLOWKIT_TEST_VERSION` 設為 `2.1.0`，並以 `release.json` 的小寫 SHA-256 設定 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_DESCRIPTOR_SHA256` 後執行 `npm run test:compatibility`。正式驗證須清除候選版本與摘要設定。`GITLAB_WORKSPACE_WIKI_TEST_ROOTS` 可指定已安裝的 Wiki 根目錄以執行本地探索測試。使用 `python -X utf8 -B ../WorkflowKit/scripts/export-status-helper.py --output resources/workflow-kit-status.py` 同步離線檢查器與版本清單。
 
 工作台使用 VS Code 的 `getState/setState` 保存 Issue、MR、Commit 草稿與選取狀態。隱藏時取消畫面讀取並釋放 Webview；已送出的寫入與工時計時仍繼續。恢復時使用 Host 快取並回傳完成回執，前端不重送寫入。側欄只接收 Repo 摘要，不接收 Diff 或提交歷史。
 

@@ -1,16 +1,15 @@
 import type { ReviewerCapabilities, ReviewerSessionCapabilities } from '../workspace/reviewSessionProtocol';
-import { buildCommitGuidePrompt, commitGuideCards, validCommitInputs, type CommitGuideContext } from './commitGuideData';
 import { withOutputStyle } from '../workspace/outputStyle';
 import { installedReviewerIdentity, workflowKitRunnerIdentity, type InstalledReviewerBinding } from '../workspace/reviewSessionProtocol';
-import { reviewLaunchCommand, type ReviewLaunchBinding } from '../workspace/reviewLaunchProtocol';
+import { parseReviewOptions, validateReviewOptions, reviewLaunchCommand, type ReviewLaunchBinding } from '../workspace/reviewLaunchProtocol';
 import {
   buildWikiGuideContext, buildWikiGuidePrompt, canCopyWikiPrompt, createDefaultWikiGuideInputs, DEFAULT_WIKI_GUIDE_CARD_ID, getWikiGuideFields, migrateWikiGuideInputs, wikiGuideCards,
-  type WikiGuideCard, type WikiGuideField, type WikiGuideInputValues
+  type WikiGuideContext, type WikiGuideCard, type WikiGuideField, type WikiGuideInputValues
 } from './codebaseWikiGuideData';
 
-export type SkillGuideToolId = 'codebase-wiki' | 'merge-reviewer' | 'release-reviewer' | 'commit-reviewer';
+export type SkillGuideToolId = 'codebase-wiki' | 'merge-reviewer' | 'release-reviewer';
 export type SkillGuideInputValues = WikiGuideInputValues;
-export type SkillGuideContext = CommitGuideContext & { reviewRuntimeRoot?: string; releaseReviewRuntimeRoot?: string; reviewAuthScope?: string;
+export type SkillGuideContext = WikiGuideContext & { reviewRuntimeRoot?: string; releaseReviewRuntimeRoot?: string; reviewAuthScope?: string;
   reviewerBinding?: InstalledReviewerBinding; reviewerCapabilities?: ReviewerCapabilities; reviewerRequestId?: string; modelRouting?: boolean;
   reviewLaunch?: ReviewLaunchBinding };
 export type SkillGuideField = WikiGuideField;
@@ -24,14 +23,12 @@ export interface SkillGuideState {
   selections: Partial<Record<SkillGuideToolId, string>>;
   inputs: SkillGuideInputValues;
   migrationNotice?: string;
-  commitRepositoryRequired?: Record<string, boolean>;
 }
 
 export const skillGuideTools: ReadonlyArray<{ id: SkillGuideToolId; title: string; defaultCard: string }> = [
   { id: 'codebase-wiki', title: 'Codebase LLM Wiki', defaultCard: DEFAULT_WIKI_GUIDE_CARD_ID },
   { id: 'merge-reviewer', title: 'MergeReviewer', defaultCard: 'merge-repo' },
   { id: 'release-reviewer', title: 'ReleaseReviewer', defaultCard: 'release-review' },
-  { id: 'commit-reviewer', title: 'CommitReviewer', defaultCard: 'commit-draft' }
 ];
 
 const field = (id: string, label: string, options: Partial<SkillGuideField> = {}): SkillGuideField => ({ id, label, ...options });
@@ -43,7 +40,6 @@ const releaseFields = (): SkillGuideField[] => [repoField(),
 ];
 
 export const skillGuideCards: readonly SkillGuideCard[] = [
-  ...commitGuideCards,
   ...wikiGuideCards.filter(card => card.id !== 'install').map(card => ({ ...card, tool: 'codebase-wiki' as const })),
   {
     tool: 'merge-reviewer', id: 'merge-repo', title: '分支合併審查',
@@ -93,14 +89,13 @@ export function restoreSkillGuideState(saved?: SkillGuideState, legacyInputs?: W
   for (const key of Object.keys(inputs)) {
     if (/^merge-(quick|group|mr)\./.test(key)) delete inputs[key];
     for (const prefix of ['release-review.', 'merge-repo.']) {
-      if (key.startsWith(prefix) && !['repo', 'base', 'head', 'effort',
-        ...(prefix === 'merge-repo.' ? ['confirmationRequired', 'network'] : [])].includes(key.slice(prefix.length))) delete inputs[key];
+      if (key.startsWith(prefix) && !['repo', 'base', 'head', 'effort', 'previous',
+        ...(prefix === 'merge-repo.' ? ['confirmationRequired', 'network'] : ['rollout', 'noFsmonitor'])].includes(key.slice(prefix.length))) delete inputs[key];
     }
   }
   if (removedMode) inputs['merge-repo.confirmationRequired'] = 'true';
   const migrationNotice = removedMode ? 'MergeReviewer 已更新為分支審查。原先選擇的模式已移除，請確認 Repo 與兩個分支後再複製。' : saved?.migrationNotice;
-  return { tool, selections, inputs, ...(migrationNotice ? { migrationNotice } : {}),
-    ...(saved?.commitRepositoryRequired ? { commitRepositoryRequired: saved.commitRepositoryRequired } : {}) };
+  return { tool, selections, inputs, ...(migrationNotice ? { migrationNotice } : {}) };
 }
 
 export function legacyWikiInputs(inputs: SkillGuideInputValues): WikiGuideInputValues {
@@ -125,8 +120,7 @@ export function skillGuideCommands(select: (input: string, repositories: readonl
 }
 
 export function buildSkillGuideContext(card: SkillGuideCard, context: SkillGuideContext): string {
-  if (card.tool === 'codebase-wiki') return buildWikiGuideContext(
-    card.id === 'ba-verification' ? { ...context, workflowKitRunner: undefined } : context);
+  if (card.tool === 'codebase-wiki') return buildWikiGuideContext(context);
   if (context.reviewLaunch) return `GitLab Workspace 工作流程包版本：${context.workflowKitVersion ?? '已安裝'}\nSkills 專案根目錄：${context.root ?? context.groupRoot}`;
   return [
     `GitLab Workspace 工作流程包版本：${context.workflowKitVersion ?? '尚未安裝'}`,
@@ -149,9 +143,10 @@ export function getSkillGuideFields(card: SkillGuideCard, inputs: SkillGuideInpu
 
 export function canCopySkillPrompt(card: SkillGuideCard, inputs: SkillGuideInputValues): boolean {
   if (card.tool === 'codebase-wiki') return canCopyWikiPrompt(card, inputs);
-  if (card.tool === 'commit-reviewer') return validCommitInputs(card, inputs);
   if (['release-review', 'merge-repo'].includes(card.id) && Object.keys(inputs).some(key => key.startsWith(card.id + '.') &&
-    !['repo', 'base', 'head', 'effort', ...(card.id === 'merge-repo' ? ['network'] : [])].includes(key.slice(card.id.length + 1)))) return false;
+    !['repo', 'base', 'head', 'effort', 'previous', ...(card.id === 'merge-repo' ? ['network'] : ['rollout', 'noFsmonitor'])].includes(key.slice(card.id.length + 1)))) return false;
+  try { validateReviewOptions(card.tool, parseReviewOptions(card.tool, inputs), inputs[card.id + '.repo']); }
+  catch { return false; }
   if (!getSkillGuideFields(card, inputs).every(item => {
     if (card.id === 'ingest' && item.id === 'path' && value(card, 'scope', inputs) === '全部專案') return true;
     const input = value(card, item.id, inputs);
@@ -168,14 +163,23 @@ export function isExplicitBranch(input: string): boolean {
     && !/^[/-]|[\s\x00-\x20\x7f~^:?*[\\]|\.\.|@\{|\/\/|\/$|\.lock$|\.$/.test(branch);
 }
 
+function reviewOptionSummary(options: import('../workspace/reviewLaunchProtocol').ReviewOptions): string[] {
+  const previous = options.previous_request_id ?? options.compare_with;
+  return [...(previous ? ['比對已發布的審查 ' + previous + '。'] : []),
+    ...(options.no_fsmonitor ? ['本次停用 Git 檔案監控。'] : []),
+    ...(options.workspace_context?.repositories ?? []).map(({ path, rollout }) =>
+      `關聯 Repo ${JSON.stringify(path)}　${rollout.current ?? 'HEAD'} → ${rollout.planned ?? 'HEAD'}，部署順序 ${rollout.deploy_first ?? 'either'}，回復順序 ${rollout.rollback_first ?? 'either'}。`)];
+}
+
 function buildSkillGuidePrompt(card: SkillGuideCard, inputs: SkillGuideInputValues, context: SkillGuideContext, resolveRepository: ResolveRepository): string {
   if (card.tool === 'codebase-wiki') return buildWikiGuidePrompt(card.id, inputs, context);
-  return withOutputStyle(buildSkillGuideTaskPrompt(card, inputs, context, resolveRepository),
+  const task = buildSkillGuideTaskPrompt(card, inputs, context, resolveRepository);
+  const preview = context.reviewLaunch ? [] : reviewOptionSummary(parseReviewOptions(card.tool, inputs));
+  return withOutputStyle([task, ...preview].join('\n'),
     ['merge-reviewer', 'release-reviewer'].includes(card.tool) ? 'report' : undefined);
 }
 
 function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInputValues, context: SkillGuideContext, resolveRepository: ResolveRepository): string {
-  if (card.tool === 'commit-reviewer') return buildCommitGuidePrompt(card, inputs, context);
   const releaseWorkspace = context.workspaceRoot ?? context.groupRoot ?? context.root;
   if (['release-reviewer', 'merge-reviewer'].includes(card.tool) && (context.workspaceRootAmbiguous || !releaseWorkspace)) {
     throw new Error('無法辨識唯一 VSCode 工作區根目錄；請先儲存 multi-root 工作區或開啟明確資料夾。');
@@ -184,7 +188,7 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
   const quoted = (id: string) => JSON.stringify(input(id) || `〔請填寫${card.fields.find(item => item.id === id)?.label}〕`);
   const selectedRepo = resolveRepository(input('repo'), context.repositories);
   const project = JSON.stringify(selectedRepo?.path ?? '〔請選擇目前工作區的 Repo〕');
-  if (card.tool === 'release-reviewer' && Object.keys(inputs).some(key => key.startsWith('release-review.') && !['repo', 'base', 'head', 'effort'].includes(key.slice('release-review.'.length)))) throw new Error('ReleaseReviewer 只接受 Repo、基礎分支、比較分支及思考強度；請重新載入已保存的輸入。');
+  if (card.tool === 'release-reviewer' && Object.keys(inputs).some(key => key.startsWith('release-review.') && !['repo', 'base', 'head', 'effort', 'previous', 'rollout', 'noFsmonitor'].includes(key.slice('release-review.'.length)))) throw new Error('ReleaseReviewer 包含不支援的欄位；請重新載入已保存的輸入。');
   const release = card.tool === 'release-reviewer';
   const reviewer = release || card.tool === 'merge-reviewer';
   const noFetch = card.tool === 'merge-reviewer' && input('network') === MERGE_NETWORK_LOCAL;
@@ -201,6 +205,11 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
       `Repo：${request.project}\n分支：${request.head} → ${request.base}\n工作區：${request.workspace}\nRequest：${request.request_id}`,
       ...(request.tool === 'merge-reviewer' && launch.action !== 'finish' ? [`資料來源：${noFetch ? MERGE_NETWORK_LOCAL : MERGE_NETWORK_DEFAULT}。` +
         (noFetch ? '不執行 Git fetch 或套件上游 Web Search；不足的證據保留待確認。' : '')] : []),
+      ...reviewOptionSummary(request),
+      ...(context.reviewerCapabilities?.schema === 'MergeReviewCapabilities/v1' && context.reviewerCapabilities.features.verified_coverage_v5
+        ? ['依 v5 驗證涵蓋範圍、優先序、依賴與受影響 Repo，核對比較結果和發布收據。'] : []),
+      ...(release && context.reviewerCapabilities?.schema === 'ReviewCapabilities/v1' && context.reviewerCapabilities.features?.published_outcome_paging
+        ? ['核對待處理更新、未讀證據和上版候選。發布後依 status 續讀 outcome 與 network_log 各自的游標，保留缺口。'] : []),
       release ? '先讀已安裝 release-reviewer/SKILL.md 與 references/fast-session.md。'
         : '先讀已安裝 merge-reviewer/SKILL.md 與 references/session-workflow.md；依實際需要載入 authoring／契約文件。',
       `輸入檔：${launch.path}\nSHA-256：${launch.sha256}`,

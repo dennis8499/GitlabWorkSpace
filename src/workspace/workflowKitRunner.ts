@@ -5,7 +5,6 @@ import * as path from 'node:path';
 import type { PythonRuntime } from './pythonRuntime';
 import { isReviewerTool, type WorkflowKitRunnerBinding } from './reviewSessionProtocol';
 import { assertWorkflowKitManifestCurrent, readWorkflowKitManifest, type VerifiedWorkflowKitManifest, type WorkflowKitManifest } from './workflowKitIntegration';
-import { ownedStoragePath } from '../storage/ownedStorage';
 
 const RUNNER_RELATIVE_PATH = '.agents/gitlab-workspace-kit/run.py';
 const RUNNER_FILE = RUNNER_RELATIVE_PATH.split('/').join(path.sep);
@@ -59,21 +58,16 @@ async function verifiedAsset(root: string, relative: string, expected: unknown):
   return bytes;
 }
 
-export async function workflowKitBaHelper(installation: VerifiedWorkflowKitInstallation): Promise<string> {
-  const { marker, runner } = installation;
-  const helper = '.agents/gitlab-workspace-kit/scripts/ba-verification.py';
-  if (!runner || !Array.isArray(marker.capabilities) || !marker.capabilities.includes('ba-verification')) {
-    throw new Error('已驗證的 WorkflowKit 缺少 BA 驗證能力。');
-  }
-  for (const relative of [CAPABILITIES_FILE, helper]) {
-    if (!await ownedStoragePath(marker.root, path.join(marker.root, relative))) {
-      throw new Error('缺少受管理的 BA 驗證工具。');
-    }
-  }
-  const capabilities = JSON.parse((await verifiedAsset(marker.root, CAPABILITIES_FILE, marker.files[CAPABILITIES_FILE])).toString('utf8'));
-  if (capabilities.ba_verification !== 1) throw new Error('WorkflowKit 的 BA 驗證介面不相容。');
-  await verifiedAsset(marker.root, helper, marker.files[helper]);
-  return path.join(marker.root, helper);
+const WIKI_CAPABILITIES = '.agents/skills/codebase-wiki/capabilities.json';
+export const WIKI_DOCTOR = '.agents/skills/codebase-wiki/scripts/doctor.py';
+
+export async function wikiFeatures(marker: WorkflowKitManifest) {
+  const { files, root } = marker;
+  if (!files[WIKI_CAPABILITIES]) return {};
+  const wiki = JSON.parse((await verifiedAsset(root, WIKI_CAPABILITIES, files[WIKI_CAPABILITIES])).toString('utf8'));
+  if (wiki.contract_version !== 9) return {};
+  const runner = files[CAPABILITIES_FILE] && JSON.parse((await verifiedAsset(root, CAPABILITIES_FILE, files[CAPABILITIES_FILE])).toString('utf8'));
+  return { wikiContractVersion: 9, wikiDoctor: !!files[WIKI_DOCTOR] && runner?.wiki_doctor === 1 && runner.read_only_inspection === true };
 }
 
 /** The installer status API authenticates the marker before a caller requests this binding. */
@@ -107,7 +101,7 @@ export async function readWorkflowKitRunnerBinding(root: string, verifiedMarker?
   }
   const actual = await runnerDigest(runnerPath);
   if (actual !== expected.toLowerCase()) throw new Error('WorkflowKit runner 與已驗證的安裝紀錄不符；請重新安裝工作流程包。');
-  let launch: Pick<WorkflowKitRunnerBinding, 'review_launch_request' | 'review_launch_no_fetch' | 'review_launch_sha256' | 'read_only_inspection' | 'read_only_manifest_sha256' | 'review_launch_tools'> = {};
+  let launch: Pick<WorkflowKitRunnerBinding, 'review_launch_versions' | 'wiki_doctor' | 'review_launch_request' | 'review_launch_no_fetch' | 'review_launch_sha256' | 'read_only_inspection' | 'read_only_manifest_sha256' | 'review_launch_tools'> = {};
   if (files[CAPABILITIES_FILE] !== undefined) {
     const capabilities = JSON.parse((await verifiedAsset(root, CAPABILITIES_FILE, files[CAPABILITIES_FILE])).toString('utf8'));
     if (capabilities.schema !== 'WorkflowKitRunnerCapabilities/v1' || capabilities.review_launch_request !== 1 || capabilities.read_only_inspection !== true) {
@@ -116,12 +110,19 @@ export async function readWorkflowKitRunnerBinding(root: string, verifiedMarker?
     if (capabilities.review_launch_no_fetch !== undefined && typeof capabilities.review_launch_no_fetch !== 'boolean') {
       throw new Error('WorkflowKit runner 離線能力格式不相容。');
     }
+    const versions: unknown = capabilities.review_launch_versions;
+    if (versions !== undefined && (!Array.isArray(versions) || !versions.includes(1) ||
+      !versions.every(version => version === 1 || version === 2) || new Set(versions).size !== versions.length)) {
+      throw new Error('WorkflowKit runner 啟動版本格式不相容。');
+    }
     const tools: unknown = capabilities.review_launch_tools;
     if (tools !== undefined && (!Array.isArray(tools) || !tools.every(isReviewerTool) || new Set(tools).size !== tools.length)) {
       throw new Error('WorkflowKit runner 審查工具清單格式不相容。');
     }
     await verifiedAsset(root, LAUNCH_FILE, files[LAUNCH_FILE]);
     launch = { review_launch_request: 1, read_only_inspection: true, review_launch_sha256: files[LAUNCH_FILE] as string,
+      ...(Array.isArray(versions) ? { review_launch_versions: versions } : {}),
+      ...(capabilities.wiki_doctor === 1 ? { wiki_doctor: 1 as const } : {}),
       ...(capabilities.review_launch_no_fetch === true ? { review_launch_no_fetch: true as const } : {}),
       ...(capabilities.read_only_manifest_sha256 === true ? { read_only_manifest_sha256: true } : {}),
       ...(Array.isArray(tools) ? { review_launch_tools: tools } : {}) };
@@ -160,6 +161,7 @@ export async function workflowKitPythonCommand(python: PythonRuntime,
   if (runner.review_launch_request === 1) {
     const current = await readWorkflowKitRunnerBinding(root, installation);
     if (current?.review_launch_request !== 1 || current.review_launch_sha256 !== runner.review_launch_sha256 ||
+      JSON.stringify(current.review_launch_versions) !== JSON.stringify(runner.review_launch_versions) ||
       current.review_launch_no_fetch !== runner.review_launch_no_fetch ||
       current.script_sha256 !== runner.script_sha256 || JSON.stringify(current.review_launch_tools) !== JSON.stringify(runner.review_launch_tools)) {
       throw new Error('WorkflowKit launcher 在建立任務後已變更；請重新檢查安裝。');

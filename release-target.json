@@ -1,6 +1,6 @@
 {
   "schema": "gitlab-workspace/release-target/v1",
-  "version": "0.62.1",
+  "version": "0.63.0",
   "ci": { "cell": "windows-current", "runner": "windows-2025", "imageOs": "win25-vs2026" },
   "desktop": { "release": "26H2", "build": "26300.10075" },
   "vscode": "1.150.0",
@@ -11,8 +11,8 @@
     "url": "http://127.0.0.1:8930"
   },
   "workflowKit": {
-    "version": "1.15.0",
-    "descriptorSha256": "dcb7ab9c277f352ce602a4e5aab7e8fe91f08b46626b8eba5356377455bef955"
+    "version": "2.1.0",
+    "descriptorSha256": "acfcb481ddcb94a3a3ee679c675b0a013c01dd747b033edf6b8608b820951581"
   },
   "powerShell": "7.7.1",
   "powerShellSha256": "8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48",

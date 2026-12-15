@@ -32,6 +32,7 @@ export interface WikiGuideContext {
   workspaceRootAmbiguous?: boolean;
   repositories: Array<{ name: string; path: string; defaultBranch?: string }>;
   workflowKitVersion?: string;
+  wikiContractVersion?: number;
   workflowKitRunner?: WorkflowKitRunnerBinding;
   repositoryScanStatus?: 'idle' | 'scanning' | 'ready' | 'error';
   repositoryScanError?: string;
@@ -63,6 +64,7 @@ export const wikiGuideCards: readonly WikiGuideCard[] = [
     output: '程式碼地圖與相關 Wiki 頁面，以及同步後的 index 和 log。',
     behavior: '互動模式先摘要並預覽、等待確認；批次模式依明確授權建立或更新 Wiki。',
     fields: [
+      field('pageType', '頁面類型', { kind: 'select', defaultValue: '一般', options: ['一般', '業務流程', '業務規則', '業務需求'] }),
       field('scope', '攝入範圍', { kind: 'select', defaultValue: '單一路徑', options: ['單一路徑', '全部專案'] }),
       field('path', '單一路徑', { required: true, placeholder: '例如 src/features/checkout/；全部專案可留空' }),
       field('mode', '整理方式', { kind: 'select', defaultValue: '互動', options: ['互動', '批次'] })
@@ -128,45 +130,6 @@ export const wikiGuideCards: readonly WikiGuideCard[] = [
     ]
   },
   {
-    id: 'business-analysis', title: 'BA 業務分析文件',
-    description: '從 Wiki 現有證據整理業務目標、功能範圍及待確認缺口。',
-    output: '符合文件標準的 BA 文件與需求追溯。',
-    behavior: '建立或更新 Wiki 文件；保留人工 notes，明列 gap。',
-    fields: [field('scope', '分析範圍（選填）', { placeholder: '留空代表整體系統。' })]
-  },
-  {
-    id: 'ba-verification', title: 'BA 可行性驗證',
-    description: '用自撰 Markdown 檢查業務規則及流程，並核對目前程式的支援。',
-    output: '可重播反例、缺口及改善建議。',
-    behavior: '工作台開啟的 Codex Chat 使用 WorkflowKit 安裝的 Z3、Hypothesis 和 CrossHair。獨立複製的提示詞使用 Python 標準庫。',
-    fields: [
-      field('repo', '來源 Repo', { required: true }),
-      field('document', 'Markdown 需求文件路徑', { required: true, placeholder: '例如 docs/order-rules.md' }),
-      field('destination', '報告位置', { kind: 'select', defaultValue: '對話', options: ['對話', '保存 Wiki'] })
-    ]
-  },
-  {
-    id: 'system-analysis', title: 'SA 系統分析文件',
-    description: '在 BA 與 Wiki 證據上整理 solution-neutral 的系統需求。',
-    output: '可驗證的系統需求，以及 SR／NFR／IF 追溯。',
-    behavior: '建立或更新 Wiki 文件；不預先加入技術選型或部署設計。',
-    fields: [field('scope', '分析範圍（選填）', { placeholder: '留空代表整體系統。' })]
-  },
-  {
-    id: 'system-design', title: 'SD 系統設計文件',
-    description: '根據 SA 整理架構決策、系統視圖和設計缺口。',
-    output: '涵蓋元件、執行環境、資料、部署與安全的系統設計文件。',
-    behavior: '建立或更新 Wiki 文件，並維護需求、視圖與決策之間的追溯。',
-    fields: [field('scope', '設計範圍（選填）', { placeholder: '留空代表整體系統。' })]
-  },
-  {
-    id: 'notebooklm-export', title: 'NotebookLM 匯出',
-    description: '先檢視完整程式碼範圍、BA／SA 覆蓋、缺口與容量，再整理本機來源包。',
-    output: '確認後更新 BA／SA 知識並產生 `.notebooklm/` 匯出資料。',
-    behavior: '唯讀掃描後等待一次確認；匯出在本機產生，不呼叫雲端 API。',
-    fields: [field('root', '專案根目錄', { defaultValue: '.', required: true, placeholder: '.' })]
-  },
-  {
     id: 'archaeology', title: '程式碼考古',
     description: '透過目前程式碼與 Git 歷史，追查特定欄位、功能或行為的演變。',
     output: '清楚區分目前事實、歷史證據、推論與不確定性。',
@@ -184,7 +147,7 @@ export function createDefaultWikiGuideInputs(): WikiGuideInputValues {
 /** Restore inputs only for guide cards that are still available. */
 
 export function migrateWikiGuideInputs(inputs: WikiGuideInputValues): WikiGuideInputValues {
-  const supportedOwners = new Set([...wikiGuideCards.map(card => card.id), 'merge-repo', 'release-review', 'commit-draft', 'mr-precheck']);
+  const supportedOwners = new Set([...wikiGuideCards.map(card => card.id), 'merge-repo', 'release-review']);
   return Object.fromEntries(Object.entries(inputs).filter(([key]) => {
     const separator = key.indexOf('.');
     return separator > 0 && supportedOwners.has(key.slice(0, separator));
@@ -238,7 +201,18 @@ export function buildWikiGuideContext(context: WikiGuideContext): string {
 }
 
 export function buildWikiGuidePrompt(cardId: string, inputs: WikiGuideInputValues, context?: WikiGuideContext): string {
-  return withOutputStyle([buildWikiGuideTaskPrompt(cardId, inputs, context), localWikiScopePrompt(cardId, inputs, context)].filter(Boolean).join('\n\n'));
+  const pageType = cardId === 'ingest' ? inputs['ingest.pageType'] ?? '一般' : '一般';
+  const pages: Record<string, string> = {
+    '業務流程': 'business-process 頁面寫入 wiki/processes/，記錄流程 ID、角色、觸發條件、資料讀寫、結果與例外。',
+    '業務規則': 'business-rule 頁面寫入 wiki/rules/，記錄規則 ID、適用流程、條件及決策結果。',
+    '業務需求': 'business-requirement 頁面寫入 wiki/requirements/，記錄需求與能力 ID、適用流程、可觀察行為及穩定的 AC-* 驗收條件。'
+  };
+  if (pageType !== '一般' && (context?.wikiContractVersion !== 9 || !Object.hasOwn(pages, pageType))) {
+    throw new Error('此頁面類型需要 Codebase Wiki v9，請更新 Skills 或改選一般。');
+  }
+  const page = pageType === '一般' ? '' : '依 ingest-workflow 與 frontmatter-spec 整理' + pageType +
+    '。' + pages[pageType] + '僅在授權寫入階段建立頁面。保留可追溯來源、人工 notes 和相關頁面連結，缺證處標明待確認。';
+  return withOutputStyle([buildWikiGuideTaskPrompt(cardId, inputs, context), page, localWikiScopePrompt(cardId, inputs, context)].filter(Boolean).join('\n\n'));
 }
 
 function localWikiScopePrompt(cardId: string, inputs: WikiGuideInputValues, context?: WikiGuideContext): string {
@@ -339,25 +313,6 @@ function buildWikiGuideTaskPrompt(cardId: string, inputs: WikiGuideInputValues, 
         '依已安裝 Skill 驗證固定圖表工具與來源，以證據支持元件和關係，未確認事項列為 Gap。通過 validate、deliver、check 與 browser-check 後，將 HTML 圖表與 Synthesis 頁面一起發布；保留既有圖表及人工 notes。若環境或檢查失敗，保留原有結果並回報原因。'
       ].join('\n\n');
     }
-    case 'business-analysis':
-      return `請使用 $codebase-wiki，以目前 Wiki 與可查證來源產出「${promptValue(card, 'scope', inputs)}」的標準 BA 業務分析文件；依 Business Analysis 標準建立功能涵蓋、BA IDs 與 gaps，保留人工 notes，寫入 wiki/synthesis/，並同步 wiki/index.md 與 wiki/log.md。`;
-    case 'ba-verification': {
-      const repo = context?.profile === 'repository' ? context.root : inputValue(card, 'repo', inputs);
-      return [
-        '請依 $codebase-wiki 的 references/ba-verification-workflow.md 驗證指定 Markdown 需求文件。',
-        `來源 Repo ${JSON.stringify(repo ?? '')}，需求文件路徑 ${JSON.stringify(inputValue(card, 'document', inputs))}。相對路徑以來源 Repo 為基準。`,
-        '唯讀核對原文、程式、設定及測試原始碼。獨立使用時執行 Python 標準庫驗證器，提供原文定位、反例以及改善建議。',
-        inputValue(card, 'destination', inputs) === '保存 Wiki'
-          ? '我要求將報告保存到目前工作區所屬的 Wiki。'
-          : '請只在對話回報。'
-      ].join('\n');
-    }
-    case 'system-analysis':
-      return `請使用 $codebase-wiki，基於「${promptValue(card, 'scope', inputs)}」的 BA 與目前 Wiki 產出 solution-neutral SA 系統分析文件。使用 SR、NFR、IF 建立可驗證的需求與追溯，不加入技術選型或部署設計；保留人工 notes，並同步 wiki/index.md 與 wiki/log.md。`;
-    case 'system-design':
-      return `請使用 $codebase-wiki，依「${promptValue(card, 'scope', inputs)}」的 SA 與目前 Wiki 產出標準 SD 系統設計文件。涵蓋 stakeholder concerns、architecture views、design elements、元件、runtime、資料、部署、安全、ADR 與缺口；保留人工 notes，並同步 wiki/index.md 與 wiki/log.md。`;
-    case 'notebooklm-export':
-      return `請使用 $codebase-wiki 對「${promptValue(card, 'root', inputs)}」執行 BA／SA NotebookLM export。先唯讀掃描完整安全來源範圍，預覽檔案涵蓋、BA／SA 缺口、排除項目與容量，等待我一次確認；確認後更新必要的 Wiki 文件與索引並建立本機 .notebooklm 匯出包。不得呼叫雲端 API 或上傳資料。`;
     case 'archaeology':
       return `請使用 $codebase-wiki 依 Code Archaeology 流程追查「${promptValue(card, 'target', inputs)}」的目前行為與相關 Git 歷史。以直接讀取的來源檔案、git log、git show 和 git blame 支持結論，清楚區分證據、推論與不確定性；唯讀調查，不修改 Wiki 或專案檔案。`;
   }

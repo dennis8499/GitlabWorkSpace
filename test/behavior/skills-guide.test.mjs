@@ -7,67 +7,6 @@ import { webviewBundle } from './webview-bundle.mjs';
 const { html, mount: mountBundle } = await webviewBundle('dashboard');
 const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
 
-for (const profile of ['group', 'repository']) test(`CommitReviewer ${profile} Skills copy and CLI launch use the selected Repo and Issue references`, async t => {
-  const view = await mount(t, profile, undefined, ['commit-draft', 'mr-precheck']);
-  const revision = `${profile}-revision`, repo = 'C:/工作區 with spaces/service';
-  view.document.getElementById('skill-tool-commit-reviewer').click(); await view.tick();
-  await view.change('[id="wiki-input-commit-draft.repo"]', repo);
-  await view.change('[id="wiki-input-commit-draft.selfEmails"]', 'alias@example.test', 'input');
-  await view.change('[id="wiki-input-commit-draft.issues"]', 'team/service#123', 'input');
-  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
-  assert.equal(view.requests.some(request => request.type === 'loadReviewerCapabilities' || request.type === 'loadReviewSessions'), false);
-  view.document.querySelector('.wiki-copy-button').click(); await view.tick();
-  const copied = view.requests.findLast(request => request.type === 'copySkillGuidePrompt');
-  assert.equal(copied.featureId, 'commit-draft');
-  assert.equal(copied.inputs['commit-draft.repo'], repo);
-  assert.match(view.document.querySelector('.wiki-prompt-preview').textContent, /--mode.*commit/);
-  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
-  view.document.querySelector('.skills-action-bar .primary').click(); await view.tick();
-  const launched = view.requests.findLast(request => request.type === 'openCodexChatDraft');
-  assert.equal(launched.source.featureId, 'commit-draft');
-  assert.equal(launched.source.revision, revision);
-  assert.equal(launched.source.inputs['commit-draft.repo'], repo);
-  assert.equal(launched.source.inputs['commit-draft.issues'], 'team/service#123');
-});
-
-for (const profile of ['group', 'repository']) test(`CommitReviewer ${profile} session list resumes only eligible evidence`, async t => {
-  const current = snapshot(profile, ['commit-draft', 'mr-precheck']);
-  const repo = current.skillsContext.repositories[0].path;
-  const view = await mount(t, profile, undefined, undefined, current);
-  view.document.getElementById('skill-tool-commit-reviewer').click(); await view.tick();
-  await view.change('[id="wiki-input-commit-draft.repo"]', repo);
-  await view.change('[id="wiki-input-commit-draft.selfEmails"]', 'alias@example.test', 'input');
-  const request = view.requests.findLast(item => item.type === 'loadCommitReviewSessions');
-  assert.ok(request);
-  const common = { rootId: 'a'.repeat(64), snapshotId: 'b'.repeat(64), repository: repo, mode: 'commit',
-    capturedAt: '2026-12-01T10:00:00+08:00', branch: 'feature', headSha: 'c'.repeat(40), inWorkspace: true, aliases: ['alias@example.test'] };
-  const sessions = [
-    { ...common, sessionId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', schema: 'commit-reviewer-facts/v2' },
-    { ...common, sessionId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', schema: 'commit-reviewer-facts/v1' },
-    { ...common, sessionId: 'cccccccc-cccc-cccc-cccc-cccccccccccc', schema: 'commit-reviewer-facts/v2', inWorkspace: false }
-  ];
-  await view.send({ ...request, type: 'commitReviewSessions', sessions });
-  const buttons = [...view.document.querySelectorAll('.commit-review-session button')];
-  assert.deepEqual(buttons.map(button => button.disabled), [false, true, true]);
-  buttons[0].click(); await view.tick();
-  const launched = view.requests.findLast(item => item.type === 'openCodexChatDraft');
-  assert.equal(launched.source.kind, 'commit-review-resume');
-  assert.equal(launched.source.sessionId, sessions[0].sessionId);
-  assert.equal(launched.source.snapshotId, sessions[0].snapshotId);
-  assert.equal(launched.source.repo, repo);
-  assert.equal(launched.source.selfEmails, 'alias@example.test');
-  assert.equal(launched.source.revision, `${profile}-revision`);
-});
-
-test('CommitReviewer on an older kit shows an update action and cannot dispatch', async t => {
-  const view = await mount(t, 'group', undefined, ['merge-repo']);
-  view.document.getElementById('skill-tool-commit-reviewer').click(); await view.tick();
-  await view.change('[id="wiki-input-commit-draft.issues"]', '#123', 'input');
-  assert.equal(view.document.querySelector('.wiki-copy-button').disabled, true);
-  assert.match(view.document.querySelector('.skills-environment').textContent, /更新 Skills/);
-  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
-});
-
 function snapshot(profile, features) {
   const groupRoot = 'C:/工作區 with spaces';
   const repo = { name: 'service', path: `${groupRoot}/service`, matched: profile === 'group' };
@@ -105,6 +44,7 @@ async function mount(t, profile, saved, features, initialSnapshot = snapshot(pro
     if (request.type === 'loadReviewerCapabilities' && autoReviewerCapabilities) queueMicrotask(() => dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
       data: { type: 'reviewerCapabilities', revision: request.revision, requestId: request.requestId, tool: request.tool,
         capabilities: initialSnapshot.skillsContext?.reviewerCapabilities?.[request.tool],
+        launchV2: initialSnapshot.skillsContext?.launchV2,
         noFetchSupported: initialSnapshot.skillsContext?.reviewerNoFetchSupported }
     })));
     if (request.operationId && !holdOperations) queueMicrotask(() => dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
@@ -144,8 +84,8 @@ async function mount(t, profile, saved, features, initialSnapshot = snapshot(pro
     holdOperations: () => { holdOperations = true; }, get savedState() { return state; } };
 }
 
-for (const profile of ['group', 'repository']) test(`${profile} Wiki choices reach the Chat draft and explain BA verification modes`, async t => {
-  const view = await mount(t, profile, undefined, ['query', 'ingest', 'functional-exploration', 'audit', 'ba-verification']);
+for (const profile of ['group', 'repository']) test(`${profile} Wiki choices reach the Chat draft`, async t => {
+  const view = await mount(t, profile, undefined, ['query', 'ingest', 'functional-exploration', 'audit']);
   const { document, change } = view;
   document.getElementById('skill-feature-ingest').click(); await view.tick();
   await change('[id="wiki-input-ingest.scope"]', '全部專案');
@@ -163,12 +103,6 @@ for (const profile of ['group', 'repository']) test(`${profile} Wiki choices rea
   await change('[id="wiki-input-audit.destination"]', '對話');
   assert.match(document.querySelector('.wiki-prompt-preview').textContent, /只在對話回報/);
 
-  document.getElementById('skill-feature-ba-verification').click(); await view.tick();
-  await change('[id="wiki-input-ba-verification.document"]', 'docs/ba.md', 'input');
-  assert.match(document.querySelector('.wiki-copy-button').textContent, /標準驗證/);
-  assert.match(document.querySelector('.wiki-prompt-preview').textContent, /工作台會核對三個引擎/);
-  document.querySelector('.skills-action-bar .primary').click(); await view.tick();
-  assert.equal(view.requests.findLast(item => item.type === 'openCodexChatDraft').source.featureId, 'ba-verification');
 });
 
 for (const profile of ['group', 'repository']) test(`${profile} visualization requires its declared capability and a topic`, async t => {
@@ -246,14 +180,14 @@ for (const profile of ['group', 'repository']) test(`${profile} unknown saved se
   assert.equal(document.querySelector('.wiki-guide-card h2').textContent, '查詢 Wiki');
   assert.equal(document.querySelector('[id="wiki-input-query.question"]').value, 'saved question');
   const tabs = [...document.querySelectorAll('.skills-tool-tabs [role="tab"]')];
-  assert.equal(tabs.length, 4);
+  assert.equal(tabs.length, 3);
   const readsBeforeNavigation = view.requests.filter(request => ['loadSkillBranches', 'loadReviewSessions', 'loadReviewerCapabilities'].includes(request.type)).length;
   tabs[0].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
   await view.tick();
-  assert.equal(document.activeElement.id, 'skill-tool-commit-reviewer');
+  assert.equal(document.activeElement.id, 'skill-tool-release-reviewer');
   assert.equal(document.getElementById('skill-tool-codebase-wiki').getAttribute('aria-selected'), 'true');
   assert.equal(view.requests.filter(request => ['loadSkillBranches', 'loadReviewSessions', 'loadReviewerCapabilities'].includes(request.type)).length, readsBeforeNavigation);
-  tabs[3].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  tabs[2].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
   await view.tick();
   assert.equal(document.getElementById('skill-tool-codebase-wiki').getAttribute('aria-selected'), 'true');
   document.querySelector('.wiki-copy-button').click(); await view.tick();
@@ -759,4 +693,64 @@ test('Alt+Down opens a native branch picker while normal arrow keys preserve tex
   const stale = view.requests.findLast(r => r.type === 'pickSkillBranch');
   await view.change('[id="wiki-input-merge-repo.base"]', 'new/edit', 'input');
   await view.send({ ...stale, type: 'skillBranchSelected', branch: 'old/value' }); assert.equal(input.value, 'new/edit');
+});
+
+for (const profile of ['group', 'repository']) test(profile + ' Wiki Doctor uses a direct correlated request and v9 page types', async t => {
+  const current = snapshot(profile, ['query', 'ingest', 'commit-draft', 'ba-verification']);
+  Object.assign(current.skillsContext.installed, { wikiDoctor: true, wikiContractVersion: 9 });
+  const view = await mount(t, profile, undefined, [], current);
+  assert.equal(view.document.getElementById('skill-tool-commit-reviewer'), null);
+  assert.equal(view.document.getElementById('skill-feature-ba-verification'), null);
+  view.document.querySelector('.wiki-doctor button').click();
+  await view.tick();
+  const request = view.requests.findLast(r => r.type === 'runWikiDoctor');
+  assert.ok(request);
+  const result = { status: '有警告', checks: [{ name: 'index', status: 'warning', detail: 'index is missing', action: 'run lint' }] };
+  await view.send({ ...request, type: 'wikiDoctor', requestId: 'stale', result });
+  assert.doesNotMatch(view.document.querySelector('.wiki-doctor').textContent, /run lint/);
+  await view.send({ ...request, type: 'wikiDoctor', result });
+  assert.match(view.document.querySelector('.wiki-doctor').textContent, /run lint/);
+  assert.equal(view.requests.some(r => r.type === 'openCodexChatDraft'), false);
+  view.document.getElementById('skill-feature-ingest').click();
+  await view.tick();
+  await view.change('[id="wiki-input-ingest.pageType"]', '業務需求');
+  assert.match(view.document.querySelector('.wiki-prompt-preview').textContent, /wiki\/requirements\/.*AC-\*/);
+});
+
+test('Release advanced form binds only verified publications and distinct workspace peers', async t => {
+  const current = snapshot('group', ['release-review']);
+  const project = current.skillsContext.repositories[0].path;
+  const peer = { name: 'peer', path: current.groupRoot + '/peer' };
+  current.skillsContext.reviewerRepositories.push(peer);
+  current.skillsContext.launchV2 = true;
+  current.skillsContext.reviewerCapabilities = { 'release-reviewer': { schema: 'ReviewCapabilities/v1',
+    skill_version: '0.14.0', tool: 'release-reviewer', features: { review_history: true, rollout_review: true, fsmonitor_control: true } } };
+  const view = await mount(t, 'group', undefined, [], current);
+  view.document.getElementById('skill-tool-release-reviewer').click();
+  await view.tick();
+  await view.change('[id="wiki-input-release-review.repo"]', project);
+  await view.change('[id="wiki-input-release-review.base"]', 'main', 'input');
+  await view.change('[id="wiki-input-release-review.head"]', 'feature', 'input');
+  const row = { tool: 'release-reviewer', requestId: 'a'.repeat(32), repository: 'service', repositoryPath: project, base: 'main',
+    head: 'feature', state: 'published', comparisonAvailable: true, phase: 'complete', updatedAt: '2026-12-01', fetchCount: 0, packCacheHits: 0 };
+  await view.send({ type: 'reviewSessions', revision: 'group-revision', tool: 'release-reviewer',
+    sessions: [row, { ...row, requestId: 'b'.repeat(32), comparisonAvailable: false }, { ...row, requestId: 'c'.repeat(32), repositoryPath: peer.path }] });
+  const options = view.document.querySelector('.review-options');
+  assert.equal(options.open, false);
+  options.open = true;
+  assert.equal(options.querySelector('select').options.length, 2);
+  await view.change('.review-options select', row.requestId);
+  await view.change('.review-options fieldset select', peer.path);
+  options.querySelector('input[type=checkbox]').click();
+  await view.tick();
+  view.document.querySelector('.skills-action-bar .primary').click();
+  await view.tick();
+  const inputs = view.requests.findLast(r => r.type === 'openCodexChatDraft').source.inputs;
+  assert.equal(inputs['release-review.previous'], row.requestId);
+  assert.equal(inputs['release-review.noFsmonitor'], 'true');
+  assert.deepEqual(JSON.parse(inputs['release-review.rollout']), [{ path: peer.path,
+    rollout: { current: 'HEAD', planned: 'HEAD', deploy_first: 'either', rollback_first: 'either' } }]);
+  await view.change('[id="wiki-input-release-review.repo"]', peer.path);
+  assert.equal(options.querySelector('select').value, '');
+  assert.equal(options.querySelector('fieldset fieldset'), null);
 });

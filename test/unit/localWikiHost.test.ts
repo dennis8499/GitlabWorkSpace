@@ -70,15 +70,9 @@ test('Wiki index rebuilding can update only the Wiki and helper runtime', async 
   assert.match(spec.prompt, /重建 wiki\/index\.md/);
 });
 
-test('NotebookLM export grants its explicit generated output without granting raw source writes', async t => {
-  const f = await fixture(t), runtime = path.join(f.directory, '.gitlab-workspace', 'runtime');
-  f.context.availableFeatures.push('notebooklm-export');
-  const spec = await f.panel.prepareSkillGuideTask({ featureId: 'notebooklm-export', revision: f.context.revision,
-    inputs: { 'notebooklm-export.root': '.' } });
-  assert.equal(spec.executionRoot, runtime);
-  assert.deepEqual(spec.writableRoots, [path.join(f.directory, 'wiki'), runtime, path.join(f.directory, '.notebooklm')]);
-  assert.equal(spec.writableRoots.includes(f.directory), false);
-  assert.equal(spec.writableRoots.includes(f.repository), false);
+test('retired export cannot be invoked through the host', async t => {
+  const f = await fixture(t, 'group');
+  await assert.rejects(f.panel.prepareSkillGuideTask({ featureId: 'notebooklm-export', revision: f.context.revision, inputs: {} }));
 });
 
 for (const profile of ['group', 'repository'] as const) test(`${profile} report destinations grant only the selected Wiki write surface`, async t => {

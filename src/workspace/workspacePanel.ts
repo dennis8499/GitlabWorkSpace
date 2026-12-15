@@ -1,7 +1,4 @@
 import { prepareWebviewHtml } from '../webviewSecurity';
-import { commitReviewRuntime, readInstalledCommitReviewer } from './commitReviewer';
-import { commitReviewWorkspace, listCommitReviewSessions as readCommitReviewSessions, resolveCommitReviewSession } from './commitReviewSessions';
-import { buildCommitResumePrompt } from '../webview/commitGuideData';
 import { readMergeNoFetchSupport, readReviewerCapabilities } from './reviewerCapabilities';
 import * as vscode from 'vscode';
 import { assertWorkspaceAction, getWorkspaceCapabilities } from './workspaceCapabilities';
@@ -28,7 +25,7 @@ import type { IssuePanels } from '../issues/issuePanel';
 import { cloneProjects, createScopedGitEnvironment, prepareOperationLayout, projectRemoteIdentity, projectRemoteMatches, syncLocalDefaultBranches } from '../git/cloneService';
 import { resolveLocalRepositoryLayout } from './localRepositoryLayout';
 import { groupRepositoryPath, inspectWorkflowKitInstallRoot, localRepositoryStateAsync, resolveWorkflowKitInstallRoot, sameLocalPath, type WorkspaceRootResolution } from './workspacePaths';
-import { resolveBaPythonRuntime, resolvePythonExecutable, resolvePythonRuntime, withPythonRuntimeScope } from './pythonRuntime';
+import { resolvePythonRuntime, withPythonRuntimeScope } from './pythonRuntime';
 import { workflowKitFailure } from './workflowKitResult';
 import type { BmadWorkflowController } from './bmadWorkflowController';
 import { bmadStatusRequest, buildBmadCommand } from './bmadCommand';
@@ -42,14 +39,15 @@ import { ensureManagedRepositoryCache } from '../codex/managedRepository';
 import { ownedStoragePath } from '../storage/ownedStorage';
 import { actionUsesGitLab } from './gitLabDependency';
 import type { CodexCliRunState, CodexCliRunSummary, CodexCliSource } from '../codex/cliProtocol';
-import { fillCodexChatDraft, watchCodexChatTab } from '../codex/chatDraft';
+import { fillCodexChatDraft } from '../codex/chatDraft';
 import { probeCliBuildAuto } from '../codex/buildAutoCli';
 import { openManualCodexTerminal, resolveCodexPowerShell, type ManualCodexTerminal } from '../codex/manualTerminal';
 import { resolveCodexExecutable, type CodexExecutable } from '../codex/process';
 import { CodexTerminal, confirmCodexTerminalExit } from '../codex/terminal';
 import { withWorkflowExecution, workflowGit, workflowHash } from '../codex/projectWorkflows';
-import { readSavedReviewLaunch, saveReviewLaunchRequest, reviewRunnerRuntime, reviewRunnerWritableRoots } from './reviewLaunch';
-import { supportsReviewLaunch } from './reviewLaunchProtocol';
+import { readSavedReviewLaunch, saveReviewLaunchRequest, verifyReviewOptions, reviewRunnerWritableRoots } from './reviewLaunch';
+import { isDeepStrictEqual } from 'node:util';
+import { parseReviewOptions, reviewOptions, supportsReviewLaunch } from './reviewLaunchProtocol';
 import { canRetryPrivateRefs, reviewSessionActions } from './reviewSessionPolicy';
 import { supportsPrivateRefCleanup, type WorkflowKitRunnerBinding } from './reviewSessionProtocol';
 import { atomicNetworkJson, NetworkLeaseError, networkRuntimeRoot, reportWorkflowLeaseError } from '../api/localNetworkLease';
@@ -79,7 +77,7 @@ import type { BranchFreshness, ConnectedScope, LoadedWorkspaceIdentity, DraftIss
 import { parseWorkspaceRequest, WorkspaceProtocolError } from './workspaceRequestValidation';
 import { promptNativeAccountLogin, type NativeAccountLogin } from '../connection/nativeAccountLogin';
 import { workspaceSettingIds, type WorkspaceSettingId } from './workspaceProtocol';
-import { WorkflowKitService, WorkflowKitVersionMismatchError, type WorkflowKitBaInstallRuntime } from './workflowKitService';
+import { WorkflowKitService, WorkflowKitVersionMismatchError } from './workflowKitService';
 import type { WorkflowKitStatusProof } from './workflowKitIntegration';
 import { workflowKitInstallationVerified, workflowKitInterfaceCompatible } from './workflowKitCompatibility';
 import { hostWorkspaceCore } from '../wasm/host';
@@ -97,8 +95,9 @@ import { readReviewerBranches } from './reviewerBranches';
 import { readReviewSessions, readReviewJob, parseReleaseReviewProgress, assertMergeNetworkMode, sameReviewPath, readVerifiedReviewPublication, cancelReviewSession, reviewSessionScript, invalidateReviewAuth, reviewerAuthScope, defaultReviewRuntime, reviewRuntimeCandidates, resolveReviewRuntime, sharedReviewCacheRoot, sharedReviewCacheV2Root } from './reviewSessions';
 import { installedReviewerIdentity, isReviewerTool, type ReviewerToolId } from './reviewSessionProtocol';
 import { readInstalledReviewerBinding } from './installedReviewer';
-import { readWorkflowKitRunnerBinding, workflowKitBaHelper, workflowKitPythonCommand, type VerifiedWorkflowKitInstallation } from './workflowKitRunner';
-import { baWorkbenchHandoff, readBaEnvironmentKey, startBaVerification, type BaVerificationSelection } from './baVerificationTask';
+import { readPublicationDetails } from './reviewPublication';
+import { inspectWiki } from './wikiDoctor';
+import { readWorkflowKitRunnerBinding, workflowKitPythonCommand, type VerifiedWorkflowKitInstallation } from './workflowKitRunner';
 import type { WorkflowKitPolicy } from './workflowKitPolicy';
 import { GitRepositoryService } from '../git/gitRepositoryService';
 import { isGitPanelRequest, isGitWriteAction, isGitRefName } from '../git/gitProtocol';
@@ -122,8 +121,6 @@ interface WorkflowCliPreparation {
   writableRoots: string[];
   prompt: string;
   skill: { name: string; path: string };
-  ba?: BaVerificationSelection & { installation: VerifiedWorkflowKitInstallation };
-  disposeTask?: () => Promise<void>;
   reviewerRuntimeRoots?: string[];
   review?: { tool: ReviewerToolId; requestId: string; runtimeRoot: string; workspace: string; repository: string };
   finish?: () => Promise<void>;
@@ -200,7 +197,6 @@ export class WorkspacePanel implements vscode.Disposable {
   private readonly cliSettlements = new Set<Promise<void>>();
   private readonly codexReviewLeases = new CodexReviewLeasePool();
   private readonly cliRuns = new Map<string, TrackedCodexRun>();
-  private readonly baChatClosers = new Set<() => void>();
   private cliInputQueue: Promise<unknown> = Promise.resolve();
   private cliShuttingDown = false;
   private readonly bmadAutoBuildProofs = new Map<string, NonNullable<BmadWorkflowSnapshot['autoBuild']>>();
@@ -448,8 +444,7 @@ export class WorkspacePanel implements vscode.Disposable {
       pythonPath: () => vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'),
       reportPhase: (action, phase) => this.operationPhase(action, phase),
       onMessage: message => this.post({ type: 'message', message }),
-      baInstallRuntime: root => this.baInstallRuntime(root),
-      runHelper: (args, timeout, installerPath, beforeLaunch, ba) => this.runWorkflowKitHelper([...args], timeout, beforeLaunch, installerPath, ba),
+      runHelper: (args, timeout, installerPath, beforeLaunch) => this.runWorkflowKitHelper([...args], timeout, beforeLaunch, installerPath),
       runWithInstallProgress: async (version, task) => await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
         title: `Install GitLab Workspace kit v${version}`, cancellable: false }, task),
       onDidChange: () => this.sendSnapshot()
@@ -485,8 +480,6 @@ export class WorkspacePanel implements vscode.Disposable {
     this.remoteWatchers?.forEach(watcher => watcher.dispose());
     if (this.remoteRefreshTimer) clearTimeout(this.remoteRefreshTimer);
     this.disposed = true;
-    for (const close of this.baChatClosers ?? []) close();
-    this.baChatClosers?.clear();
     this.navigationListeners?.clear();
     this.workflowKit.dispose();
     this.gitMessages.dispose(); this.gitRepositoryChanges.dispose(); this.readInvalidation.dispose();
@@ -2030,7 +2023,7 @@ export class WorkspacePanel implements vscode.Disposable {
       case 'openWorkflowKitDownload': await this.openWorkflowKitDownload(request.source); break;
       case 'copySkillGuidePrompt': await this.copySkillGuidePrompt(request); break;
       case 'loadReviewSessions': await this.loadReviewSessions(request.revision, request.tool, request.requestId); break;
-      case 'loadCommitReviewSessions': await this.loadCommitReviewSessions(request); break;
+      case 'runWikiDoctor': await this.runWikiDoctor(request); break;
       case 'cancelReviewSession': await this.controlReviewSession(request, 'cancel'); break;
       case 'copyReviewRefresh': await this.controlReviewSession(request, 'refresh'); break;
       case 'copyReviewResume': await this.controlReviewSession(request, 'resume'); break;
@@ -2938,43 +2931,19 @@ export class WorkspacePanel implements vscode.Disposable {
     const check = () => {
       checkAccess();
       if (this.disposed || !vscode.workspace.isTrusted) throw new Error('工作區已關閉或信任狀態已變更。');
-      if ((source.kind === 'skill' || source.kind === 'review' || source.kind === 'commit-review-resume') && source.revision !== this.getSkillsContext().revision) {
+      if ((source.kind === 'skill' || source.kind === 'review') && source.revision !== this.getSkillsContext().revision) {
         throw new Error('工作區或 Skills 狀態已變更，請重新確認。');
       }
     };
-    let baTask: Awaited<ReturnType<typeof startBaVerification>> | undefined;
-    let releaseBaChat = () => {};
     const draft = await this.withCodexInput(async () => {
       check();
       const root = await realpath(projectRoot);
       this.operationPhase('openCodexChatDraft', '正在準備 Codex Chat 草稿…');
-      try {
-        let prompt: string | undefined;
-        if (source.kind === 'skill' && source.featureId === 'ba-verification') {
-          const prepared = await this.prepareSkillGuideTask(source, undefined, undefined, true);
-          await prepared.verifyHandoff?.();
-          baTask = await this.startManagedBaTask(prepared, check, 'openCodexChatDraft', {
-            requireEnhanced: true, autoSave: true, onStop: () => releaseBaChat()
-          });
-          prompt = `請以專案根目錄 ${JSON.stringify(prepared.root)} 為準，先讀取已安裝的 ${JSON.stringify(prepared.skill.path)}。\n\n${prepared.prompt}\n\n本次使用工作台受管的進階驗證，不使用獨立標準庫流程。\n\n${baWorkbenchHandoff(baTask, prepared.ba!.save, true)}`;
-        } else prompt = await this.prepareCodexChatPrompt(source, root, check);
-        if (!prompt) return undefined;
-        check();
-        const task = baTask;
-        const failure = await fillCodexChatDraft(vscode, prompt, check, task ? tab => {
-          const close = () => { void task.close().catch(() => undefined); };
-          const listener = watchCodexChatTab(vscode, tab, close);
-          releaseBaChat = () => { listener.dispose(); this.baChatClosers.delete(close); };
-          this.baChatClosers.add(close);
-        } : undefined);
-        if (failure && task) {
-          throw new Error(`${failure} 進階 BA 任務已取消；可另行選擇獨立標準驗證提示詞。`);
-        }
-        return { prompt, failure };
-      } catch (error) {
-        await baTask?.close();
-        throw error;
-      }
+      const prompt = await this.prepareCodexChatPrompt(source, root, check);
+      if (!prompt) return undefined;
+      check();
+      const failure = await fillCodexChatDraft(vscode, prompt, check);
+      return { prompt, failure };
     });
     if (!draft) { this.noteOutcome({ status: 'cancelled', effect: 'none' }); return; }
     if (!draft.failure) {
@@ -3006,7 +2975,6 @@ export class WorkspacePanel implements vscode.Disposable {
       ].filter(Boolean).join('\n\n');
     }
     const prepared = source.kind === 'review' ? await this.prepareNativeReviewCli(source)
-      : source.kind === 'commit-review-resume' ? await this.prepareCommitReviewResume(source)
         : await this.prepareSkillGuideTask(source, undefined, undefined, true);
     await prepared.verifyHandoff?.();
     return `請以專案根目錄 ${JSON.stringify(prepared.root)} 為準，先讀取已安裝的 ${JSON.stringify(prepared.skill.path)}。\n\n${prepared.prompt}`;
@@ -3228,22 +3196,7 @@ export class WorkspacePanel implements vscode.Disposable {
           prepared = await this.prepareCliMergeRequest(source, current, root, localRepository, check, hold, manual?.signal);
         } else if (source.kind === 'skill') {
           prepared = await this.prepareSkillGuideTask(source);
-          if (prepared.ba) {
-            const spec = prepared;
-            const ba = prepared.ba;
-            const checkBa = () => {
-              // Manual terminal completion also aborts its startup signal on exit zero.
-              if (launched) checkWorkspace();
-              else check();
-              if (source.revision !== this.getSkillsContext().revision) throw new Error('BA 的工作區或 Skills 環境已變更。');
-            };
-            const task = await this.startManagedBaTask(spec, checkBa, 'runCodexCli');
-            spec.executionRoot = task.agent;
-            spec.writableRoots = [task.agent];
-            spec.prompt += `\n\n${baWorkbenchHandoff(task, ba.save)}`;
-            spec.finish = task.finish;
-            spec.rollback = spec.disposeTask = task.close;
-          } else if (prepared.skill.name === 'codebase-wiki') {
+          if (prepared.skill.name === 'codebase-wiki') {
             for (const directory of prepared.writableRoots) {
               await ownedStoragePath(prepared.root, directory);
               await mkdir(directory, { recursive: true });
@@ -3261,8 +3214,6 @@ export class WorkspacePanel implements vscode.Disposable {
           prepared = await this.prepareBmadCli(source.request, selection.executable, check);
         } else if (source.kind === 'review') {
           prepared = await this.prepareNativeReviewCli(source);
-        } else if (source.kind === 'commit-review-resume') {
-          prepared = await this.prepareCommitReviewResume(source);
         } else throw new Error('不支援此 Codex CLI 工作。');
       });
       const run = prepared;
@@ -3358,7 +3309,6 @@ export class WorkspacePanel implements vscode.Disposable {
           }
           const exitCode = result?.state === 'exited' ? result.code : !result ? terminal.exitStatus?.code : undefined;
           if (!closing && exitCode !== undefined && exitCode !== 0) failure ??= `Codex CLI 結束，代碼 ${exitCode}。`;
-          if (closing || exitCode !== 0) await run.disposeTask?.();
           try {
             if (!closing && exitCode === 0) await withWindowsExecutionLeases(recovery, async () => { await run.finish?.(); });
           } catch (error) { failure ??= readableError(error); }
@@ -3384,7 +3334,6 @@ export class WorkspacePanel implements vscode.Disposable {
             if (failure) this.post({ type: 'error', message: failure });
           } else this.forgetCodexRun(tracked);
         } finally {
-          await run.disposeTask?.();
           this.cliTerminals.delete(terminal);
         }
       };
@@ -3399,7 +3348,6 @@ export class WorkspacePanel implements vscode.Disposable {
       const close = async () => {
         if (!closing && (manual || !terminal.exitStatus)) {
           closing = true;
-          void run.disposeTask?.().catch(() => undefined);
           try { if (manual) manual.close(); else terminal.dispose(); }
           catch { /* Process termination still needs to be checked. */ }
         }
@@ -3600,51 +3548,6 @@ export class WorkspacePanel implements vscode.Disposable {
     this.post({ type: 'message', message: '已複製目前環境的 Skills 提示詞。' });
   }
 
-  private async startManagedBaTask(spec: WorkflowCliPreparation, check: () => void,
-    action: 'runCodexCli' | 'openCodexChatDraft', options: {
-      requireEnhanced?: boolean; autoSave?: boolean; onStop?: () => void;
-    } = {}): Promise<Awaited<ReturnType<typeof startBaVerification>>> {
-    const ba = spec.ba;
-    if (!ba) throw new Error('BA 驗證的來源或安裝資訊不完整。');
-    await workflowKitBaHelper(ba.installation);
-    const python = await resolveBaPythonRuntime(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'),
-      ba.root, this.context.extensionUri.fsPath);
-    check();
-    const key = await this.readBaEnvironmentKey();
-    this.operationPhase(action, '正在核對 BA 驗證環境…');
-    return startBaVerification({ ...ba, ...options, check,
-      notify: message => this.post({ type: 'message', message }),
-      execute: async (operation, requestId, args) => {
-        check();
-        await spec.verifyHandoff?.();
-        const helper = await workflowKitBaHelper(ba.installation);
-        const command = await workflowKitPythonCommand(python, ba.installation.runner, [
-          '-X', 'utf8', '-I', '-B', helper, operation,
-          '--manifest-sha256', ba.installation.marker.sha256, '--request-id', requestId, ...args
-        ], { installation: ba.installation.marker, isolated: true });
-        const cwd = path.join(ba.root, '.gitlab-workspace', 'runtime', 'ba-verification', 'jobs', requestId, 'host');
-        if (!await ownedStoragePath(ba.root, cwd)) throw new Error('BA 任務目錄已遺失。');
-        check();
-        const result = await execLeasedFile(command.executable, command.args, {
-          cwd, env: { ...python.env, GITLAB_WORKSPACE_BA_AUTH: key },
-          timeout: operation === 'prepare' ? 510_000 : 135_000, maxBuffer: 32 * 1024 * 1024
-        });
-        return parseLastJsonLine(result.stdout);
-      }
-    });
-  }
-
-  private async readBaEnvironmentKey(): Promise<string> {
-    return readBaEnvironmentKey(this.context.globalStorageUri.fsPath, this.context.secrets);
-  }
-
-  private async baInstallRuntime(root: string): Promise<WorkflowKitBaInstallRuntime> {
-    if (!vscode.workspace.isTrusted) throw new Error('請先信任此 VS Code 工作區，才能安裝 BA 工具。');
-    const configured = vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python');
-    const python = await resolveBaPythonRuntime(configured, root, this.context.extensionUri.fsPath);
-    return { python, authorization: await this.readBaEnvironmentKey() };
-  }
-
   private async workflowCliSpec(title: string, root: string, skill: string, prompt: string, extraRoots: string[] = []): Promise<WorkflowCliPreparation> {
     const canonical = await realpath(root);
     return { title, root: canonical, skill: { name: skill, path: path.join(canonical, '.agents', 'skills', skill, 'SKILL.md') },
@@ -3673,56 +3576,13 @@ export class WorkspacePanel implements vscode.Disposable {
     return spec;
   }
 
-  private async loadCommitReviewSessions(request: Extract<WorkspaceRequest, { type: 'loadCommitReviewSessions' }>): Promise<void> {
-    const skills = this.getSkillsContext();
-    if (request.revision !== skills.revision) return;
-    try {
-      const selected = resolveReviewerRepository(request.repo, skills.reviewerRepositories ?? []);
-      if (!selected) throw new Error('請從目前 VS Code 工作區選擇本機 Repo。');
-      const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
-      const sessions = await readCommitReviewSessions(selected.path, folders, skills.workspaceRoot ?? skills.root);
-      if (!this.disposed && request.revision === this.getSkillsContext().revision) {
-        this.post({ type: 'commitReviewSessions', revision: request.revision, repo: request.repo, requestId: request.requestId, sessions });
-      }
-    } catch (error) {
-      if (!this.disposed && request.revision === this.getSkillsContext().revision) {
-        this.post({ type: 'commitReviewSessions', revision: request.revision, repo: request.repo, requestId: request.requestId, sessions: [], error: readableError(error) });
-      }
-    }
-  }
-
-  private async prepareCommitReviewResume(source: Extract<CodexCliSource, { kind: 'commit-review-resume' }>): Promise<WorkflowCliPreparation> {
-    const skills = this.getSkillsContext();
-    if (source.revision !== skills.revision || !skills.root) throw new Error('工作區或 Skills 環境已變更，請重新整理紀錄。');
-    const selected = resolveReviewerRepository(source.repo, skills.reviewerRepositories ?? []);
-    if (!selected) throw new Error('所選 Repo 已不在目前工作區。');
-    const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
-    const installation = await this.workflowKit.verifyInstallation(skills.root);
-    const binding = await readInstalledCommitReviewer(skills.root, installation);
-    const session = await resolveCommitReviewSession(selected.path, folders, skills.workspaceRoot ?? skills.root, source);
-    const python = await resolvePythonExecutable(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'));
-    const context = { root: skills.root, repositories: skills.reviewerRepositories ?? [], commitPython: python,
-      commitHelperPath: binding.helper, workflowKitRunner: binding.workflowKitRunner };
-    const spec = await this.workflowCliSpec('接續 CommitReviewer', skills.root, 'commit-reviewer',
-      buildCommitResumePrompt(context, session.runtime, session.summary.aliases!), [path.dirname(session.runtime)]);
-    spec.writableRoots[0] = selected.path;
-    spec.executionRoot = selected.path;
-    spec.verifyHandoff = async () => {
-      if (source.revision !== this.getSkillsContext().revision) throw new Error('工作區或 Skills 環境已變更，請重新整理紀錄。');
-      await this.workflowKit.assertInstallationCurrent(installation.marker, 'commit-reviewer');
-      const currentFolders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
-      await resolveCommitReviewSession(selected.path, currentFolders, skills.workspaceRoot ?? skills.root, source);
-    };
-    return spec;
-  }
-
   private async prepareSkillGuideTask(request: { featureId: string; inputs: Record<string, string>; revision: string }, requestId?: string,
     managedRepository?: { name: string; path: string; workspaceFile?: string }, promptOnly = false,
     statusProof?: WorkflowKitStatusProof): Promise<WorkflowCliPreparation> {
     this.operationPhase('copySkillGuidePrompt', '核對目前環境與 Skills…');
     const previous = this.getSkillsContext();
     if (request.revision !== previous.revision) throw new Error('Skills 環境已變更，請重新確認提示詞。');
-    const repositoryFeature = ['merge-repo', 'release-review', 'commit-draft', 'mr-precheck'].includes(request.featureId);
+    const repositoryFeature = ['merge-repo', 'release-review'].includes(request.featureId);
     const inventorySignature = JSON.stringify((vscode.workspace.workspaceFolders ?? [])
       .filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath));
     const selected = request.inputs[`${request.featureId}.repo`] ?? '';
@@ -3741,10 +3601,9 @@ export class WorkspacePanel implements vscode.Disposable {
     if (card?.tool === 'codebase-wiki') request = { ...request, inputs: { ...request.inputs, 'wiki.profile': current.mode } };
     if (!card || !current.availableFeatures.includes(card.id) || !canCopySkillPrompt(card, request.inputs)) throw new Error(current.reason ?? '此功能目前無法使用。');
     const reviewer = card.tool === 'merge-reviewer' || card.tool === 'release-reviewer';
-    const repositoryTool = reviewer || card.tool === 'commit-reviewer';
-    const repositories = repositoryTool ? current.reviewerRepositories ?? [] : current.repositories;
-    const selectedRepository = repositoryTool ? resolveReviewerRepository(request.inputs[`${card.id}.repo`] ?? '', repositories) : undefined;
-    if (repositoryTool && !selectedRepository) throw new Error('請從目前 VS Code 工作區選擇唯一的本機 Repo。');
+    const repositories = reviewer ? current.reviewerRepositories ?? [] : current.repositories;
+    const selectedRepository = reviewer ? resolveReviewerRepository(request.inputs[`${card.id}.repo`] ?? '', repositories) : undefined;
+    if (reviewer && !selectedRepository) throw new Error('請從目前 VS Code 工作區選擇唯一的本機 Repo。');
     if (warm && selectedRepository) {
       const actual = await realpath(selectedRepository.path);
       const marker = await lstat(path.join(actual, '.git'));
@@ -3758,32 +3617,6 @@ export class WorkspacePanel implements vscode.Disposable {
     if (current.installed.version && installation.marker.version !== current.installed.version) {
       throw new Error('WorkflowKit 安裝版本已變更，請重新整理工作流程。');
     }
-    if (card.tool === 'commit-reviewer') {
-      if (!selectedRepository) throw new Error('請選擇明確的工作區及本機 Repo。');
-      const binding = await readInstalledCommitReviewer(current.root, installation);
-      const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
-      const workspace = await commitReviewWorkspace(selectedRepository.path, folders);
-      const runtime = commitReviewRuntime(workspace);
-      const python = await resolvePythonExecutable(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'));
-      if (this.getSkillsContext().revision !== current.revision) throw new Error('工作區或 Skills 安裝狀態已變更，請重新確認表單。');
-      const inputs = { ...request.inputs, [`${card.id}.repo`]: selectedRepository.path };
-      const context = { root: current.root, workspaceRoot: workspace, repositories,
-        workflowKitVersion: current.installed.version, workflowKitRunner: binding.workflowKitRunner,
-        commitRuntimeRoot: runtime, commitHelperPath: binding.helper, commitPython: python };
-      const spec = await this.workflowCliSpec(card.title, current.root, card.tool,
-        `${buildSkillGuideContext(card, context)}\n\n${buildSkillGuidePrompt(card, inputs, context)}`,
-        [path.dirname(runtime)]);
-      spec.writableRoots[0] = selectedRepository.path;
-      spec.executionRoot = selectedRepository.path;
-      spec.verifyHandoff = async () => {
-        await verifyHandoff();
-        const currentFolders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
-        if (!sameLocalPath(await commitReviewWorkspace(selectedRepository.path, currentFolders), workspace)) {
-          throw new Error('工作區資料夾已變更，請重新選擇 Repo。');
-        }
-      };
-      return spec;
-    }
     const reviewerBinding = isReviewerTool(card.tool) ? await readInstalledReviewerBinding(current.root, card.tool, installation) : undefined;
     const workflowKitRunner = installation.runner;
     const reviewerPython = reviewerBinding ? await resolvePythonRuntime(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python')) : undefined;
@@ -3793,7 +3626,7 @@ export class WorkspacePanel implements vscode.Disposable {
     const inputs = selectedRepository ? { ...request.inputs, [`${card.id}.repo`]: selectedRepository.path } : request.inputs;
     const context: SkillGuideContext = { profile: current.mode === 'group' ? 'group' as const : 'repository' as const, root: current.root,
       reviewRuntimeRoot: current.reviewRuntimeRoot, releaseReviewRuntimeRoot: current.releaseReviewRuntimeRoot, reviewAuthScope: current.reviewAuthScope,
-        reviewerBinding, reviewerCapabilities, workflowKitRunner, modelRouting: false,
+      reviewerBinding, reviewerCapabilities, workflowKitRunner, modelRouting: false, wikiContractVersion: current.installed.wikiContractVersion,
       reviewerRequestId: reviewer ? requestId ?? randomUUID().replaceAll('-', '') : undefined,
       groupRoot: current.mode === 'group' ? current.root : undefined, workflowKitVersion: current.installed.version,
       workspaceFile: current.workspaceFile, workspaceRoot: current.workspaceRoot,
@@ -3805,9 +3638,12 @@ export class WorkspacePanel implements vscode.Disposable {
       !await readMergeNoFetchSupport(reviewerBinding, reviewerCapabilities, reviewerPython, installation.marker))) {
       throw new Error('目前安裝無法確認僅本機審查能力；請更新工作流程包。');
     }
+    const launchOptions = isReviewerTool(card.tool) && selectedRepository ? await verifyReviewOptions(
+      parseReviewOptions(card.tool, inputs), reviewerBinding, reviewerCapabilities, card.tool, runtime,
+      current.workspaceRoot ?? current.root, selectedRepository.path, repositories) : undefined;
     if (runtime && promptOnly) await canonicalRuntime(runtime, current.root);
-    if (isReviewerTool(card.tool) && runtime && selectedRepository && supportsReviewLaunch(reviewerBinding, reviewerCapabilities)) {
-      context.reviewLaunch = await saveReviewLaunchRequest({ schema: 'ReviewLaunchRequest/v1', tool: card.tool,
+    if (launchOptions && isReviewerTool(card.tool) && runtime && selectedRepository && supportsReviewLaunch(reviewerBinding, reviewerCapabilities)) {
+      context.reviewLaunch = await saveReviewLaunchRequest({ ...launchOptions, tool: card.tool,
         request_id: context.reviewerRequestId!, workspace: current.workspaceRoot ?? current.root, project: selectedRepository.path,
         base: inputs[`${card.id}.base`].trim(), head: inputs[`${card.id}.head`].trim(), runtime_root: runtime,
         ...(current.workspaceFile ? { workspace_file: current.workspaceFile } : {}),
@@ -3835,7 +3671,6 @@ export class WorkspacePanel implements vscode.Disposable {
         (card.id === 'audit' && request.inputs['audit.destination'] === '對話') ||
         (card.id === 'lint' && request.inputs['lint.operation'] !== '重建索引');
       spec.writableRoots = readOnlyWiki ? [helperRuntime] : [path.join(spec.root, 'wiki'), helperRuntime];
-      if (card.id === 'notebooklm-export') spec.writableRoots.push(path.join(spec.root, '.notebooklm'));
       spec.prompt += `\n\n本次安裝及來源根目錄固定為 ${JSON.stringify(spec.root)}，Wiki 固定為 ${JSON.stringify(path.join(spec.root, 'wiki'))}。` +
         '執行目錄只是 helper runtime；所有來源與工具路徑均使用上述安裝根目錄解析，不得由 cwd 推導另一份 Wiki。原始碼保持唯讀。';
       if (card.id === 'functional-exploration' && inputs['functional-exploration.destination'] === '保存 Wiki') {
@@ -3864,22 +3699,6 @@ export class WorkspacePanel implements vscode.Disposable {
           `參數依序為 --root ${JSON.stringify(spec.root)} --manifest-sha256 ${JSON.stringify(installation.marker.sha256)} ` +
           `--binding ${JSON.stringify(binding)} --plan <暫存計畫絕對路徑>。不得改用其他程式提交。`;
       }
-      if (card.id === 'ba-verification') {
-        const group = current.mode === 'group';
-        const selected = group ? resolveReviewerRepository(inputs['ba-verification.repo'] ?? '', current.repositories)?.path : spec.root;
-        if (!selected) throw new Error('請為 BA 驗證選擇一個目前工作區的 Repo。');
-        const repository = await realpath(selected);
-        const gitMarker = await lstat(path.join(repository, '.git'));
-        if (!sameLocalPath(repository, selected) || gitMarker.isSymbolicLink() || (!gitMarker.isFile() && !gitMarker.isDirectory()) ||
-            (group && !sameLocalPath(path.dirname(repository), spec.root))) {
-          throw new Error('BA 驗證的來源須為目前工作區中已核對的 Repo。');
-        }
-        const document = inputs['ba-verification.document'].trim();
-        const save = inputs['ba-verification.destination'] === '保存 Wiki';
-        spec.prompt += `\nBA 驗證的來源 Repo 固定為 ${JSON.stringify(repository)}。相對 BA 路徑以此 Repo 為基準。`;
-        spec.writableRoots = [helperRuntime];
-        spec.ba = { root: spec.root, source: repository, document, save, installation };
-      }
       if (card.id === 'ingest') {
         const coverage = localWikiCoveragePlan({ ...spec, source: { kind: 'skill' as const, ...request } });
         if (coverage.full) spec.prompt += `\n\n本次要求完整所選來源的 coverage。以 ingest-coverage.py inventory 明確傳 --root ${JSON.stringify(spec.root)} 與範圍參數 ${JSON.stringify(coverage.scopeArgs)}；` +
@@ -3891,7 +3710,6 @@ export class WorkspacePanel implements vscode.Disposable {
   }
 
   private onWorkspaceFoldersChanged(): void {
-    for (const close of this.baChatClosers ?? []) close();
     this.reviewWatcher?.dispose(); this.reviewWatcherRoot = undefined;
     if (this.reviewRefreshTimer) clearTimeout(this.reviewRefreshTimer);
     this.projectEnvironmentSnapshots?.clear();
@@ -6079,6 +5897,27 @@ export class WorkspacePanel implements vscode.Disposable {
     } finally { if (this.skillBranchReads.get(key) === task) this.skillBranchReads.delete(key); }
   }
 
+  private async runWikiDoctor({ revision, requestId }: Extract<WorkspaceRequest, { type: 'runWikiDoctor' }>): Promise<void> {
+    const { root, installed } = this.getSkillsContext();
+    const current = () => !this.disposed && revision === this.getSkillsContext().revision;
+    const check = () => {
+      if (!current() || !vscode.workspace.isTrusted) throw new Error('工作區或信任狀態已變更。');
+    };
+    try {
+      check();
+      if (!root || !installed.wikiDoctor) throw new Error('目前安裝不支援唯讀 Wiki Doctor。');
+      const installation = await this.workflowKit.verifyInstallation(root, { expectedInstalledVersion: installed.version });
+      await this.workflowKit.assertInstallationCurrent(installation.marker, 'codebase-wiki');
+      const python = await resolvePythonRuntime(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'));
+      const result = await inspectWiki(installation, python, check);
+      await this.workflowKit.assertInstallationCurrent(installation.marker, 'codebase-wiki');
+      check();
+      this.post({ type: 'wikiDoctor', revision, requestId, result });
+    } catch (error) {
+      if (current()) this.post({ type: 'wikiDoctor', revision, requestId, error: readableError(error) });
+    }
+  }
+
   private async loadReviewerCapabilities(revision: string, requestId: string, tool: ReviewerToolId): Promise<void> {
     if (!isReviewerTool(tool) || typeof requestId !== 'string' || !requestId.trim()) return;
     const skills = this.getSkillsContext();
@@ -6092,7 +5931,9 @@ export class WorkspacePanel implements vscode.Disposable {
       const noFetchSupported = tool === 'merge-reviewer' && platform && python
         ? await readMergeNoFetchSupport(platform.binding, capabilities, python, platform.marker) : undefined;
       if (!this.disposed && revision === this.getSkillsContext().revision) {
-        this.post({ type: 'reviewerCapabilities', revision, requestId, tool, capabilities, noFetchSupported });
+        const launchV2 = platform?.binding.workflow_kit_runner?.review_launch_versions?.includes(2) === true &&
+          supportsReviewLaunch(platform.binding, capabilities);
+        this.post({ type: 'reviewerCapabilities', revision, requestId, tool, capabilities, noFetchSupported, launchV2 });
       }
     } catch (error) {
       if (!this.disposed && revision === this.getSkillsContext().revision) {
@@ -6127,37 +5968,55 @@ export class WorkspacePanel implements vscode.Disposable {
     }
     try {
       const sessions = (await Promise.all(reviewRuntimeCandidates(root, workspace, tool).map(runtime =>
-        readReviewSessions(runtime, workspace, (skills.reviewerRepositories ?? []).map(repo => repo.path), tool)))).flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      const selected = tool === 'release-reviewer' && requestId ? sessions.find(session => session.requestId === requestId) : undefined;
+        readReviewSessions(runtime, workspace, (skills.reviewerRepositories ?? []).map(repo => repo.path), tool)
+          .then(rows => rows.map(row => ({ ...row, comparisonAvailable: runtime === root && row.comparisonAvailable })))))).flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const selected = requestId ? sessions.find(session => session.requestId === requestId) : undefined;
       if (selected && requestId) {
         try {
           const located = await this.locateReviewSession({ revision, tool, requestId });
           if (selected.updatedAt !== located.job.updated_at || selected.state !== located.job.state) throw new Error('審查狀態已更新，請重新讀取進度。');
-          if (!['ready', 'reviewing', 'validating'].includes(located.job.state)) throw new Error('這份審查目前沒有可讀取的進度。');
+          const published = located.job.state === 'published';
+          if (!published && (tool !== 'release-reviewer' || !['ready', 'reviewing', 'validating'].includes(located.job.state))) throw new Error('這份審查目前沒有可讀取的進度。');
           if (skills.installed.status !== 'installed' || !skills.root) throw new Error('請先安裝目前工作區的工作流程包。');
           const { binding, marker } = await this.verifiedReviewer(skills.root, tool);
           const saved = await readSavedReviewLaunch(located.root, requestId);
           if (saved && JSON.stringify(installedReviewerIdentity(saved.binding)) !== JSON.stringify(installedReviewerIdentity(binding))) {
-            throw new Error('請使用原綁定的 Release Reviewer 與 WorkflowKit 套件讀取進度。');
+            throw new Error('請使用原綁定的 Reviewer 與 WorkflowKit 套件讀取進度。');
           }
           const python = await resolvePythonRuntime(vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python'));
           const capabilities = await readReviewerCapabilities(binding, python, workspace, marker);
-          if (capabilities?.schema !== 'ReviewCapabilities/v1' || capabilities.features?.status_summary !== true) {
-            throw new Error('目前安裝的 Release Reviewer 不支援唯讀進度。');
+          if (!capabilities || (tool === 'merge-reviewer' ?
+            capabilities.schema !== 'MergeReviewCapabilities/v1' || !capabilities.features.summary_status || !capabilities.features.outcome_summaries :
+            capabilities.schema !== 'ReviewCapabilities/v1' || !capabilities.features?.status_summary)) {
+            throw new Error('目前安裝的 Reviewer 不支援唯讀進度。');
           }
-          const command = await workflowKitPythonCommand(python, binding.workflow_kit_runner,
-            ['-X', 'utf8', '-B', binding.script_path, 'status', '--summary', '--runtime-root', located.root, '--request-id', requestId],
-            { readOnly: true, installation: marker });
-          const result = await execFileAsync(command.executable, command.args, { env: python.env, encoding: 'utf8',
-            windowsHide: true, timeout: 15_000, maxBuffer: 64 * 1024 });
+          if (published && !binding.workflow_kit_runner?.read_only_inspection) throw new Error('此安裝不支援唯讀發布摘要。');
+          const inspect = async (args: string[]): Promise<unknown> => {
+            if (this.disposed || revision !== this.getSkillsContext().revision || !vscode.workspace.isTrusted) throw new Error('工作區環境已變更。');
+            const command = await workflowKitPythonCommand(python, binding.workflow_kit_runner,
+              ['-X', 'utf8', '-B', binding.script_path, 'status', '--summary', '--runtime-root', located.root, '--request-id', requestId, ...args],
+              { readOnly: true, installation: marker });
+            const result = await execFileAsync(command.executable, command.args, { env: python.env, encoding: 'utf8',
+              windowsHide: true, timeout: 15_000, maxBuffer: 64 * 1024 });
+            return JSON.parse(result.stdout);
+          };
+          const details = published ? await readPublicationDetails(capabilities, requestId, inspect, located.job) : undefined;
+          const summary = published ? undefined : await inspect([]);
           await this.workflowKit.assertInstallationCurrent(marker, tool);
           const latest = await readReviewJob(located.root, requestId, workspace, located.paths, tool);
-          if (latest.updated_at !== located.job.updated_at || latest.state !== located.job.state) throw new Error('審查狀態已更新，請重新讀取進度。');
-          const summary: unknown = JSON.parse(result.stdout);
-          if (!summary || typeof summary !== 'object' || (summary as { state?: unknown }).state !== latest.state) {
-            throw new Error('審查狀態已更新，請重新讀取進度。');
+          if (latest.updated_at !== located.job.updated_at || latest.state !== located.job.state ||
+            !isDeepStrictEqual(latest.inputs, located.job.inputs)) throw new Error('審查狀態已更新，請重新讀取進度。');
+          if (published) {
+            const fixed = await readVerifiedReviewPublication(latest, located.root, tool);
+            if (!fixed || fixed.releaseOutcomeConsistent === false || !isDeepStrictEqual(latest.review_outcome, located.job.review_outcome) ||
+              !isDeepStrictEqual(latest.network_log, located.job.network_log)) throw new Error('發布報告與原收據不符。');
+            selected.publicationDetails = details;
+          } else {
+            if (!summary || typeof summary !== 'object' || (summary as { state?: unknown }).state !== latest.state) {
+              throw new Error('審查狀態已更新，請重新讀取進度。');
+            }
+            selected.releaseProgress = parseReleaseReviewProgress(summary, requestId);
           }
-          selected.releaseProgress = parseReleaseReviewProgress(summary, requestId);
         } catch (error) {
           selected.releaseProgressError = readableError(error);
         }
@@ -6196,12 +6055,16 @@ export class WorkspacePanel implements vscode.Disposable {
     if (action === 'resume' && !actions.resume) throw new Error(job.state === 'published'
       ? '這份審查已發布；請開啟既有報告。需要新證據時使用重新同步。'
       : '這份審查已終止；請檢視診斷。重新同步會建立新的 request，不恢復已終止的審查。');
-    if ((action === 'resume' || action === 'refresh') && request.tool === 'merge-reviewer') {
+    const prior = action === 'resume' || action === 'refresh' ? await readSavedReviewLaunch(root, request.requestId) : undefined;
+    if (action === 'resume' || action === 'refresh') {
       if (!await sameReviewPath(job.inputs.workspace, workspace) ||
           !(await Promise.all(paths.map(repo => sameReviewPath(repo, job.inputs.project)))).some(Boolean)) {
         throw new Error('原審查的工作區或 Repo 身分不一致；請保留證據並使用原 helper 檢查。');
       }
-      const prior = await readSavedReviewLaunch(root, request.requestId);
+      const nativeOptions = reviewOptions({ ...job.inputs, workspace_context: job.inputs.workspace_context ?? undefined });
+      if (!isDeepStrictEqual(nativeOptions, prior ? reviewOptions(prior) : {})) {
+        throw new Error('原審查的進階選項與工作紀錄不一致，請使用原 helper 檢查。');
+      }
       if (prior && (prior.tool !== request.tool || !await sameReviewPath(prior.workspace, workspace) ||
         !await sameReviewPath(prior.project, job.inputs.project) || !await sameReviewPath(prior.runtime_root, root) ||
         (prior.workspace_file != null || job.inputs.workspace_file != null) && !await sameReviewPath(prior.workspace_file, job.inputs.workspace_file) ||
@@ -6210,10 +6073,10 @@ export class WorkspacePanel implements vscode.Disposable {
         job.inputs.refresh !== undefined && (prior.refresh === true) !== job.inputs.refresh)) {
         throw new Error('原審查的啟動紀錄與工作紀錄不一致；請保留證據並使用原 helper 檢查。');
       }
-      if (job.inputs.no_fetch === undefined && !(action === 'resume' && job.cleanup_pending)) {
+      if (request.tool === 'merge-reviewer' && job.inputs.no_fetch === undefined && !(action === 'resume' && job.cleanup_pending)) {
         throw new Error('無法確認原審查的資料來源模式；請使用原 helper 恢復，或從表單建立新的審查。');
       }
-      await assertMergeNetworkMode(root, job, prior, action === 'resume' && job.cleanup_pending === true);
+      if (request.tool === 'merge-reviewer') await assertMergeNetworkMode(root, job, prior, action === 'resume' && job.cleanup_pending === true);
     }
     if (action === 'cancel') {
       const retryCandidate = canRetryPrivateRefs(state, true);
@@ -6253,15 +6116,13 @@ export class WorkspacePanel implements vscode.Disposable {
         'input-repair／draft-repair 須依 status/errors 實際指向修正操作檔、operation 欄位或草稿的讀取／JSON 錯誤，再沿用同一 request_id 與成功的 operation IDs 繼續；依 recoverable/terminal 與 job.state 判斷 exit 3。' +
         'owned evidence 損壞須遵守 helper 的終止判斷，不得從業務 Repo 補回或重新 capture 掩蓋。' +
         '已發布時依 review_outcome 區分發布成功與審查完整性；摘要缺失應明示未知，不推測報告內容。若 cleanup_pending，使用 finish 重試清理並回傳既有報告；其他已發布狀態回傳收據中的報告連結及原有審查缺口，不把發布成功視為審查完整。';
-      const boundRelease = request.tool === 'release-reviewer' &&
-        await access(path.join(reviewRunnerRuntime(root), 'launch', request.requestId + '.json')).then(() => true, (error: NodeJS.ErrnoException) => {
-          if (error.code === 'ENOENT') return false;
-          throw error;
-        });
+      const boundRelease = request.tool === 'release-reviewer' && !!prior;
       const structured = supportsReviewLaunch(binding, capabilities);
+      if (prior?.schema === 'ReviewLaunchRequest/v2' && (!structured ||
+          !binding.workflow_kit_runner?.review_launch_versions?.includes(2))) throw new Error('請使用支援原進階選項的工作流程包。');
       if (boundRelease && !structured) throw new Error('請使用原綁定的 Release Reviewer 與 WorkflowKit 套件恢復審查。');
       if (structured && (request.tool === 'merge-reviewer' || boundRelease)) {
-        const launch = await saveReviewLaunchRequest({ schema: 'ReviewLaunchRequest/v1', tool: request.tool, request_id: request.requestId,
+        const launch = await saveReviewLaunchRequest(prior ? { ...prior, binding } : { schema: 'ReviewLaunchRequest/v1', tool: request.tool, request_id: request.requestId,
           workspace, project: job.inputs.project, base: job.inputs.base, head: job.inputs.head, runtime_root: root,
           ...(job.inputs.workspace_file ? { workspace_file: job.inputs.workspace_file } : {}), binding,
           ...(request.tool === 'merge-reviewer' ? { no_fetch: job.inputs.no_fetch } : {}),
@@ -6306,8 +6167,11 @@ export class WorkspacePanel implements vscode.Disposable {
         reviewRuntimeRoot: skills.reviewRuntimeRoot, releaseReviewRuntimeRoot: skills.releaseReviewRuntimeRoot, reviewAuthScope: skills.reviewAuthScope,
         reviewerBinding: binding, workflowKitRunner: binding?.workflow_kit_runner, reviewerCapabilities, reviewerRequestId: nextRequestId,
         modelRouting: false };
+      if (prior?.schema === 'ReviewLaunchRequest/v2' && !await sameReviewPath(root, preferred)) throw new Error('請使用原審查的執行目錄重新審查。');
+      const launchOptions = await verifyReviewOptions(prior ? reviewOptions(prior) : {}, binding, reviewerCapabilities,
+        request.tool, preferred, workspace, job.inputs.project, repositories);
       if (supportsReviewLaunch(binding, reviewerCapabilities)) {
-        context.reviewLaunch = await saveReviewLaunchRequest({ schema: 'ReviewLaunchRequest/v1', tool: request.tool, request_id: nextRequestId,
+        context.reviewLaunch = await saveReviewLaunchRequest({ ...launchOptions, tool: request.tool, request_id: nextRequestId,
           workspace, project: job.inputs.project, base: job.inputs.base, head: job.inputs.head, runtime_root: preferred,
           ...(skills.workspaceFile ? { workspace_file: skills.workspaceFile } : {}),
           ...(skills.reviewAuthScope ? { auth_scope: skills.reviewAuthScope } : {}), binding: binding!,
@@ -6623,13 +6487,12 @@ export class WorkspacePanel implements vscode.Disposable {
 
   /** Process execution stays behind an injected adapter; the service owns serialization and results. */
   private async runWorkflowKitHelper(args: string[], timeout = 10 * 60_000,
-    beforeLaunch?: () => void | Promise<void>, installerPath?: string, ba?: WorkflowKitBaInstallRuntime): Promise<Record<string, unknown>> {
+    beforeLaunch?: () => void | Promise<void>, installerPath?: string): Promise<Record<string, unknown>> {
     this.operationPhase('', '正在準備 Skills 執行環境…');
     const pythonPath = vscode.workspace.getConfiguration('gitlabWorkspace').get<string>('pythonPath', 'python');
-    const python = ba?.python ?? await resolvePythonRuntime(pythonPath);
+    const python = await resolvePythonRuntime(pythonPath);
     await beforeLaunch?.();
-    this.operationPhase('', args[0] === 'install' && ba ? '正在安裝 Skills 與 BA Python 環境…' :
-      args[0] === 'install' ? '正在安裝 Skills…' : args[0] === 'inspect' ? '正在驗證工作流程包…' : '正在檢查 Skills 安裝狀態…');
+    this.operationPhase('', args[0] === 'install' ? '正在安裝 Skills…' : args[0] === 'inspect' ? '正在驗證工作流程包…' : '正在檢查 Skills 安裝狀態…');
     const helper: WorkflowKitHelper = installerPath ? { path: installerPath, version: '' }
       : await this.workflowKitHelper(args[0] === 'status' ? args[1] : undefined);
     try {
@@ -6639,8 +6502,8 @@ export class WorkspacePanel implements vscode.Disposable {
       args = index >= 0 ? [...args.slice(0, index + 1), version, ...args.slice(index + 2)]
         : [...args, '--expected-version', version];
     }
-    const result = await execLeasedFile(python.executable, [...python.args, ...(ba ? ['-X', 'utf8', '-I', '-B'] : []), helper.path, ...args], {
-      cwd: this.context.extensionUri.fsPath, env: ba ? { ...python.env, GITLAB_WORKSPACE_BA_AUTH: ba.authorization } : python.env,
+    const result = await execLeasedFile(python.executable, [...python.args, helper.path, ...args], {
+      cwd: this.context.extensionUri.fsPath, env: python.env,
       timeout, maxBuffer: 1024 * 1024
     }, helper.recovery ? [helper.recovery] : []).catch((error: unknown) => {
       const stdout = error && typeof error === 'object' && 'stdout' in error && typeof error.stdout === 'string' ? error.stdout : '';

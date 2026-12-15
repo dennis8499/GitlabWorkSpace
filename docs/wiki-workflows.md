@@ -16,12 +16,20 @@ Group 工作區使用 `GroupRoot/wiki/`。直接開啟 Repo 時使用 `RepoRoot/
 
 完整更新會使用 coverage helper 保存逐檔來源、處置及對應頁面，並核對原要求的範圍。局部更新只檢查指定路徑及變更的頁面。遇到缺檔、來源漂移或映射缺漏時，結果會列出尚待處理的項目。
 
-Wiki 圖表及 NotebookLM 匯出可從 Skills 功能表單開啟草稿。Group 引用使用 `Repo/path`。使用方式見 [Codex Chat 操作說明](codex-cli.md)。
+Wiki 圖表可從 Skills 功能表單開啟草稿。Group 引用使用 `Repo/path`。使用方式見 [Codex Chat 操作說明](codex-cli.md)。
 
 功能探索及程式健檢可選擇在對話回報或保存 Wiki。功能探索預設只回報；選擇保存需要 WorkflowKit 1.14.0 或更新版本。工作台提供的保存程式會在 Wiki 交易中再次驗證每個來源 Repo 的覆蓋與快照，並一併保存報告、索引及逐 Repo 機器可讀結果。程式健檢預設保存報告，選擇對話時不更新 Wiki。
 
-## BA 驗證
+## 業務頁面與環境檢查
 
-透過「在 Codex Chat 開啟」執行 BA 驗證時，工作台會核對 WorkflowKit 安裝時準備的 Z3、Hypothesis 和 CrossHair 環境，並以受管任務執行驗證。Chat 回報各引擎的實際結果及缺口；環境不可用時，先修復或重新安裝 WorkflowKit。選擇保存 Wiki 時，提示詞要求 Codex 在對話預覽報告及位置、等待確認，然後由工作台保存；是否先等待確認取決於 Codex 遵循提示詞。
+在 **建立／更新 Wiki** 選擇頁面類型。Wiki v9 預設為一般頁面，另提供三種有獨立來源追溯的頁面。
 
-「複製標準驗證提示詞」供獨立對話使用，採用 Wiki Skill 的 Python 標準庫驗證器。進階引擎依賴工作台與新開啟的 Chat 分頁保持運作；關閉分頁或切換工作區會取消未完成的受管任務。
+| 頁面類型 | 位置 | 要保留的內容 |
+| --- | --- | --- |
+| 業務流程 | `wiki/processes/` | 流程 ID、角色、觸發條件、資料讀寫、結果與例外 |
+| 業務規則 | `wiki/rules/` | 規則 ID、適用流程、條件與決策 |
+| 業務需求 | `wiki/requirements/` | 需求與能力 ID、適用流程、可觀察行為與 `AC-*` 驗收條件 |
+
+選擇單一路徑或全部專案，預設互動模式先預覽、待確認再寫入。批次模式沿用既有授權與來源覆蓋檢查。Group 內只使用根目錄的共用 Wiki，單一 Repo 不會擴張到父目錄。
+
+在已信任的工作區安裝 WorkflowKit 2.1.0 後，使用 **執行 Wiki Doctor（唯讀）** 查看環境、安裝狀態與 Wiki 檢查結果。逐項檢視 pass、info、warning、error 和建議做法。這項操作不會建立 Chat 草稿，也不會修改或修復 Wiki。

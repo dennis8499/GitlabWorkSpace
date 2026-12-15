@@ -220,7 +220,12 @@ test('local budget projection distinguishes wrap-up, one extension and incomplet
   const finished = started + 220;
   const outcome = { schema: 'MergeReviewOutcome/v1', outcome_available: true, review_complete: false,
     review_status: '審查未完成', gaps: ['因時間預算未完成必要 caller。'] };
+  const report = path.join(f.repo, 'review-reports', 'budget.md');
+  await mkdir(path.dirname(report), { recursive: true });
+  await writeFile(report, '# Budget');
   await f.save({ ...f.job, state: 'published', phase: 'complete', finished_at_epoch: finished,
+    fixed_identity: { base_sha: '1'.repeat(40), head_sha: '2'.repeat(40) },
+    report_path: report, report_sha256: createHash('sha256').update('# Budget').digest('hex'),
     review_outcome: outcome, budget: { ...budget, extension } });
   row = (await readReviewSessions(f.root, f.base, [f.repo]))[0];
   assert.equal(row.budget?.phase, 'incomplete');
@@ -474,16 +479,22 @@ test('published local status projects only persisted reviewer outcomes and leave
     await writeFile(path.join(root, `.${tool}-runtime.json`), JSON.stringify({ schema: runtimeSchema, directory: root }));
     const releaseReport = path.join(f.repo, 'review-reports', 'release-valid.md');
     const fixedBody = '# Fixed release\n';
+    const mergeReport = path.join(f.repo, 'review-reports', 'merge-valid.md');
+    await mkdir(path.dirname(mergeReport), { recursive: true });
+    await writeFile(mergeReport, '# Fixed merge');
+    const mergeHash = createHash('sha256').update('# Fixed merge').digest('hex');
     if (tool === 'release-reviewer') {
       await mkdir(path.dirname(releaseReport), { recursive: true });
       await writeFile(releaseReport, fixedBody + '<!-- release-checklist:start -->\nPending\n<!-- release-checklist:end -->');
     }
     const save = async (outcome?: unknown, receiptOutcome?: unknown) => writeFile(path.join(root, 'jobs', f.id + '.json'), JSON.stringify({
       ...f.job, schema: jobSchema, runtime_root: root, state: 'published', phase: 'complete', cleanup_pending: true,
-      report_path: tool === 'release-reviewer' ? releaseReport : path.join(f.repo, 'review-reports', 'not-read.md'), review_outcome: outcome,
+      report_path: tool === 'release-reviewer' ? releaseReport : mergeReport, review_outcome: outcome,
       ...(tool === 'release-reviewer' ? { fixed_identity: { base_sha: '1'.repeat(40), head_sha: '2'.repeat(40) },
-        report_static_sha256: createHash('sha256').update(fixedBody).digest('hex') } : {}),
-      report_receipt: receiptOutcome === undefined ? undefined : { review_outcome: receiptOutcome },
+        report_static_sha256: createHash('sha256').update(fixedBody).digest('hex') } :
+        { fixed_identity: { base_sha: '1'.repeat(40), head_sha: '2'.repeat(40) }, report_sha256: mergeHash }),
+      report_receipt: receiptOutcome === undefined ? undefined : { review_outcome: receiptOutcome,
+        ...(tool === 'merge-reviewer' ? { policy: 'merge-report-static-body/v1', static_body_sha256: mergeHash } : {}) },
     }));
     const read = async () => (await readReviewSessions(root, f.base, [f.repo], tool))[0];
     await save({ schema: outcomeSchema, outcome_available: true, review_complete: false, review_status: 'incomplete', gaps: ['Caller review remains open.'] });
@@ -511,4 +522,36 @@ test('published local status projects only persisted reviewer outcomes and leave
       assert.match(summary?.gaps[0] ?? '', /無法確認初次審查完整性/);
     }
   }
+});
+
+test('v2 receipt verifies UTF-8 byte bounds, mutable confirmation rows and immutable comparison indexes', async t => {
+  const f = await legacyMergeFixture(t);
+  const [left, right] = f.body.split('Human notes');
+  const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+  const comparison_index = { findings: [], versions: ['中文'] };
+  const outcome = { ...f.job.review_outcome, remaining: {}, pending_confirmation_count: 1,
+    comparison_index, comparison_sha256: sha(JSON.stringify(comparison_index)) };
+  f.job.review_outcome = outcome;
+  f.job.report_receipt = { policy: 'merge-report-static-body/v2', static_body_sha256: sha(left + '<editable-human-confirmations>' + right),
+    fixed_byte_counts: [Buffer.byteLength(left), Buffer.byteLength(right)], review_outcome: outcome };
+  await f.save(f.job);
+  assert.equal((await f.read()).comparisonAvailable, true);
+  await writeFile(f.report, left + '人工核對 ✓' + right);
+  assert.equal((await f.read()).reviewOutcome?.reviewComplete, true);
+  await writeFile(f.report, left + '<!-- merge-confirmations:start -->' + right);
+  assert.equal((await f.read()).comparisonAvailable, false);
+  await writeFile(f.report, left + '確認' + right + 'changed');
+  assert.equal((await f.read()).reviewOutcome?.reviewComplete, null);
+  await writeFile(f.report, f.body);
+  outcome.comparison_index.versions.push('changed');
+  await f.save(f.job);
+  assert.equal((await f.read()).comparisonAvailable, false);
+});
+
+test('large jobs stay visible without transferring their raw network logs to the browser', async t => {
+  const f = await fixture(t);
+  await f.save({ ...f.job, network_log: { records: ['x'.repeat(600 * 1024)] } });
+  const rows = await readReviewSessions(f.root, f.base, [f.repo]);
+  assert.equal(rows.length, 1);
+  assert.ok(JSON.stringify(rows).length < 4096);
 });

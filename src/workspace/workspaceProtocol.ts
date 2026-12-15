@@ -117,7 +117,19 @@ export interface MergeRequestDetail {
   warnings: string[];
 }
 
+export const skillGuideFeatureIds = [
+  'query', 'ingest', 'lint', 'audit', 'archaeology', 'functional-exploration', 'visualize', 'adr', 'synthesis',
+  'merge-repo', 'release-review'
+] as const;
+
+export interface WikiDoctorResult {
+  status: '通過' | '有警告' | '有錯誤';
+  checks: { name: string; status: 'pass' | 'info' | 'warning' | 'error'; detail: string; action: string }[];
+}
+
 export interface InstalledWorkflowKitState {
+  wikiContractVersion?: number;
+  wikiDoctor?: boolean;
   profile?: 'group' | 'repository';
   upstreamVersions?: Record<string, string>;
   capabilities?: string[];
@@ -354,7 +366,7 @@ export type WorkspaceRequest = (NotificationRequest
   | { type: 'pickSkillBranch'; repo: string; revision: string; requestId: string; field: 'merge-repo.base' | 'merge-repo.head' | 'release-review.base' | 'release-review.head'; localOnly?: boolean }
   | { type: 'loadReviewerCapabilities'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'loadReviewSessions'; revision: string; tool: import('./reviewSessionProtocol').ReviewerToolId; requestId?: string }
-  | { type: 'loadCommitReviewSessions'; revision: string; repo: string; requestId: string }
+  | { type: 'runWikiDoctor'; revision: string; requestId: string }
   | { type: 'cancelReviewSession'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'copyReviewRefresh'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'copyReviewResume'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
@@ -389,9 +401,9 @@ export type WorkspaceResponse =
   | { type: 'skillBranches'; revision: string; repo: string; requestId: string; branches: string[]; error?: string }
   | { type: 'skillBranchSelected'; revision: string; repo: string; requestId: string; field: string; branch?: string }
   | { type: 'reviewerCapabilities'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId;
-      capabilities?: import('./reviewSessionProtocol').ReviewerCapabilities; noFetchSupported?: boolean; error?: string }
+      capabilities?: import('./reviewSessionProtocol').ReviewerCapabilities; noFetchSupported?: boolean; launchV2?: boolean; error?: string }
   | { type: 'reviewSessions'; revision: string; tool: import('./reviewSessionProtocol').ReviewerToolId; sessions: import('./reviewSessionProtocol').ReviewSessionSummary[]; error?: string }
-  | { type: 'commitReviewSessions'; revision: string; repo: string; requestId: string; sessions: import('./commitReviewerProtocol').CommitReviewSessionSummary[]; error?: string }
+  | { type: 'wikiDoctor'; revision: string; requestId: string; result?: WikiDoctorResult; error?: string }
   | { type: 'openAccountManager'; intent: AccountPanelIntent }
   | { type: 'accountLoginResult'; requestId: string; error?: string; name?: string }
   | GitPanelMessage
