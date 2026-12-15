@@ -82,9 +82,9 @@ Issue 詳情分成三個任務分頁：
 
 WorkflowKit 的實際整包與工具版本以 **工具與環境** 核對結果為準。兩種 profile 提供共同 helper runner，為 Python、Node.js 與 uv 設定套件 runtime 下的暫存及快取；MergeReviewer 和 ReleaseReviewer 保留各自的 session runtime。
 
-### 本機安裝 2.1.0
+### 離線安裝 2.1.0
 
-本次 0.63.0 為本機測試版本。GitHub／Gitea 仍依正式來源供應 WorkflowKit，驗證基準為 2.0.0。離線安裝請將 ZIP、獨立安裝器、`release.json` 與 `SHA256SUMS` 放在同一目錄。先核對 SHA-256，再於該目錄執行下列 PowerShell 命令。將目標改為實際專案根目錄，Group 根目錄使用 `group`，單一 Repo 使用 `repository`。
+可在 **工具與環境** 從已設定的來源安裝 WorkflowKit 2.1.0。離線安裝請將 ZIP、獨立安裝器、`release.json` 與 `SHA256SUMS` 放在同一目錄。先核對 SHA-256，再於該目錄執行下列 PowerShell 命令。將目標改為實際專案根目錄，Group 根目錄使用 `group`，單一 Repo 使用 `repository`。
 
 ```powershell
 $target = 'C:\projects\MyGroup'

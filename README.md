@@ -4,7 +4,7 @@
 
 ## 工作流程包相容性
 
-0.63.0 保留 Git 提交、MR、BMAD 和一般分支審查。正式 WorkflowKit 2.0.0 支援新版 Wiki 頁面。離線安裝 2.1.0 後，可直接執行唯讀 Wiki Doctor、比對已發布的審查，以及設定跨 Repo 部署與回復順序。詳見[離線安裝與審查操作](docs/user-guide.md#skillswiki-與審查)。
+0.63.0 保留 Git 提交、MR、BMAD 和一般分支審查。安裝 WorkflowKit 2.1.0 後，可執行唯讀 Wiki Doctor、比對已發布的審查，以及設定跨 Repo 部署與回復順序。詳見[安裝與審查操作](docs/user-guide.md#skillswiki-與審查)。
 
 ## 快速開始
 

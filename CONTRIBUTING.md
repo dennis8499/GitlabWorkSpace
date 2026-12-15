@@ -75,23 +75,21 @@ npm.cmd test
 npm.cmd run test:git-gui:local
 ```
 
-實機測試以一份已驗證的候選 VSIX 為基準。GitLab CE 16.11.10 驗收使用 `http://127.0.0.1:8930` 和專用測試帳號。由測試程序提供 `GLW_CE16_TOKEN`。`preflight` 核對版本與測試父群組權限。每次執行用新的 Run ID，產物寫入獨立目錄。
+實機測試以一份已驗證的候選 VSIX 為基準。驗收使用 `release-target.json` 固定的 GitLab CE 版本、`http://127.0.0.1:8930` 和專用測試帳號。由測試程序提供 `GLW_CURRENT_TOKEN`。`preflight` 核對版本與測試父群組權限。每次執行用新的 Run ID，產物寫入獨立目錄。
 
 ```powershell
-$env:VSCODE_EXECUTABLE_PATH = (Resolve-Path '.vscode-test/vscode-win32-x64-archive-1.147.0/Code.exe').Path
-$env:GLW_CE16_URL = 'http://127.0.0.1:8930'
-$env:GLW_CE16_EXPECTED_VERSION = '16.11.10'
+$env:VSCODE_EXECUTABLE_PATH = "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe"
 $runId = [guid]::NewGuid().ToString('N').Substring(0, 12)
-$vsix = (Resolve-Path 'dist/gitlab-workspace-0.59.0.vsix').Path
-node scripts/live-validation.mjs preflight --environment ce16
-node scripts/live-validation.mjs setup-acceptance --environment ce16 --run-id $runId
-node scripts/run-live-extension-tests.mjs --environment ce16 --fixture acceptance --run-id $runId --vsix $vsix --vscode-version 1.147.0
-node scripts/live-validation.mjs cleanup-acceptance --environment ce16 --run-id $runId
+$vsix = (Resolve-Path 'dist/gitlab-workspace-0.63.0.vsix').Path
+node scripts/live-validation.mjs preflight --environment current
+node scripts/live-validation.mjs setup-acceptance --environment current --run-id $runId
+node scripts/run-live-extension-tests.mjs --environment current --fixture acceptance --run-id $runId --vsix $vsix --vscode-version 1.150.0
+node scripts/live-validation.mjs cleanup-acceptance --environment current --run-id $runId
 ```
 
 依序執行並確認各步結果。Setup 建立 manifest 後，遇到失敗也使用相同 Run ID 執行清理。使用 `--evidence-dir .gitlab-workspace-validation/runs/<new-directory>` 指定一個新目錄。效能比較使用 `--compare-with` 指向先前執行的 benchmark 報告。
 
-`release-target.json` 固定正式 WorkflowKit 2.0.0。使用本機候選包時，將 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_ASSETS` 指向附件目錄、`GITLAB_WORKSPACE_WORKFLOWKIT_TEST_VERSION` 設為 `2.1.0`，並以 `release.json` 的小寫 SHA-256 設定 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_DESCRIPTOR_SHA256` 後執行 `npm run test:compatibility`。正式驗證須清除候選版本與摘要設定。`GITLAB_WORKSPACE_WIKI_TEST_ROOTS` 可指定已安裝的 Wiki 根目錄以執行本地探索測試。使用 `python -X utf8 -B ../WorkflowKit/scripts/export-status-helper.py --output resources/workflow-kit-status.py` 同步離線檢查器與版本清單。
+`release-target.json` 固定 WorkflowKit 2.1.0 的版本及正式描述檔 SHA-256。使用其他本機候選包時，將 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_ASSETS` 指向附件目錄，並以候選版本與 `release.json` 的小寫 SHA-256 分別設定 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_VERSION` 和 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_DESCRIPTOR_SHA256`，再執行 `npm run test:compatibility`。正式驗證須清除候選版本與摘要設定。`GITLAB_WORKSPACE_WIKI_TEST_ROOTS` 可指定已安裝的 Wiki 根目錄以執行本地探索測試。使用 `python -X utf8 -B ../WorkflowKit/scripts/export-status-helper.py --output resources/workflow-kit-status.py` 同步離線檢查器與版本清單。
 
 工作台使用 VS Code 的 `getState/setState` 保存 Issue、MR、Commit 草稿與選取狀態。隱藏時取消畫面讀取並釋放 Webview；已送出的寫入與工時計時仍繼續。恢復時使用 Host 快取並回傳完成回執，前端不重送寫入。側欄只接收 Repo 摘要，不接收 Diff 或提交歷史。
 
