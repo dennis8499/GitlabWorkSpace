@@ -79,6 +79,9 @@ test('release checks require manual Repo/base/head and preserve literal Unicode 
   assert.match(prompt, /status 恢復、cancel 取消/);
   assert.match(prompt, /references\/session-workflow\.md/);
   assert.match(prompt, /審查準則、固定證據、報告與完成門檻以該 Skill 為準/);
+  assert.match(prompt, /-Encoding UTF8 -LiteralPath/);
+  assert.match(prompt, /根節點省略 --pointer/);
+  assert.match(prompt, /先讀完可取得的證據.*只確認實際收到的頁面.*確實受阻/);
   assert.doesNotMatch(prompt, /technical_details|ReleaseReviewDraft|base_sha/);
   assert.doesNotMatch(prompt, /release_report\.py|evidence\.py batch|--retain-on-validation-error/);
   assert.throws(() => buildSkillGuidePrompt(card, { ...inputs, 'release-review.mode': '直接比較', 'release-review.output': 'Markdown＋JSON' }, context), /不支援的欄位/);

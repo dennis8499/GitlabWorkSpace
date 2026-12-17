@@ -115,6 +115,9 @@ test('Host prepares a structured launch with the displayed Repo and branches wit
   assert.equal(request.auth_scope, 'f'.repeat(64)); assert.equal(request.request_id, f.requestId);
   assert.ok(task.prompt.includes(`Repo：${request.project}`)); assert.ok(task.prompt.includes(`分支：${request.head} → ${request.base}`));
   assert.ok(task.writableRoots.includes(reviewRunnerRuntime(f.runtime)));
+  assert.match(task.prompt, /Get-Content -Raw -Encoding UTF8 -LiteralPath/);
+  assert.match(task.prompt, /根節點時省略 --pointer/);
+  assert.match(task.prompt, /launch\.git-ownership.*launch\.runtime-not-writable.*同一請求/);
   await assert.rejects(readdir(f.runtime), { code: 'ENOENT' });
 });
 test('Host rejects terminal resume before any helper dispatch, and published cleanup retains the original request', async t => {

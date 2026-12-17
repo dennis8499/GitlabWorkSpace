@@ -210,11 +210,15 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
         ? ['依 v5 驗證涵蓋範圍、優先序、依賴與受影響 Repo，核對比較結果和發布收據。'] : []),
       ...(release && context.reviewerCapabilities?.schema === 'ReviewCapabilities/v1' && context.reviewerCapabilities.features?.published_outcome_paging
         ? ['核對待處理更新、未讀證據和上版候選。發布後依 status 續讀 outcome 與 network_log 各自的游標，保留缺口。'] : []),
+      'PowerShell 讀取 Skill、JSON 與報告時使用 Get-Content -Raw -Encoding UTF8 -LiteralPath。',
       release ? '先讀已安裝 release-reviewer/SKILL.md 與 references/fast-session.md。'
         : '先讀已安裝 merge-reviewer/SKILL.md 與 references/session-workflow.md；依實際需要載入 authoring／契約文件。',
       `輸入檔：${launch.path}\nSHA-256：${launch.sha256}`,
       '執行下列固定命令；所有路徑、分支、runtime 與安裝綁定皆從輸入檔讀取。start 先做唯讀預檢，通過後才固定證據；既有 request 沿用原快照。',
       reviewLaunchCommand(launch),
+      '若遇 launch.git-ownership 或 launch.runtime-not-writable，核對執行身分及拒絕存取的目錄。修復後沿用同一請求，不更改全域 Git 信任設定。',
+      '讀取根節點時省略 --pointer。依回傳游標續讀，部分頁面或可修正的 view 參數錯誤不代表審查終止。',
+      ...(release ? ['優先讀完可取得的頁面。依當前工作階段的確認方式逐批回填，只確認實際收到的內容。check 指示 continue-reading 時先續讀，確實受阻才記錄缺口並發布未完成報告。'] : []),
       '後續沿用同一命令，只改 --action 為 status、view、check、finish 或 cancel；view 的續讀參數放在 -- 後。status/view 為唯讀。審查 step 依原生 Skill 操作。',
       release ? '使用 ReleaseReviewDraft/v3。沿用固定工作清單及批次續頁，依 check 的候選引用合併修正。發布後核對阻擋、必要缺口與部署待辦。'
         : '使用 compact 草稿。check 的 completion_preview 核對必要缺口與 scope_notes；finish 完整驗證後依收據區分報告發布與審查完整性。終止時檢視診斷，保留原 request。',
@@ -251,6 +255,8 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
   return [
     `$${card.tool} 請依下列明確輸入執行${release ? '上版檢查' : '分支合併審查'}。`,
     '專案名稱：' + project, '基礎分支：' + quoted('base'), '比較分支：' + quoted('head'),
+    'PowerShell 使用 Get-Content -Raw -Encoding UTF8 -LiteralPath 讀取文件。view 根節點省略 --pointer，依回傳游標續讀。',
+    ...(release ? ['先讀完可取得的證據，只確認實際收到的頁面。確實受阻時記錄缺口並發布未完成報告。'] : []),
     ...(card.tool === 'merge-reviewer' ? [`資料來源：${noFetch ? MERGE_NETWORK_LOCAL : MERGE_NETWORK_DEFAULT}。` +
       (noFetch ? '不執行 Git fetch 或套件上游 Web Search；不足的證據保留待確認。' : '')] : []),
     (prepared ? '先讀上述已安裝 Skill 的 SKILL.md 與 references/fast-session.md；' : '先讀上述已安裝 Skill 的 SKILL.md 與 references/session-workflow.md；') + '審查準則、固定證據、報告與完成門檻以該 Skill 為準。依情境載入 Group、部署依賴或恢復文件。',
