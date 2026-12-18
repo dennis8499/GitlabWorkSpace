@@ -17,4 +17,4 @@ export interface ReviewSessionsProps {
 }
 
 export const ReviewSessions = lazyFeature<ReviewSessionsProps>('本機審查紀錄',
-  () => import('./ReviewSessionsPanel').then(module => module.loadReviewSessionsPanel()));
+  () => import('./ReviewSessionsPanel').then(module => module.ReviewSessions));

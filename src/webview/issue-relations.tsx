@@ -21,5 +21,5 @@ export interface IssueRelationsEditorProps {
 }
 
 export const IssueRelationsEditor = lazyFeature<IssueRelationsEditorProps>(
-  '關聯與子工作', () => import('./IssueRelationsView').then(module => module.loadIssueRelationsView())
+  '關聯與子工作', () => import('./IssueRelationsView').then(module => module.IssueRelationsEditor)
 );

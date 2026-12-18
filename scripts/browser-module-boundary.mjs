@@ -4,6 +4,7 @@ import { builtinModules } from 'node:module';
 // These modules contain browser-safe contracts, data and pure operations. They are
 // checked by the same rule, so a later Host dependency cannot enter transitively.
 export const browserSharedModules = [
+  'src/git/gitDiffSelection.ts', 'src/git/gitGraphLayout.ts', 'src/workspace/reviewSessionPolicy.ts',
   'src/connection/connectionState.ts',
   'src/connection/accountProtocol.ts',
   'src/notifications/notificationProtocol.ts',

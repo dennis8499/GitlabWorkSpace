@@ -1977,19 +1977,9 @@ test('partial graphs expose escaped failure details, force both retry paths and 
   const context = { ...root, id: 'project:2:issue:4', projectId: 2, iid: '4', title: 'Linked context', assignedToMe: false, isRoot: false };
   const graph = { connectedScope: 'team-scope', status: 'partial', roots: [root.id], nodes: [root, context], edges: [{ id: 'relation', source: root.id, target: context.id, type: 'relates_to' }], boardIssueIds: {}, boardStatus: {}, errors: ['Issue #2: <b>Permission denied</b>', 'Delivery: connection failed'], updatedAt: Date.now() };
   const data = { ...snapshot(), issueGraph: graph, issueGraphVersion: 1, sections: { graph: { status: 'ready' } } };
-  // Keep the graph's WASM compilation pending while the dashboard mounts.
-  const { promise: layoutCompilation, resolve: startLayoutCompilation } = Promise.withResolvers();
-  const view = await mount({ mode: 'developer', scopeKey: 'team-scope', developerView: 'graph' }, data, {}, window => {
-    const compile = window.WebAssembly.compile;
-    window.WebAssembly.compile = async bytes => {
-      await layoutCompilation;
-      return compile(bytes);
-    };
-  });
+  const view = await mount({ mode: 'developer', scopeKey: 'team-scope', developerView: 'graph' }, data);
   t.after(() => view.dom.window.close());
   const document = view.dom.window.document;
-  assert.equal(document.querySelector('.lazy-feature[aria-label="Issue 圖譜"]')?.getAttribute('aria-busy'), 'true');
-  startLayoutCompilation();
   await view.waitFor(() => document.querySelector('.graph-node'), 'the partial graph renders after the layout module loads');
   assert.equal(document.querySelectorAll('.graph-node').length, 2);
   assert.equal(document.querySelectorAll('.graph-edge').length, 1);

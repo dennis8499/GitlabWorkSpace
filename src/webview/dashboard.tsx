@@ -8,18 +8,19 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { GitLabIssue, GitLabMergeRequest, GitLabProject } from '../api/types';
 import type { IssueFormOptions, IssueRelationAction, IssueRelationsData } from '../issues/protocol';
 import type { AnalysisIntent, IssueDraftBundle, IssueNavigation, ToolSource, CloneOperationState, WorkspaceMode, WorkspaceRequest, WorkspaceResponse, WorkspaceSection, WorkspaceSectionState, WorkspaceSnapshot, WorkspaceTimerEntry } from '../workspace/workspaceProtocol';
-import { createActionController, createUiSelectionIntents, initializeWorkspaceCore, IssueGraphSelectionIndex, normalizeWorkspaceMode, projectSelection, skillGuide, SnapshotReceiver, type UiSelectionIntents } from './workspaceCore';
+import { SnapshotReceiver } from './snapshotReceiver';
+import { UiSelectionIntents } from './uiSelectionIntent';
 import type { TimeEdit } from './issue-workflow';
 import type { GraphCamera, GraphPosition } from './IssueGraph';
-import { applyIssueGraphPatch, issueGraphNodeKey, selectIssueGraph, type IssueGraphSnapshot } from '../workspace/issueGraph';
+import { applyIssueGraphPatch, issueGraphNodeKey, selectIssueGraph } from '../workspace/issueGraph';
 import { VirtualRows } from './VirtualRows';
 import { IssueView } from './main';
-import { ISSUE_DRAFT_EDITOR, mergeRequestDraftEditor } from '../workspace/workspaceProtocol';
+import { normalizeWorkspaceMode, ISSUE_DRAFT_EDITOR, mergeRequestDraftEditor } from '../workspace/workspaceProtocol';
 import type { MergeRequestEditorDraft } from '../workspace/editorDraftProtocol';
 import { useEditorDraft } from './editorDraft';
 import { restoreManualTimeState, type ManualTimeDraft } from './dashboardState';
 import type { WikiGuideInputValues } from './codebaseWikiGuideData';
-import { legacyWikiInputs, restoreSkillGuideState, type SkillGuideState } from './skillsGuideData';
+import { resolveReviewerRepository, legacyWikiInputs, restoreSkillGuideState, type SkillGuideState } from './skillsGuideData';
 import { applyStateEdits, normalizeProjectRoot, projectDraftScope, recordStateEdits, sameHydratingIdentity, savedProjectScope, savedRootKey, scopeProjectRoot, type ExplicitStateEdits } from './projectUiState';
 import type { UiIntentField, UiIntentValues } from '../workspace/uiIntentProtocol';
 import type { ReviewerCapabilities, ReviewerToolId, ReviewSessionSummary } from '../workspace/reviewSessionProtocol';
@@ -37,7 +38,7 @@ import { NotificationSnackbar } from './NotificationSnackbar';
 import { dispatchWithFeedback } from './notificationFeedback';
 import type { NotificationSnapshot } from '../notifications/notificationProtocol';
 import { isActiveOperation, type WorkspaceOperationState } from '../workspace/operationProtocol';
-import type { ActionController, DispatchResult } from '../workspace/actionController';
+import { ActionController, type DispatchResult } from '../workspace/actionController';
 import { effectiveOperationScope } from '../workspace/actionPolicy';
 import { ActionContext, useActionSelector } from './useActions';
 import type { GitPanelUiState } from './GitControlPanel';
@@ -48,17 +49,15 @@ import { DataFreshness, TransportStatus } from './DataStatus';
 import { usePresence, useVisualTransition } from './motion';
 import { type AccountPanelIntent } from '../connection/accountProtocol';
 import './workspace-management.css';
-import { countHiddenProjectSelection } from '../workspace/repositorySelection';
+import { reconcileProjectSelection, toggleProjectSelection, countHiddenProjectSelection } from '../workspace/repositorySelection';
 import './dashboard.css';
 import './motion.css';
 
-const IssueGraphView = lazyFeature('Issue 圖譜', () => import('./IssueGraph').then(module => module.loadIssueGraphView()));
+const IssueGraphView = lazyFeature('Issue 圖譜', () => import('./IssueGraph').then(module => module.IssueGraphView));
 const SkillsGuide = lazyFeature('Skills', () => import('./SkillsGuide').then(module => module.SkillsGuide));
 const BmadPanel = lazyFeature('BMAD', () => import('./BmadPanel').then(module => module.BmadPanel));
-const GitControlPanel = lazyFeature('版控', () => import('./GitControlPanel').then(module => module.loadGitControlPanel()));
-const AccountPanel = lazyFeature('帳號與連線', () => import('./AccountPanel').then(module => module.loadAccountPanel()));
-const { reconcileProjectSelection, toggleProjectSelection } = projectSelection;
-const { resolveReviewerRepository } = skillGuide;
+const GitControlPanel = lazyFeature('版控', () => import('./GitControlPanel').then(module => module.GitControlPanel));
+const AccountPanel = lazyFeature('帳號與連線', () => import('./AccountPanel').then(module => module.AccountPanel));
 
 interface DraftChoice { assigneeId?: number; labels: string[]; milestoneId?: number; }
 interface SavedState {
@@ -182,10 +181,10 @@ function wikiGuideScopeKey(scopeKey?: string, instanceUserScope?: string): strin
 let projectRevision: string | undefined;
 let operationScope = 'offline:none';
 let localOperationScope = 'local:none';
-let requestMode: WorkspaceMode = 'dashboard';
+let requestMode: WorkspaceMode = normalizeWorkspaceMode(initial?.mode);
 let requestProjectSource: 'gitlab' | 'local' = initial?.projectSource ?? 'gitlab';
 const projectRequests = new Set(['selectProjectFolder', 'selectProjectRoot', 'resetProjectRoot', 'clone', 'syncRepos', 'openLocalWorkspace', 'installWorkflowKit']);
-const actions = createActionController(message => vscode.postMessage({ ...message,
+const actions = new ActionController(message => vscode.postMessage({ ...message,
   ...(projectRequests.has(message.type) && projectRevision ? { projectRevision } : {}) }));
 function post(message: WorkspaceRequest, beforeSend?: (operation: WorkspaceOperationState) => void): DispatchResult {
   const request = message.type === 'refresh' ? { ...message, mode: requestMode, projectSource: requestProjectSource } : message;
@@ -459,7 +458,7 @@ function App() {
   useLayoutEffect(() => { if (toolDrawer) skipDrawerReturnFocus.current = false; }, [toolDrawer]);
   const [workflowKitSource, setWorkflowKitSource] = useState<ToolSource>(initial?.workflowKitSource ?? initial?.toolSource ?? 'github');
   const uiIntentsRef = useRef<UiSelectionIntents>();
-  uiIntentsRef.current ??= createUiSelectionIntents({ mode, projectSource: projectTab, mergeRequestFilter: reviewFilter, workflowKitSource });
+  uiIntentsRef.current ??= new UiSelectionIntents({ mode, projectSource: projectTab, mergeRequestFilter: reviewFilter, workflowKitSource });
   const uiIntents = uiIntentsRef as { current: UiSelectionIntents };
   const applyUiValues = (values: Partial<UiIntentValues>): void => {
     if (values.mode !== undefined) {
@@ -656,7 +655,7 @@ function App() {
       if (!message) return;
       if (message.type === 'requestWorkspaceReady') { announceReady(); return; }
       if (message.type === 'snapshot' || message.type === 'snapshotPatch') {
-        const accepted = snapshotReceiver.receive(message) as Extract<WorkspaceResponse, { type: 'snapshot' }> | { type: 'resyncWorkspace' } | undefined;
+        const accepted = snapshotReceiver.receive(message);
         if (!accepted) return;
         if (accepted.type === 'resyncWorkspace') { vscode.postMessage(accepted); return; }
         message = accepted;
@@ -1217,38 +1216,25 @@ function App() {
   const activeGraph = graphScope !== undefined && !issueNavigation ? issueGraphSnapshot : undefined;
   const graphNodes = activeGraph?.nodes;
   const graphEdges = activeGraph?.edges;
-  const [graphBinding, setGraphBinding] = useState<Pick<IssueGraphSnapshot, 'connectedScope' | 'nodes' | 'edges'> & { index: IssueGraphSelectionIndex }>();
-  useLayoutEffect(() => {
-    if (graphScope === undefined || !graphNodes || !graphEdges) {
-      setGraphBinding(undefined);
-      return;
-    }
-    const index = new IssueGraphSelectionIndex(graphNodes, graphEdges);
-    setGraphBinding({ connectedScope: graphScope, nodes: graphNodes, edges: graphEdges, index });
-    return () => index.free();
-  }, [graphScope, graphNodes, graphEdges]);
-  const graphIndex = graphBinding && graphBinding.connectedScope === graphScope && graphBinding.nodes === graphNodes && graphBinding.edges === graphEdges
-    ? graphBinding.index : undefined;
-  const matchingGraphRootIds = useMemo(() => new Set(graphIndex ? issues.filter(matchesSharedIssueFilters).map((issue) =>
+  const matchingGraphRootIds = useMemo(() => new Set(graphNodes ? issues.filter(matchesSharedIssueFilters).map((issue) =>
     issueGraphNodeKey(issue.project_id, projectById.get(issue.project_id)?.path_with_namespace ?? '', issue.iid)) : []),
-    [graphIndex, issues, issueProjectFilter, issueLabelFilter, issueMilestoneFilter, filters.developer, projectById]);
+    [graphNodes, issues, issueProjectFilter, issueLabelFilter, issueMilestoneFilter, filters.developer, projectById]);
   const effectiveGraphBoardId = graphBoardId;
   const lastGraphDisplay = useRef<{ connectedScope: string; selection: ReturnType<typeof selectIssueGraph>; matchingRoots: Set<string> }>();
   const graphDisplay = useMemo(() => {
     if (graphScope === undefined) return undefined;
-    if (!graphIndex || !graphNodes || !graphEdges) {
+    if (!graphNodes || !graphEdges) {
       // Keep the view mounted while a same-Group index is replaced or the Issue detail covers it.
       const previous = lastGraphDisplay.current;
       return previous?.connectedScope === graphScope ? previous : undefined;
     }
     return {
       connectedScope: graphScope,
-      selection: selectIssueGraph({ nodes: graphNodes, edges: graphEdges }, matchingGraphRootIds, effectiveGraphBoardId,
-        (_nodes, _edges, matching, board) => graphIndex.select(matching, board)),
+      selection: selectIssueGraph({ nodes: graphNodes, edges: graphEdges }, matchingGraphRootIds, effectiveGraphBoardId),
       matchingRoots: new Set(graphNodes.filter((node) => node.isRoot && matchingGraphRootIds.has(node.id) &&
         (effectiveGraphBoardId === 'all' || node.boardIds.includes(effectiveGraphBoardId))).map((node) => node.id))
     };
-  }, [graphScope, graphIndex, graphNodes, graphEdges, matchingGraphRootIds, effectiveGraphBoardId]);
+  }, [graphScope, graphNodes, graphEdges, matchingGraphRootIds, effectiveGraphBoardId]);
   useLayoutEffect(() => { lastGraphDisplay.current = graphDisplay; }, [graphDisplay]);
   const selectedGraphNode = graphDisplay?.selection.nodes.find((node) => node.id === selectedGraphNodeId);
 
@@ -1890,21 +1876,4 @@ function ToolDrawer({ actions, snapshot, operationBusy, source, onSource, onInst
   </NativeDialog>;
 }
 
-const workspaceRoot = document.getElementById('workspace')!;
-
-async function startDashboard(): Promise<void> {
-  try {
-    await initializeWorkspaceCore();
-  } catch (error) {
-    console.error('GitLab Workspace could not initialize WASM', error);
-    render(<section class="section-card">
-      <p role="alert">無法載入工作台。請重試，或重新安裝 GitLab Workspace。</p>
-      <button class="quiet" type="button" onClick={() => void startDashboard()}>重試載入</button>
-    </section>, workspaceRoot);
-    return;
-  }
-  requestMode = normalizeWorkspaceMode(initial?.mode);
-  render(<ActionContext.Provider value={actions}><App /></ActionContext.Provider>, workspaceRoot);
-}
-
-void startDashboard();
+render(<ActionContext.Provider value={actions}><App /></ActionContext.Provider>, document.getElementById('workspace')!);

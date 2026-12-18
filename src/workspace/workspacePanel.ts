@@ -29,7 +29,7 @@ import { resolvePythonRuntime, withPythonRuntimeScope } from './pythonRuntime';
 import { workflowKitFailure } from './workflowKitResult';
 import type { BmadWorkflowController } from './bmadWorkflowController';
 import { bmadStatusRequest, buildBmadCommand } from './bmadCommand';
-import { bmadRequestSkill } from './bmadEntrypointPolicy';
+import { bmadRequestSkill } from './bmadEntrypoints';
 import { BmadArtifactStore, BmadProjectApplyError, captureBmadLiveBaseline, type BmadArtifactCapture } from './bmadArtifactStore';
 import { prepareBmadContinuation, seedBmadContinuation } from './bmadContinuation';
 import { bmadKitTaskIssue } from './bmadKit';
@@ -80,7 +80,7 @@ import { workspaceSettingIds, type WorkspaceSettingId } from './workspaceProtoco
 import { WorkflowKitService, WorkflowKitVersionMismatchError } from './workflowKitService';
 import type { WorkflowKitStatusProof } from './workflowKitIntegration';
 import { workflowKitInstallationVerified, workflowKitInterfaceCompatible } from './workflowKitCompatibility';
-import { hostWorkspaceCore } from '../wasm/host';
+import { gitLabNamespaceInGroup } from '../api/actionAvailability';
 import type { GitLabSession } from '../connection/session';
 import { normalizeGitLabBaseUrl } from '../api/urlPolicy';
 import type { AccountOperation, AccountPanelIntent } from '../connection/accountProtocol';
@@ -89,7 +89,7 @@ import { ProjectEnvironmentSnapshotCache } from './projectEnvironmentSnapshotCac
 import { PROJECT_FOLDER_KEY, PROJECT_ROOT_SETTING, resolveProjectRootContext, selectedProjectFolder, type ProjectFolder, type ProjectRootContext } from './projectRoot';
 import { resolveSkillsContext } from './skillsContext';
 import { buildSkillGuideContext, canCopySkillPrompt, getSkillGuideCards, MERGE_NETWORK_DEFAULT, MERGE_NETWORK_LOCAL, type SkillGuideContext } from '../webview/skillsGuideData';
-import { buildSkillGuidePrompt, resolveReviewerRepository } from './skillGuideCommands';
+import { buildSkillGuidePrompt, resolveReviewerRepository } from '../webview/skillsGuideData';
 import { collectReviewerRepositories } from './reviewerRepositories';
 import { readReviewerBranches } from './reviewerBranches';
 import { readReviewSessions, readReviewJob, parseReleaseReviewProgress, assertMergeNetworkMode, sameReviewPath, readVerifiedReviewPublication, cancelReviewSession, reviewSessionScript, invalidateReviewAuth, reviewerAuthScope, defaultReviewRuntime, reviewRuntimeCandidates, resolveReviewRuntime, sharedReviewCacheRoot, sharedReviewCacheV2Root } from './reviewSessions';
@@ -98,7 +98,8 @@ import { readInstalledReviewerBinding } from './installedReviewer';
 import { readPublicationDetails } from './reviewPublication';
 import { inspectWiki } from './wikiDoctor';
 import { readWorkflowKitRunnerBinding, workflowKitPythonCommand, type VerifiedWorkflowKitInstallation } from './workflowKitRunner';
-import type { WorkflowKitPolicy } from './workflowKitPolicy';
+import { normalizeWorkspaceMode } from './workspaceProtocol';
+import { workflowKitPolicy, type WorkflowKitPolicy } from './workflowKitPolicy';
 import { GitRepositoryService } from '../git/gitRepositoryService';
 import { isGitPanelRequest, isGitWriteAction, isGitRefName } from '../git/gitProtocol';
 import type { GitPanelMessage } from '../git/gitProtocol';
@@ -450,7 +451,7 @@ export class WorkspacePanel implements vscode.Disposable {
       onDidChange: () => this.sendSnapshot()
     });
     context.subscriptions.push(this.workflowKit.subscribe(() => this.sendSnapshot()));
-    this.activeMode = hostWorkspaceCore().normalizeWorkspaceMode(context.globalState.get<unknown>(SELECTED_MODE_KEY));
+    this.activeMode = normalizeWorkspaceMode(context.globalState.get<unknown>(SELECTED_MODE_KEY));
     this.selectedGitRepositoryId = context.globalState.get<string>(SELECTED_GIT_REPOSITORY_KEY);
     this.gitMessages = gitRepositories?.onDidMessage((message) => this.post(message)) ?? { dispose: () => undefined };
     this.gitRepositoryChanges = gitRepositories?.onDidChangeRepositoryList(() => {
@@ -724,13 +725,13 @@ export class WorkspacePanel implements vscode.Disposable {
       if (!this.groupProjectScopeReady()) throw new Error('Group 專案清單尚未完成載入，請重新整理後再選擇。');
       const groupPath = this.session.selectedGroup!.full_path;
       const projects = this.projects.filter(project => Number.isSafeInteger(project.id) && project.id > 0 &&
-        hostWorkspaceCore().gitLabNamespaceInGroup(project.path_with_namespace, groupPath));
+        gitLabNamespaceInGroup(project.path_with_namespace, groupPath));
       if (!projects.length) throw new Error('目前 Group 沒有可選擇的專案。');
       const selected = await vscode.window.showQuickPick(projects.map(project => ({ label: project.path_with_namespace,
         description: project.name, projectId: project.id })), { title: '選擇 Issue 所屬專案', matchOnDescription: true });
       if (!selected || !current()) return;
       const selectedProject = () => this.groupProjectScopeReady() && this.projects.some(project => project.id === selected.projectId &&
-        project.path_with_namespace === selected.label && hostWorkspaceCore().gitLabNamespaceInGroup(project.path_with_namespace, groupPath));
+        project.path_with_namespace === selected.label && gitLabNamespaceInGroup(project.path_with_namespace, groupPath));
       if (!selectedProject()) throw new Error('專案已不屬於目前載入的 Group，請重新選擇。');
       const validIid = (value: string) => /^[1-9]\d*$/.test(value.trim()) && Number.isSafeInteger(Number(value.trim()));
       const input = await vscode.window.showInputBox({ title: `開啟 Issue · ${selected.label}`, prompt: '輸入專案的 Issue 編號（IID）',
@@ -2437,7 +2438,10 @@ export class WorkspacePanel implements vscode.Disposable {
         } else if (mode === 'bmad') {
           await this.refreshBmadWorkflow(true);
         } else if (mode === 'git') {
-          await this.gitRepositories?.refresh();
+          // The selected repository opens in parallel. An entry only needs new
+          // or dirty summaries, so it needn't queue behind that repository's Git lock.
+          if (options.reason === 'entry' && !options.forceRepositories) await this.gitRepositories?.getSummaryState();
+          else await this.gitRepositories?.refresh();
           if (current()) {
             await this.sendGitRepositories();
             if (options.refreshGitSnapshot && this.selectedGitRepositoryId) {
@@ -2897,7 +2901,7 @@ export class WorkspacePanel implements vscode.Disposable {
 
   private async resetCodexCliRun(id: string): Promise<void> {
     const run = this.currentCodexRun(id);
-    if (!run || !hostWorkspaceCore().canResetCodexRun(run.summary.state)) return;
+    if (!run || !['failed', 'unconfirmed'].includes(run.summary.state)) return;
     this.setCodexRunState(run, 'resetting');
     try {
       await run.close?.();
@@ -5094,10 +5098,10 @@ export class WorkspacePanel implements vscode.Disposable {
       let chosen = cloneAll ? projects : projects.filter((project) => wantedIds.has(project.id));
       if (!chosen.length) throw new Error('請先在專案清單勾選要下載或更新的 Repo。');
       if (!cloneAll && chosen.length !== wantedIds.size) throw new Error('選取專案不在已載入的 Group 清單，請重新選取。');
-      if (chosen.some(project => !hostWorkspaceCore().gitLabNamespaceInGroup(project.path_with_namespace, group.full_path))) throw new Error('選取專案不屬於目前 Group，請重新載入清單。');
+      if (chosen.some(project => !gitLabNamespaceInGroup(project.path_with_namespace, group.full_path))) throw new Error('選取專案不屬於目前 Group，請重新載入清單。');
       const preparedLayout = await prepareOperationLayout(root, chosen, project => client.getProject(project.id), repositoryAbort.signal);
       chosen = preparedLayout.projects;
-      if (chosen.some(project => !hostWorkspaceCore().gitLabNamespaceInGroup(project.path_with_namespace, group.full_path))) throw new Error('專案已不屬於目前 Group，請重新載入清單。');
+      if (chosen.some(project => !gitLabNamespaceInGroup(project.path_with_namespace, group.full_path))) throw new Error('專案已不屬於目前 Group，請重新載入清單。');
       const layout = preparedLayout.layout;
       const scopeKey = this.connectedScopeKey();
       operation = {
@@ -5200,7 +5204,7 @@ export class WorkspacePanel implements vscode.Disposable {
     if (wantedIds) {
       const selected = this.projects.filter(project => wantedIds.has(project.id));
       if (selected.length !== wantedIds.size) throw new Error('選取專案不在已載入的 Group 清單，請重新選取。');
-      if (selected.some(project => !hostWorkspaceCore().gitLabNamespaceInGroup(project.path_with_namespace, group.full_path))) throw new Error('選取專案不屬於目前 Group，請重新載入清單。');
+      if (selected.some(project => !gitLabNamespaceInGroup(project.path_with_namespace, group.full_path))) throw new Error('選取專案不屬於目前 Group，請重新載入清單。');
     }
     if (this.busy || this.repositoryOperationInProgress || this.cloneRootSelecting || this.projectRootSelecting || this.accountTransitionBusy) throw new Error('目前有工作正在處理，完成後再開始 Repo 操作。');
     const epoch = this.session.connectionEpoch, workspaceGeneration = this.workspaceFoldersGeneration;
@@ -5227,7 +5231,7 @@ export class WorkspacePanel implements vscode.Disposable {
       const folderNames = layout.folders;
       const rootProjectId = layout.rootProjectId;
       const candidates = wantedIds ? groupProjects.filter(project => wantedIds.has(project.id)) : groupProjects;
-      if (wantedIds && candidates.some(project => !hostWorkspaceCore().gitLabNamespaceInGroup(project.path_with_namespace, group.full_path))) throw new Error('專案已不屬於目前 Group，請重新載入清單。');
+      if (wantedIds && candidates.some(project => !gitLabNamespaceInGroup(project.path_with_namespace, group.full_path))) throw new Error('專案已不屬於目前 Group，請重新載入清單。');
       const localStates = await mapWithConcurrency(candidates, 4, async (project) => {
         repositoryAbort.signal.throwIfAborted();
         try {
@@ -6524,7 +6528,7 @@ export class WorkspacePanel implements vscode.Disposable {
 
   private getWorkflowKitPolicy(): WorkflowKitPolicy {
     const target = this.workflowKit.snapshot.installTarget;
-    return hostWorkspaceCore().workflowKitPolicy({ profile: target.root && target.root === this.projectContext?.root
+    return workflowKitPolicy({ profile: target.root && target.root === this.projectContext?.root
       ? target.profile : this.workspaceMatch?.profile,
       workspaceChanging: this.pendingWorkspaceRefresh,
       hasWorkspace: !!vscode.workspace.workspaceFolders?.length });
@@ -6760,11 +6764,11 @@ export class WorkspacePanel implements vscode.Disposable {
     if (existing) return existing;
     const group = this.session.selectedGroup, scope = this.connectedScopeKey();
     const referenced = this.issues.some(issue => issue.project_id === projectId) || this.mergeRequests.some(request => request.project_id === projectId) ||
-      this.issueGraph?.nodes.some(node => node.projectId === projectId && hostWorkspaceCore().gitLabNamespaceInGroup(node.namespacePath, group?.full_path));
+      this.issueGraph?.nodes.some(node => node.projectId === projectId && gitLabNamespaceInGroup(node.namespacePath, group?.full_path));
     if (!group || !scope || !Number.isSafeInteger(projectId) || !referenced) return this.requireGroupProject(projectId);
     const project = await this.session.cachedRead(`project/${projectId}/details`, client => client.getProject(projectId), { signal });
     if (signal?.aborted || scope !== this.connectedScopeKey()) throw Object.assign(new Error('工作區已變更，請重新選擇。'), { name: 'AbortError' });
-    if (project.id !== projectId || !hostWorkspaceCore().gitLabNamespaceInGroup(project.path_with_namespace, group.full_path)) throw new Error('此 Project 不屬於目前選取的 GitLab Group。');
+    if (project.id !== projectId || !gitLabNamespaceInGroup(project.path_with_namespace, group.full_path)) throw new Error('此 Project 不屬於目前選取的 GitLab Group。');
     if (!this.projects.some(item => item.id === project.id)) this.projects = [...this.projects, project];
     return project;
   }

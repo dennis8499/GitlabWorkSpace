@@ -527,10 +527,9 @@
     "benchmark:live": "npm run package && node scripts/run-live-extension-tests.mjs --benchmark",
     "benchmark:performance": "npm run compile && node --expose-gc scripts/performance-benchmark.cjs",
     "build:dev": "npm run compile && npm run build:webview",
-    "build:wasm": "node scripts/build-wasm.mjs",
     "build:webview": "npm run typecheck:webview && vite build --config vite.dashboard.config.mjs",
     "check:release": "node scripts/check-release.mjs",
-    "compile": "node scripts/clean-compiled.mjs && node scripts/build-wasm.mjs host && tsc -p .",
+    "compile": "node scripts/clean-compiled.mjs && tsc -p .",
     "lint": "eslint . --max-warnings 0",
     "package": "node scripts/run-validation.mjs package",
     "package:prepared": "node scripts/run-validation.mjs package --prepared",
@@ -551,10 +550,10 @@
     "test:ui": "node scripts/run-validation.mjs ui",
     "test:unit": "node scripts/run-validation.mjs unit",
     "test:unit:prepared": "node scripts/run-validation.mjs unit --prepared",
-    "typecheck:webview": "node scripts/build-wasm.mjs web && tsc -p tsconfig.webview.json",
+    "typecheck:webview": "tsc -p tsconfig.webview.json",
     "verify:package": "node scripts/run-python.mjs scripts/verify-vsix.py",
     "vscode:prepublish": "node scripts/run-validation.mjs prepublish",
     "watch": "tsc -watch -p ."
   },
-  "version": "0.64.0"
+  "version": "0.64.1"
 }

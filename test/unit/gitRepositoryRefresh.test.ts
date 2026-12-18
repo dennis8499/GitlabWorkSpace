@@ -96,6 +96,48 @@ async function fixture() {
     open: () => opened.fire(repository), close: () => closed.fire(repository) };
 }
 
+test('warm summary reads do not wait on a repository being opened by the panel', async t => {
+  const f = await fixture(); t.after(() => f.service.dispose());
+  const initial = await f.service.getSummaryState();
+  let release!: () => void, entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  f.repository.status = async () => {
+    entered();
+    await new Promise<void>(resolve => { release = resolve; });
+  };
+  const opening = f.service.handleAction(f.id, { type: 'open', repoId: f.id });
+  await started;
+  try {
+    const before = structuredClone(f.counts);
+    const current = await f.service.getSummaryState();
+    assert.deepEqual(current.repositories, initial.repositories);
+    // Git arguments come from the isolated VS Code fixture's VM.
+    assert.deepEqual(structuredClone(f.counts), before);
+  } finally {
+    release();
+    await opening;
+  }
+});
+
+test('hiding the Git panel while native status is pending stops the rest of the open', async t => {
+  const f = await fixture(); t.after(() => f.service.dispose());
+  let release!: () => void, entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  f.repository.status = async () => {
+    entered();
+    await new Promise<void>(resolve => { release = resolve; });
+  };
+  const opening = f.service.handleAction(f.id, { type: 'open', repoId: f.id });
+  await started;
+  f.service.setActivePanelRepository(undefined);
+  const before = structuredClone(f.counts);
+  release();
+  assert.equal(await opening, undefined);
+  assert.deepEqual(structuredClone(f.counts), before);
+  f.service.setActivePanelRepository(f.id);
+  assert.equal((await f.service.handleAction(f.id, { type: 'open', repoId: f.id, refresh: false })).id, f.id);
+});
+
 test('native status events never start reads; explicit open, reads and staging settle for 60 seconds', async (t) => {
   const f = await fixture(); t.after(() => f.service.dispose());
   await f.service.handleAction(f.id, { type: 'open', repoId: f.id });

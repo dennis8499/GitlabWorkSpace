@@ -1,19 +1,8 @@
-import { initSync, initialPositions, IssueGraphLayout } from 'gitlab-workspace-issue-layout';
+import { IssueGraphLayout, initialPositions } from './issueGraphPhysics';
 import GraphWorker from './issueGraphLayoutWorker.ts?worker&inline';
 import type { LayoutEdge, LayoutFrame, LayoutNode, LayoutRequest } from './issueGraphLayoutWorker';
 
-let layoutModule: WebAssembly.Module | undefined;
 let generation = 0;
-
-export async function initializeIssueGraphLayout(): Promise<void> {
-  if (layoutModule) return;
-  const url = new URL('../../.tmp/wasm/web/issue_graph_layout_bg.wasm', import.meta.url);
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Issue graph WASM could not load (${response.status}).`);
-  const module = await WebAssembly.compile(await response.arrayBuffer());
-  initSync({ module });
-  layoutModule = module;
-}
 
 export { initialPositions };
 
@@ -63,9 +52,9 @@ export function startIssueGraphLayout(options: GraphLayoutOptions): GraphLayoutH
     schedule();
   };
 
-  if (options.useWorker && layoutModule && typeof Worker !== 'undefined') {
+  if (options.useWorker && typeof Worker !== 'undefined') {
     try {
-      // VS Code Webviews load workers from Blob URLs. The compiled WASM module is supplied by the Webview.
+      // VS Code Webviews load workers from Blob URLs.
       const instance = new GraphWorker();
       worker = instance;
       instance.onmessage = (event: MessageEvent<LayoutFrame>) => {
@@ -78,7 +67,7 @@ export function startIssueGraphLayout(options: GraphLayoutOptions): GraphLayoutH
         event.preventDefault();
         startLocal();
       };
-      instance.postMessage({ type: 'start', epoch, module: layoutModule, nodes: nodes.map(({ id, x, y, isRoot }) => ({ id, x, y, isRoot })),
+      instance.postMessage({ type: 'start', epoch, nodes: nodes.map(({ id, x, y, isRoot }) => ({ id, x, y, isRoot })),
         links, width, height, active } satisfies LayoutRequest);
     } catch { startLocal(); }
   } else startLocal();
@@ -104,7 +93,6 @@ export function startIssueGraphLayout(options: GraphLayoutOptions): GraphLayoutH
       cancelFrame();
       worker?.terminate();
       worker = undefined;
-      local?.free();
       local = undefined;
     }
   };

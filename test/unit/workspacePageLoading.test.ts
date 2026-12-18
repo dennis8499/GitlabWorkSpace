@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { normalizeWorkspaceMode } from '../../src/workspace/workspaceProtocol';
 import test from 'node:test';
 import { issueGraphNodeKey } from '../../src/workspace/issueGraph';
-import { hostWorkspaceCore } from '../../src/wasm/host';
 import { GitLabRequestBudget } from '../../src/api/gitLabRequestBudget';
 import { GitLabReadCache } from '../../src/api/gitLabReadCache';
 import type { Memento, SecretStorage } from 'vscode';
@@ -90,6 +90,7 @@ function fixture(mode: string, connected = true) {
     syncBmadVisibility: () => undefined,
     gitRepositories: {
       setActivePanelRepository: () => undefined,
+      getSummaryState: async () => { local.push('git-summaries'); },
       refresh: async () => { local.push('git-refresh'); },
       handleAction: async (_id: string, action: { type: string }) => { local.push(`git-${action.type}-snapshot`); return { id: 'repo' }; }
     }
@@ -106,7 +107,7 @@ function fixture(mode: string, connected = true) {
 }
 
 test('Dashboard is the default mode and local status loads without a GitLab account', async () => {
-  const { normalizeWorkspaceMode } = hostWorkspaceCore();
+
   assert.equal(normalizeWorkspaceMode(undefined), 'dashboard');
   assert.equal(normalizeWorkspaceMode('reviewer'), 'reviewer', 'existing saved destinations remain valid');
   assert.equal(normalizeWorkspaceMode('admin'), 'developer', 'legacy saved My Work mode remains valid');
@@ -1219,6 +1220,13 @@ test('Board selection during page entry is retained and loaded once after its li
   assert.deepEqual(boards, [], 'selection does not compete with the page entry read');
   finishProjects([]); await entry;
   assert.deepEqual(boards, [{ path: 'team-42', id: 88, force: true }]);
+});
+
+test('entering Git checks changed summaries without waiting for a full repository refresh', async () => {
+  const { host, local, remote } = fixture('git', false);
+  await host.refresh({ reason: 'entry' });
+  assert.deepEqual(local, ['git-summaries', 'git-list']);
+  assert.deepEqual(remote, []);
 });
 
 test('manual Git page refresh updates the selected local snapshot without remote reads', async () => {

@@ -6,7 +6,7 @@ import type { IssueGraphEdge, IssueGraphNode } from '../workspace/issueGraph';
 import type { IssueGraphSnapshot } from '../workspace/issueGraph';
 import { issueGraphBoardColor } from '../workspace/issueGraph';
 import { IssueRelationsEditor } from './issue-relations';
-import { initializeIssueGraphLayout, initialPositions, startIssueGraphLayout } from './issueGraphLayout';
+import { initialPositions, startIssueGraphLayout } from './issueGraphLayout';
 import { useReducedMotion } from './motion';
 
 export interface GraphPosition { x: number; y: number; }
@@ -44,11 +44,6 @@ interface IssueGraphProps {
 const MIN_SCALE = 0.12;
 const MAX_SCALE = 3.5;
 const NODE_R = 10;
-
-export async function loadIssueGraphView() {
-  await initializeIssueGraphLayout();
-  return IssueGraphView;
-}
 
 export function IssueGraphView(props: IssueGraphProps) {
   const largeGraph = props.nodes.length > 500;

@@ -2,7 +2,6 @@
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { IssueView } from './main';
-import { initializeWorkspaceCore } from './workspaceCore';
 import type { WorkspaceSnapshot } from '../workspace/workspaceProtocol';
 
 window.addEventListener('message', (event) => {
@@ -30,4 +29,4 @@ function IssueTestApp() {
   />;
 }
 
-void initializeWorkspaceCore().then(() => render(<IssueTestApp />, document.getElementById('app')!));
+render(<IssueTestApp />, document.getElementById('app')!);

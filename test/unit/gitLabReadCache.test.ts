@@ -126,7 +126,7 @@ test('resource lifetimes expire independently and derived assemblies retain no d
   assert.equal(inventory, 2, 'derived assemblies reuse retained pages');
 });
 
-test('WASM retention preserves JavaScript string keys and keeps the original cached value', async () => {
+test('Cache retention preserves JavaScript string keys and keeps the original cached value', async () => {
   const cache = new GitLabReadCache();
   const first = { bytes: new Uint8Array([0, 255]) };
   const second = { bytes: new Uint8Array([13, 10]) };

@@ -3,7 +3,7 @@ import test from 'node:test';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { BMAD_ENTRY_REGISTRY } from '../../src/workspace/bmadEntrypoints';
-import { bmadRequestSkill } from '../../src/workspace/bmadEntrypointPolicy';
+import { bmadRequestSkill } from '../../src/workspace/bmadEntrypoints';
 import { buildBmadCommand } from '../../src/workspace/bmadCommand';
 import type { BmadWorkflowSnapshot } from '../../src/workspace/bmadProtocol';
 

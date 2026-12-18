@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const output = path.resolve(process.argv[2] ?? path.join(root, '.verification/workflowkit-ui'));
 const assets = path.join(root, 'resources/issue-webview');
 const origin = 'https://workflowkit.test';
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.wasm': 'application/wasm' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf' };
 const files = await readWebviewAssets(assets);
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GLW_UI_BROWSER ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe' });

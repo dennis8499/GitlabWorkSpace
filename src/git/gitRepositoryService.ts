@@ -10,7 +10,6 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { GitLabProject } from '../api/types';
 import type { GitLabSession } from '../connection/session';
-import { hostWorkspaceCore } from '../wasm/host';
 import { createScopedGitEnvironment } from './cloneService';
 import { captureGitProcess } from './gitProcess';
 import { gitFetchArguments, gitNetworkRemoteUrl, isTrustedGitLabRemote } from './gitRemotePolicy';
@@ -563,8 +562,18 @@ export class GitRepositoryService implements vscode.Disposable {
       if (!repository) throw new Error('找不到這個 VS Code 工作區 Repo。');
       return withGitDirectoryLock(repository.rootUri.fsPath, async () => {
         if (this.disposed || panelGeneration !== undefined && (panelGeneration !== this.activePanelGeneration || this.activePanelRepositoryId !== repositoryId)) throw new Error('版控畫面已離開。');
-        if (refreshStatus) { await this.requireRepository(repositoryId); await repository.status(); this.invalidateRepository(repositoryId); this.bump(repositoryId); }
-        const snapshot = await this.readSnapshot(repository, repositoryId);
+        // A native Git status read cannot be interrupted. Keep the original panel
+        // signal so that finishing it after a switch cannot start a new history read.
+        const signal = panelGeneration === undefined ? undefined : this.readProcessLifetime.signal;
+        if (refreshStatus) {
+          await this.requireRepository(repositoryId);
+          signal?.throwIfAborted();
+          await repository.status();
+          this.invalidateRepository(repositoryId);
+          this.bump(repositoryId);
+        }
+        const snapshot = await this.readSnapshot(repository, repositoryId, signal);
+        signal?.throwIfAborted();
         this.rememberSummary(snapshot);
         return snapshot;
       });
@@ -573,12 +582,16 @@ export class GitRepositoryService implements vscode.Disposable {
     try { return await task; } finally { if (this.snapshotTasks.get(key) === task) this.snapshotTasks.delete(key); }
   }
 
-  private async readSnapshot(repository: GitRepository, repositoryId: string): Promise<GitRepositorySnapshot> {
+  private async readSnapshot(repository: GitRepository, repositoryId: string, signal?: AbortSignal): Promise<GitRepositorySnapshot> {
+    signal?.throwIfAborted();
     const revision = this.revisionByRepository.get(repositoryId) ?? 0;
     const epoch = this.dataEpochs.get(repositoryId) ?? 0;
     const summary = await this.buildSummary(repository, repositoryId);
+    signal?.throwIfAborted();
     const details = await this.buildDetails(repository, repositoryId);
+    signal?.throwIfAborted();
     const page = await this.historyPage(repository, repositoryId);
+    signal?.throwIfAborted();
     const diff = await this.lastDiffFor(repositoryId);
     const referenceEpoch = this.referenceEpochs.get(repositoryId) ?? 0;
     let strategy = this.pullStrategyCache.get(repositoryId);
@@ -592,6 +605,7 @@ export class GitRepositoryService implements vscode.Disposable {
       } else this.lastDiffs.delete(repositoryId);
     }
     const currentDiff = await this.lastDiffFor(repositoryId);
+    signal?.throwIfAborted();
     return {
       ...summary,
       ...details,
@@ -672,7 +686,7 @@ export class GitRepositoryService implements vscode.Disposable {
     const read = (task: () => Promise<GitRepositorySnapshot>) => withGitDirectoryLock(repository.rootUri.fsPath, async () => {
       if (!selected()) return undefined;
       await this.requireRepository(repositoryId);
-      return task();
+      return selected() ? task() : undefined;
     });
     if (action.type === 'readDiff') return read(() => this.readDiff(repository, repositoryId, action));
     if (action.type === 'history') return read(() => this.loadHistory(repository, repositoryId, action));
@@ -681,7 +695,7 @@ export class GitRepositoryService implements vscode.Disposable {
     if (action.type === 'rebasePreview') return withGitDirectoryLock(repository.rootUri.fsPath, async () => {
       await this.requireRepository(repositoryId);
       if (action.pullSource) {
-        const source = { remote: this.checkedRemoteName(repository, action.pullSource.remote), branch: hostWorkspaceCore().checkedGitRef(action.pullSource.branch) };
+        const source = { remote: this.checkedRemoteName(repository, action.pullSource.remote), branch: checkedGitRef(action.pullSource.branch) };
         await this.fetchRemote(repository, source.remote, source.branch);
         await repository.status();
         this.invalidateRepository(repositoryId);
@@ -691,7 +705,14 @@ export class GitRepositoryService implements vscode.Disposable {
     if (action.type === 'open' && action.repoId !== repositoryId) {
       throw new Error('所選 Repo 已變更，請從側欄重新選擇。');
     }
-    if (action.type === 'refresh' || action.type === 'open') return this.getSnapshot(repositoryId, action.type === 'refresh' || action.refresh !== false, panelGeneration);
+    if (action.type === 'refresh' || action.type === 'open') {
+      try {
+        return await this.getSnapshot(repositoryId, action.type === 'refresh' || action.refresh !== false, panelGeneration);
+      } catch (error) {
+        if (!selected()) return undefined;
+        throw error;
+      }
+    }
     await this.requireRepository(repositoryId);
     const affectedPaths = 'path' in action ? [action.path] : undefined;
     return withGitDirectoryLock(repository.rootUri.fsPath, async () => {
@@ -1256,12 +1277,12 @@ export class GitRepositoryService implements vscode.Disposable {
         if (currentDiff !== action.basedOnDiff) throw new Error('檔案差異已更新，請重新選取要暫存的行。');
         const patch = makeSelectedPatch(currentDiff, file, action.lines);
         if (!patch) throw new Error('選取的差異行已不存在，請重新開啟 Diff。');
-        hostWorkspaceCore().validatePartialPatch(patch, file);
+        validatePartialPatch(patch, file);
         await this.runGit(repository, ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn'].concat(action.reverse ? ['--reverse'] : []), patch);
         return;
       }
       case 'commit': {
-        const message = hostWorkspaceCore().checkedGitText(action.message, 'Commit 訊息');
+        const message = checkedGitText(action.message, 'Commit 訊息');
         if (!this.changes(repository).some((change) => change.section === 'staged')) throw new Error('請先在 GUI 選擇要 Commit 的暫存內容。');
         if (action.amend && !repository.state.HEAD?.commit) throw new Error('目前 Repo 尚無提交，無法 Amend。');
         const assertDisplayed = async (): Promise<void> => {
@@ -1288,7 +1309,7 @@ export class GitRepositoryService implements vscode.Disposable {
         return true;
       }
       case 'branch': {
-        const name = hostWorkspaceCore().checkedGitRef(action.name);
+        const name = checkedGitRef(action.name);
         if (repository.state.HEAD && !this.changes(repository).every((change) => change.section === 'staged')) {
           // Creating a branch is safe while tracked working changes remain in the worktree.
         }
@@ -1301,7 +1322,7 @@ export class GitRepositoryService implements vscode.Disposable {
         return;
       }
       case 'deleteBranch': {
-        hostWorkspaceCore().checkedGitRef(action.name);
+        checkedGitRef(action.name);
         if (repository.state.HEAD?.name === action.name) throw new Error('無法刪除目前選取的分支。');
         const yes = await this.showWarningMessage('刪除本機分支 ' + action.name + '？', { modal: true }, '刪除分支');
         if (!yes) return false;
@@ -1314,7 +1335,7 @@ export class GitRepositoryService implements vscode.Disposable {
       }
       case 'pull': {
         const remote = this.checkedRemoteName(repository, action.remote);
-        const branch = hostWorkspaceCore().checkedGitRef(action.branch);
+        const branch = checkedGitRef(action.branch);
         const target = 'refs/remotes/' + remote + '/' + branch;
         const config = action.strategy === 'configured' ? await this.configuredPullStrategy(repository) : action.strategy;
         if (config === 'interactive') throw new Error('Repo 設定為 pull.rebase=interactive。請使用版控工作台的 Rebase 預覽、編輯提交 todo，再選擇 upstream 分支。');
@@ -1336,7 +1357,7 @@ export class GitRepositoryService implements vscode.Disposable {
       }
       case 'push': {
         const remote = this.checkedRemoteName(repository, action.remote);
-        const branch = hostWorkspaceCore().checkedGitRef(action.branch);
+        const branch = checkedGitRef(action.branch);
         const target = 'refs/heads/' + branch;
         // Query the server directly: some VS Code Git API versions turn a missing new branch into an opaque fetch failure.
         const expected = await this.remoteBranchSha(repository, remote, target);
@@ -1398,11 +1419,11 @@ export class GitRepositoryService implements vscode.Disposable {
         );
         if (!yes) return false;
         if (action.pullSource) {
-          const source = { remote: this.checkedRemoteName(repository, action.pullSource.remote), branch: hostWorkspaceCore().checkedGitRef(action.pullSource.branch) };
+          const source = { remote: this.checkedRemoteName(repository, action.pullSource.remote), branch: checkedGitRef(action.pullSource.branch) };
           await this.fetchRemote(repository, source.remote, source.branch);
           await repository.status();
           const updatedPlan = await this.readRebasePlan(repository, action.ref);
-          if (plan && !hostWorkspaceCore().sameRebasePlan(plan, updatedPlan)) throw new Error('遠端分支在預覽後已更新；Fetch 已完成但尚未開始 Rebase，請重新檢視提交清單。');
+          if (plan && !sameRebasePlan(plan, updatedPlan)) throw new Error('遠端分支在預覽後已更新；Fetch 已完成但尚未開始 Rebase，請重新檢視提交清單。');
         }
         await this.createRecoveryRef(repository, action.interactive ? 'interactive-rebase' : 'rebase');
         if (action.interactive) {
@@ -1434,7 +1455,7 @@ export class GitRepositoryService implements vscode.Disposable {
         return;
       }
       case 'stashSave': {
-        const message = hostWorkspaceCore().checkedGitText(action.message, 'Stash 名稱');
+        const message = checkedGitText(action.message, 'Stash 名稱');
         const args = ['stash', 'push', '--include-untracked', '--message', message];
         if (!action.includeUntracked) args.splice(2, 1);
         await this.runGit(repository, args);
@@ -1542,7 +1563,18 @@ export class GitRepositoryService implements vscode.Disposable {
   }
 
   private assertRebaseTodo(plan: GitRebasePlan, todo?: GitRebaseTodoEntry[]): asserts todo is GitRebaseTodoEntry[] {
-    hostWorkspaceCore().validateRebaseTodo(plan, todo);
+    if (!todo?.length || todo.length !== plan.commits.length) throw new Error('互動式 Rebase todo 必須包含預覽中的每筆提交。');
+    const available = new Set(plan.commits.map((commit) => commit.hash.toLocaleLowerCase('en-US')));
+    const selected = new Set<string>();
+    for (const item of todo) {
+      const hash = item.hash.toLocaleLowerCase('en-US');
+      if (!available.has(hash) || selected.has(hash)) throw new Error('互動式 Rebase todo 含有重複或不屬於此範圍的提交。');
+      selected.add(hash);
+      if (item.action === 'reword' || item.action === 'squash') checkedGitText(item.message ?? '', item.action === 'reword' ? 'Reword 提交訊息' : 'Squash 後提交訊息');
+    }
+    const firstApplied = todo.find((item) => item.action !== 'drop');
+    if (firstApplied?.action === 'squash' || firstApplied?.action === 'fixup') throw new Error('第一筆保留的提交需使用 Pick、Reword 或 Edit。');
+    if (todo.every((item) => item.action === 'drop')) throw new Error('todo 不能丟棄全部提交。');
   }
 
   private async createRecoveryRef(repository: GitRepository, reason: string): Promise<void> {
@@ -1565,7 +1597,7 @@ export class GitRepositoryService implements vscode.Disposable {
     const state = {
       todo: todo.map((item) => ({ hash: item.hash, action: item.action })),
       editorMessages: todo.filter((item) => item.action === 'reword' || item.action === 'squash').map((item) =>
-        hostWorkspaceCore().checkedGitText(item.message ?? '', item.action === 'reword' ? 'Reword 提交訊息' : 'Squash 後提交訊息'))
+        checkedGitText(item.message ?? '', item.action === 'reword' ? 'Reword 提交訊息' : 'Squash 後提交訊息'))
     };
     await writeFile(statePath, JSON.stringify(state), { encoding: 'utf8', flag: 'w' });
     return this.interactiveRebaseEnvironment(repository);
@@ -1902,6 +1934,37 @@ function gitStatusLabel(status: number): string {
     14: '合併衝突', 15: '合併衝突', 16: '合併衝突', 17: '合併衝突'
   };
   return labels[status] ?? '已變更';
+}
+
+function checkedGitRef(name: string): string {
+  if (!name || name.length > 240 || name.startsWith('-') ||
+      /[\x00-\x20~^:?*[\\]|]|(?:\.\.|\/\/|@\{|\.lock$|\/\.|\/$)/.test(name)) {
+    throw new Error('分支或 Git 參照名稱無效。');
+  }
+  return name;
+}
+
+function checkedGitText(value: string, label: string): string {
+  const text = value.trim();
+  if (!text) throw new Error(label + '不可為空。');
+  if (text.length > 100_000 || text.includes('\0')) throw new Error(label + '長度無效。');
+  return text;
+}
+
+function validatePartialPatch(patch: string, relativePath: string): void {
+  if (!patch.startsWith('diff --git ') || Buffer.byteLength(patch, 'utf8') > 1_000_000 || patch.includes('\0')) {
+    throw new Error('選取的差異 patch 無效，請重新開啟 Diff。');
+  }
+  const firstLines = patch.split(/\r?\n/).slice(0, 4).join('\n');
+  const normalizedPath = relativePath.replaceAll('\\', '/');
+  if (!firstLines.includes(' a/' + normalizedPath) || !firstLines.includes(' b/' + normalizedPath)) {
+    throw new Error('部分暫存 patch 與目前選取的檔案不符。');
+  }
+}
+
+function sameRebasePlan(first: GitRebasePlan, second: GitRebasePlan): boolean {
+  return first.target === second.target && first.targetHash === second.targetHash && first.commits.length === second.commits.length &&
+    first.commits.every((commit, index) => commit.hash === second.commits[index]?.hash);
 }
 
 function describePull(root: string, remote: string, branch: string, strategy: string, targetHash: string): string {

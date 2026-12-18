@@ -1,10 +1,8 @@
-import { initSync, IssueGraphLayout } from 'gitlab-workspace-issue-layout';
-
-export interface LayoutNode { id: string; x: number; y: number; isRoot: boolean; }
-export interface LayoutEdge { source: string; target: string; }
+import { IssueGraphLayout, type LayoutEdge, type LayoutNode } from './issueGraphPhysics';
+export type { LayoutEdge, LayoutNode } from './issueGraphPhysics';
 
 export type LayoutRequest =
-  | { type: 'start'; epoch: number; module: WebAssembly.Module; nodes: LayoutNode[]; links: LayoutEdge[]; width: number; height: number; active: boolean }
+  | { type: 'start'; epoch: number; nodes: LayoutNode[]; links: LayoutEdge[]; width: number; height: number; active: boolean }
   | { type: 'activity'; epoch: number; active: boolean }
   | { type: 'pin'; epoch: number; id: string; x: number; y: number; release: boolean }
   | { type: 'reset'; epoch: number };
@@ -46,8 +44,6 @@ self.onmessage = (event: MessageEvent<LayoutRequest>) => {
   const message = event.data;
   if (message.type === 'start') {
     stop();
-    layout?.free();
-    initSync({ module: message.module });
     layout = new IssueGraphLayout(message.nodes, message.links, message.width, message.height);
     epoch = message.epoch;
     active = message.active;

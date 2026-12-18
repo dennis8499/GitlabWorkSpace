@@ -7,7 +7,7 @@ import test from 'node:test';
 import { readMergeNoFetchSupport, readReviewerCapabilities } from '../../src/workspace/reviewerCapabilities';
 import * as runnerModule from '../../src/workspace/workflowKitRunner';
 import { canCopySkillPrompt, getSkillGuideCard, restoreSkillGuideState } from '../../src/webview/skillsGuideData';
-import { buildSkillGuidePrompt } from '../../src/workspace/skillGuideCommands';
+import { buildSkillGuidePrompt } from '../../src/webview/skillsGuideData';
 import { readWorkflowKitRunnerBinding, workflowKitPythonCommand } from '../../src/workspace/workflowKitRunner';
 
 test('WorkflowKit runner is discovered from the managed manifest and verified on every launch', async t => {

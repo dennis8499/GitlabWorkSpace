@@ -1,4 +1,4 @@
-import type { ActionAvailability } from '../api/actionAvailabilityProtocol';
+import type { ActionAvailability } from '../api/actionAvailability';
 
 export interface WorkspaceCapabilities {
   isVirtualWorkspace: boolean;

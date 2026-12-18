@@ -7,7 +7,7 @@ import test from 'node:test';
 import { readSavedReviewLaunch, saveReviewLaunchRequest, reviewRunnerRuntime, reviewRunnerWritableRoots } from '../../src/workspace/reviewLaunch';
 import { reviewLaunchCommand, supportsReviewLaunch, type ReviewLaunchRequest } from '../../src/workspace/reviewLaunchProtocol';
 import { buildSkillGuideContext, getSkillGuideCard } from '../../src/webview/skillsGuideData';
-import { buildSkillGuidePrompt } from '../../src/workspace/skillGuideCommands';
+import { buildSkillGuidePrompt } from '../../src/webview/skillsGuideData';
 import { readWorkflowKitRunnerBinding, workflowKitPythonCommand } from '../../src/workspace/workflowKitRunner';
 import { sameReviewPath } from '../../src/workspace/reviewSessions';
 import type { NativeMergeReviewerCapabilities } from '../../src/workspace/reviewSessionProtocol';

@@ -16,8 +16,8 @@ test('both production surfaces prohibit inline styles and nonce every entry scri
     assert.equal((html.match(/nonce="known-nonce"/g) ?? []).length, 2);
     assert.ok(html.indexOf('Content-Security-Policy') < html.indexOf('<script'));
     assert.equal(csp.includes('worker-src'), surface === 'dashboard');
-    assert.equal(csp.includes("'wasm-unsafe-eval'"), surface === 'dashboard');
-    assert.equal(csp.includes('connect-src https://resources.test;'), surface === 'dashboard');
+    assert.equal(csp.includes("'wasm-unsafe-eval'"), false);
+    assert.equal(csp.includes('connect-src'), false);
     if (surface === 'dashboard') assert.match(csp, /worker-src https:\/\/resources.test blob:/);
   }
 });

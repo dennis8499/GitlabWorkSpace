@@ -175,7 +175,7 @@ suite('Pinned WorkflowKit installation', () => {
       assert.equal(host.workflowKit.snapshot.installTarget.state.status, 'missing');
       await host.handleMessage({ type: 'installWorkflowKit', releaseId: selected.id });
       assert.equal(host.workflowKit.snapshot.installTarget.root, root);
-      assert.equal(host.workflowKit.snapshot.installTarget.state.status, 'installed');
+      assert.equal(host.workflowKit.snapshot.installTarget.state.status, 'installed', host.workflowKit.snapshot.installTarget.state.message);
       assert.equal(host.workflowKit.snapshot.installTarget.state.profile, 'repository');
       assert.equal(host.workflowKit.snapshot.state.status, 'installed');
       assert.equal(host.cloneRoot, root);
@@ -231,7 +231,7 @@ suite('Pinned WorkflowKit installation', () => {
         assert.equal(host.workflowKit.snapshot.installTarget.profile, profile);
         await host.handleMessage({ type: 'installWorkflowKit', releaseId: selected.id });
         assert.equal(host.workflowKit.snapshot.installTarget.root, externalRoot);
-        assert.equal(host.workflowKit.snapshot.installTarget.state.status, 'installed');
+        assert.equal(host.workflowKit.snapshot.installTarget.state.status, 'installed', host.workflowKit.snapshot.installTarget.state.message);
         assert.equal(host.workflowKit.snapshot.installTarget.state.profile, profile);
         assert.deepEqual((await readdir(path.join(externalRoot, '.agents/skills'))).sort(),
           expectedSkills.filter((name: string) => name !== 'bmad' && !/^(bmad|bmod)-/.test(name)));

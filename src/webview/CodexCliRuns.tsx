@@ -9,7 +9,7 @@ export interface CodexCliRunsProps {
 }
 
 const LazyCodexRuns = lazyFeature<CodexCliRunsProps>('Codex CLI 執行',
-  () => import('./CodexCliRunView').then(module => module.loadCodexCliRunView()));
+  () => import('./CodexCliRunView').then(module => module.CodexCliRuns));
 
 export function CodexCliRuns(props: CodexCliRunsProps) {
   return props.runs.length ? <LazyCodexRuns {...props} /> : null;

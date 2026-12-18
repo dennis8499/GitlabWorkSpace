@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { readWorkflowKitRunnerBinding, workflowKitPythonCommand } from '../../src/workspace/workflowKitRunner';
 import { buildSkillGuideContext, getSkillGuideCard } from '../../src/webview/skillsGuideData';
-import { buildSkillGuidePrompt } from '../../src/workspace/skillGuideCommands';
+import { buildSkillGuidePrompt } from '../../src/webview/skillsGuideData';
 import { buildWikiGuideContext } from '../../src/webview/codebaseWikiGuideData';
 import { saveReviewLaunchRequest } from '../../src/workspace/reviewLaunch';
 import type { ReviewLaunchRequest } from '../../src/workspace/reviewLaunchProtocol';

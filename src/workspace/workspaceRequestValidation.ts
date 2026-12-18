@@ -3,7 +3,6 @@ import { skillGuideFeatureIds, workspaceSettingIds } from './workspaceProtocol';
 import type { IssueAction, IssuePanelRequest } from '../issues/protocol';
 import type { GitAction } from '../git/gitProtocol';
 import { isGitPanelRequest } from '../git/gitProtocol';
-import { hostWorkspaceCore } from '../wasm/host';
 
 type Check =
   | { kind: 'string'; min: number; max: number }
@@ -190,16 +189,64 @@ export class WorkspaceProtocolError extends Error {
   constructor() { super('此操作已移除或工作台訊息格式無效，請重新開啟工作台。'); }
 }
 const schema = variant(workspaceRequestSchemas, metadata);
-let validator: InstanceType<ReturnType<typeof hostWorkspaceCore>['WorkspaceRequestValidator']> | undefined;
+
+function record(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || prototype === Object.prototype;
+}
+
+function matches(value: unknown, rule: Check): boolean {
+  switch (rule.kind) {
+    case 'string': return typeof value === 'string' && value.length >= rule.min && value.length <= rule.max && !value.includes('\0');
+    case 'boolean': return typeof value === 'boolean';
+    case 'integer': return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+    case 'id': return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+    case 'operationId': return typeof value === 'string' && /^[a-zA-Z0-9-]{1,100}$/.test(value);
+    case 'optional': return value === undefined || matches(value, rule.rule);
+    case 'nullable': return value === null || matches(value, rule.rule);
+    case 'defaultObject': return matches(value ?? {}, rule.rule);
+    case 'one': return typeof value === 'string' && rule.values.includes(value);
+    case 'any': return rule.rules.some(option => matches(value, option));
+    case 'array': return Array.isArray(value) && value.length <= rule.max && value.every(item => matches(item, rule.rule));
+    case 'dictionary': {
+      if (!record(value)) return false;
+      const keys = Object.keys(value);
+      return keys.length <= rule.max && keys.every(key => !['__proto__', 'prototype', 'constructor'].includes(key)
+        && matches(key, identity) && matches(value[key], rule.rule));
+    }
+    case 'object': return record(value) && matchesShape(value, rule.fields);
+    case 'variant': {
+      if (!record(value)) return false;
+      const name = value[rule.tag];
+      return typeof name === 'string' && Object.hasOwn(rule.schemas, name)
+        && matchesShape(value, rule.schemas[name], rule.tag, rule.common);
+    }
+  }
+}
+
+function matchesShape(value: Record<string, unknown>, fields: Shape, tag?: string, common?: Shape): boolean {
+  for (const key of Object.keys(value)) {
+    if (key !== tag && !Object.hasOwn(fields, key) && !(common && Object.hasOwn(common, key))) return false;
+  }
+  if (common) for (const key of Object.keys(common)) {
+    if (!Object.hasOwn(fields, key) && !matches(value[key], common[key])) return false;
+  }
+  return Object.keys(fields).every(key => matches(value[key], fields[key]));
+}
 
 export function isWorkspaceRequest(value: unknown): value is WorkspaceRequest {
-  if (!validator) validator = new (hostWorkspaceCore().WorkspaceRequestValidator)(schema);
-  if (!validator.isValid(value)) return false;
-  const request = value as WorkspaceRequest;
-  if (!request.type.startsWith('git')) return true;
-  const payload = Object.fromEntries(Object.entries(request).filter(([name]) => !Object.hasOwn(metadata, name)));
-  return isGitPanelRequest(payload);
+  try {
+    if (!matches(value, schema)) return false;
+    const request = value as WorkspaceRequest;
+    if (!request.type.startsWith('git')) return true;
+    const payload = Object.fromEntries(Object.entries(request).filter(([name]) => !Object.hasOwn(metadata, name)));
+    return isGitPanelRequest(payload);
+  } catch {
+    return false;
+  }
 }
+
 export function parseWorkspaceRequest(value: unknown): WorkspaceRequest {
   if (!isWorkspaceRequest(value)) throw new WorkspaceProtocolError();
   return value;

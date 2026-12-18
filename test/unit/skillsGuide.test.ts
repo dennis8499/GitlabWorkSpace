@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildSkillGuideContext, canCopySkillPrompt, getSkillGuideCard, restoreSkillGuideState, skillGuideTools, getSkillGuideCards } from '../../src/webview/skillsGuideData';
-import { buildSkillGuidePrompt, resolveReviewerRepository } from '../../src/workspace/skillGuideCommands';
+import { buildSkillGuidePrompt, resolveReviewerRepository } from '../../src/webview/skillsGuideData';
 import { buildWikiGuidePrompt } from '../../src/webview/codebaseWikiGuideData';
 import { withOutputStyle } from '../../src/workspace/outputStyle';
 

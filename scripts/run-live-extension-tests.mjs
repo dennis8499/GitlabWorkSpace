@@ -527,9 +527,20 @@ async function runNativeGitGuiStandalone(executable, packageInfo) {
     if (!gitCommand) throw new Error('The packaged extension does not contribute its Git GUI command.');
     const gitCommandLabel = `${gitCommand.category}: ${gitCommand.title}`;
     const gitCommandChoice = page.locator('.quick-input-list-entry .monaco-highlighted-label').filter({ hasText: gitCommandLabel, exact: true });
-    await page.keyboard.type(`>${gitCommandLabel}`);
-    try { await gitCommandChoice.waitFor({ state: 'visible', timeout: 10_000 }); }
-    catch {
+    // Opening Quick Access during startup can capture only the built-in commands.
+    // Reopen the palette once after extension registration and require the same exact label.
+    await page.keyboard.type(`>${gitCommand.title}`);
+    try {
+      try { await gitCommandChoice.waitFor({ state: 'visible', timeout: 5_000 }); }
+      catch {
+        await page.keyboard.press('Escape');
+        await page.locator('.quick-input-widget').waitFor({ state: 'hidden', timeout: 5_000 });
+        await page.keyboard.press('Control+Shift+P');
+        await page.locator('.quick-input-widget').waitFor({ state: 'visible', timeout: 5_000 });
+        await page.keyboard.type(gitCommand.title);
+        await gitCommandChoice.waitFor({ state: 'visible', timeout: 10_000 });
+      }
+    } catch {
       const workbench = await page.evaluate(`(() => ({ title: document.title, url: location.href, bodyText: document.body?.innerText?.slice(0, 1800), activeElement: document.activeElement?.outerHTML?.slice(0, 600), quickInputs: [...document.querySelectorAll('.quick-input-widget')].map((element) => ({ text: element.textContent, visible: element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ?? element.getClientRects().length > 0, inputs: [...element.querySelectorAll('input')].map((input) => ({ value: input.value, placeholder: input.placeholder, aria: input.getAttribute('aria-label') })) })) }))()`);
       await page.screenshot({ path: path.join(screenshotDir, 'native-workbench-command-palette.png') }).catch(() => undefined);
       throw new Error(`The standalone extension command was not available in the command picker (${JSON.stringify(workbench)}).`);
@@ -708,9 +719,10 @@ class StandaloneCdpTarget {
           await keyEvent('keyUp', 'Control', 'ControlLeft', 17, 0);
           return;
         }
-        if (key === 'Enter') {
-          await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-          await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+        if (key === 'Enter' || key === 'Escape') {
+          const windowsVirtualKeyCode = key === 'Enter' ? 13 : 27;
+          await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode });
+          await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode });
           return;
         }
         throw new Error(`Unsupported standalone UI key: ${key}`);

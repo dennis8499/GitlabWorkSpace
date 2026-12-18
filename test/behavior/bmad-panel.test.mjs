@@ -3,26 +3,22 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { build } from 'vite';
 import { JSDOM, VirtualConsole } from 'jsdom';
-import dashboardConfig from '../../vite.dashboard.config.mjs';
 import { bmadEnvironmentSnapshot, bmadUiSnapshot } from '../fixtures/bmad-ui.mjs';
 import { inMemoryWebviewFixture } from './webview-bundle.mjs';
 
 // The isolated component build stays in memory and does not rewrite extension assets.
 const panelPath = fileURLToPath(new URL('../../src/webview/BmadPanel.tsx', import.meta.url)).replaceAll('\\', '/');
-const corePath = fileURLToPath(new URL('../../src/webview/workspaceCore.ts', import.meta.url)).replaceAll('\\', '/');
 const result = await build({ configFile: false, publicDir: false, logLevel: 'silent', base: './',
-  resolve: dashboardConfig.resolve,
   plugins: [{ name: 'bmad-panel-behavior-entry', resolveId: id => id === 'virtual:bmad-panel-test' ? '\0bmad-panel-test' : undefined,
     load: id => id === '\0bmad-panel-test' ? `import { h, render } from 'preact';
       import { BmadPanel } from ${JSON.stringify(panelPath)};
-      import { initializeWorkspaceCore } from ${JSON.stringify(corePath)};
       window.mountBmad = props => render(h(BmadPanel, props), document.getElementById('root'));
-      void initializeWorkspaceCore().then(() => window.mountBmad(window.bmadFixtureProps));` : undefined }],
+      window.mountBmad(window.bmadFixtureProps);` : undefined }],
   build: { write: false, emptyOutDir: false, minify: false,
     rollupOptions: { input: 'virtual:bmad-panel-test', output: { format: 'es', entryFileNames: 'bmad-test.js', assetFileNames: '[name][extname]' } } }
 });
 const fixture = await inMemoryWebviewFixture(result, fileURLToPath(new URL('../', import.meta.url)),
-  '<!doctype html><html><body><div id="root"></div></body></html>', 'root');
+  '<!doctype html><html><body><div id="root"></div></body></html>');
 const copy = value => JSON.parse(JSON.stringify(value));
 
 function withoutProgress(data = bmadUiSnapshot()) {

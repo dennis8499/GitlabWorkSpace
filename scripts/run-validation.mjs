@@ -94,20 +94,17 @@ try {
     await required(node('host-preflight', 'scripts/run-extension-tests.mjs', '--preflight', hostProof));
   }
   if (!prepared) {
-    const host = stages.includes('compile'), web = stages.includes('typecheck-webview');
-    if (host) await required(node('clean-compiled', 'scripts/clean-compiled.mjs'));
-    if (host || web) await required(node('build-wasm', 'scripts/build-wasm.mjs', host && web ? 'all' : host ? 'host' : 'web'));
-    if (host) {
+    if (stages.includes('compile')) {
+      await required(node('clean-compiled', 'scripts/clean-compiled.mjs'));
       await required(node('compile', 'node_modules/typescript/bin/tsc', '-p', '.'));
     }
-    if (web) {
+    if (stages.includes('typecheck-webview')) {
       await required(node('typecheck-webview', 'node_modules/typescript/bin/tsc', '-p', 'tsconfig.webview.json'));
     }
     if (stages.includes('webview')) await required(node('build-dashboard', 'node_modules/vite/bin/vite.js', 'build', '--config', 'vite.dashboard.config.mjs'));
     // Dashboard empties its output directory, so its test entry is built last.
     if (stages.includes('issue')) await required(node('build-issue-tests', 'node_modules/vite/bin/vite.js', 'build', '--config', 'vite.issue-test.config.mjs'));
-    const outputs = stages.flatMap(stage => ({ lint: [], 'typecheck-webview': ['.tmp/wasm/web'],
-      compile: ['out', 'out/src/extension.js', 'out/wasm/workspace_core.js', 'out/wasm/workspace_core_bg.wasm'],
+    const outputs = stages.flatMap(stage => ({ lint: [], 'typecheck-webview': [], compile: ['out', 'out/src/extension.js'],
       webview: ['resources/issue-webview', 'resources/issue-webview/dashboard.js'],
       issue: ['resources/issue-webview/issue-test.js']
     })[stage]);
@@ -126,7 +123,6 @@ try {
     }
     if (includes('all', 'ui', 'trust')) await required(node('workspace-trust', 'scripts/test-workspace-trust.mjs', '--preflight-file', hostProof));
     if (includes('all', 'quick', 'ui', 'unit')) {
-      await required(node('test-rust', 'scripts/build-wasm.mjs', 'test'));
       await required(node('unit', '--require', './test/network-test-environment.cjs', '--test', '--test-concurrency=' + workers, ...await testFiles('out/test/unit', '.test.js')));
     }
     if (includes('all', 'ui', 'behavior')) {

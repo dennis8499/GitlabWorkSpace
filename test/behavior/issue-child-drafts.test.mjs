@@ -12,7 +12,6 @@ const bundle = await webviewBundle('issue-test', undefined, {
       import { render } from 'preact';
       import { useEffect, useRef, useState } from 'preact/hooks';
       import { IssueView } from './main';
-      import { initializeWorkspaceCore } from './workspaceCore';
       function TestApp() {
         const [snapshot, setSnapshot] = useState(window.initialSnapshot);
         const saved = useRef(window.initialDrafts || {});
@@ -30,7 +29,7 @@ const bundle = await webviewBundle('issue-test', undefined, {
           onWorkspaceRequest={request => window.requests.push(request)}
           onWorkspaceAction={request => window.workspaceRequests.push(request)} />;
       }
-      void initializeWorkspaceCore().then(() => render(<TestApp />, document.getElementById('app')));`;
+      render(<TestApp />, document.getElementById('app'));`;
   } }] });
 
 const project = { id: 1, path_with_namespace: 'team/service', web_url: 'https://gitlab.test/team/service' };

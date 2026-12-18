@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hostWorkspaceCore } from '../../src/wasm/host';
-import { countHiddenProjectSelection, repositorySelection } from '../../src/workspace/repositorySelection';
+import { countHiddenProjectSelection, reconcileProjectSelection, toggleProjectSelection } from '../../src/workspace/repositorySelection';
 
-const { reconcileProjectSelection, toggleProjectSelection } = repositorySelection(hostWorkspaceCore());
+
 
 test('keeps only current project IDs and removes duplicates after refresh', () => {
   assert.deepEqual(reconcileProjectSelection([4, 2, 4, 99, '7' as unknown as number], [2, 4, 7]), [4, 2]);
