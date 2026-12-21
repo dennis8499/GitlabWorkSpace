@@ -12,7 +12,6 @@ const skillsStorageKey = 'gitlabWorkspace.skills.repositoryRoot';
 const uri = (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => 'file:' + fsPath });
 const configuredRoots = new Map<string, string>();
 const folderKey = 'gitlabWorkspace.projectFolder';
-let _preferGroup: boolean | undefined;
 let resolvingPython: (() => void) | undefined;
 const updates: any[] = [];
 const vscode = {
@@ -53,7 +52,7 @@ const project = (id: number, name: string) => ({ id, name, path: name, path_with
 const argumentValue = (args: string[] | undefined, flag: string) => args?.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
 
 function fixture(folders: string[], connected = false, workspaceState = memory()) {
-  configuredRoots.clear(); _preferGroup = undefined; updates.length = 0; resolvingPython = undefined;
+  configuredRoots.clear(); updates.length = 0; resolvingPython = undefined;
   vscode.workspace.workspaceFile = undefined;
   vscode.workspace.workspaceFolders = folders.map(root => ({ uri: uri(root) }));
   vscode.window.showQuickPick = async () => undefined;

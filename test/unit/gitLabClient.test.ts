@@ -155,7 +155,7 @@ test('loads assigned Issues from every visible Group Board list with pagination 
 
 test('loads complete Issue Board membership so related unassigned Issues can inherit Board colors', async () => {
   const calls: Array<{ query: string; variables: Record<string, unknown> }> = [];
-  const client = new GitLabClient('https://gitlab.example.test', token, async (input, init) => {
+  const client = new GitLabClient('https://gitlab.example.test', token, async (_input, init) => {
     const body = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> };
     calls.push(body);
     if (body.query.includes('GroupIssueBoardLists')) {

@@ -28,13 +28,17 @@ def verify_webview_dependencies(archive: zipfile.ZipFile) -> None:
     if len(entries) != 1:
         raise ValueError('Webview manifest requires one dashboard entry')
     visited = set()
+    verified_assets = set()
 
     def asset(name):
         if not isinstance(name, str) or not name or any(char in name for char in '\\:?#\0') or any(part in ('', '.', '..') for part in name.split('/')):
             raise ValueError('Unsafe Webview asset path')
+        if name in verified_assets:
+            return
         relative = prefix + name
         if archive.read('extension/' + relative) != (ROOT / relative).read_bytes():
             raise ValueError('Missing or stale packaged Webview dependency: ' + name)
+        verified_assets.add(name)
 
     def visit(key):
         if key in visited:
@@ -55,6 +59,8 @@ def verify_webview_dependencies(archive: zipfile.ZipFile) -> None:
                     asset(value)
 
     visit(entries[0])
+    for name in ('dashboard.html', 'dashboard.css', 'codicon.ttf'):
+        asset(name)
 
 def verify_core(archive: zipfile.ZipFile) -> None:
     # Resolve from the packaged TypeScript build alone, including transitive modules.
@@ -151,15 +157,16 @@ def main():
         manifest = json.loads(archive.read('extension/package.json'))
         if manifest['version'] != MANIFEST['version'] or manifest['name'] != MANIFEST['name']:
             raise ValueError('Packaged Extension identity differs')
-        for name in (*RUNTIME_RESOURCES, 'resources/issue-webview/dashboard.html', 'resources/issue-webview/dashboard.js',
-                     'resources/issue-webview/dashboard.css', 'resources/issue-webview/codicon.ttf',
-                     'out/src/navigationViews.js', 'out/src/workspace/workspacePanel.js',
+        for name in RUNTIME_RESOURCES:
+            if archive.read('extension/' + name) != (ROOT / name).read_bytes():
+                raise ValueError('Missing or stale packaged resource: ' + name)
+        for name in ('out/src/navigationViews.js', 'out/src/workspace/workspacePanel.js',
                      'out/src/workspace/bmadEntrypoints.js',
                      'out/src/workspace/bmadArtifactStore.js', 'out/src/workspace/bmadContinuation.js',
                      'out/src/codex/terminal.js', 'out/src/codex/manualTerminal.js', 'out/src/codex/buildAutoCli.js',
                      'out/src/workspace/workflowKitReleases.js'):
-            if archive.read('extension/' + name) != (ROOT / name).read_bytes():
-                raise ValueError('Missing or stale packaged resource: ' + name)
+            if 'extension/' + name not in members:
+                raise ValueError('Missing packaged Host dependency: ' + name)
         verify_webview_dependencies(archive)
         if any(name.startswith('extension/resources/issue-webview/issue-test.') for name in members):
             raise ValueError('VSIX contains a test Webview module')

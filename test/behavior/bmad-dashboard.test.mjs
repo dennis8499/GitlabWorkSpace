@@ -80,11 +80,14 @@ test('task drafts and copy requests stay associated with the selected root', asy
 
 test('settings shows the observed external BMAD version without claiming kit ownership', async t => {
   const data = bmadWorkspaceSnapshot();
+  data.bmad.version = '7.2.0';
   const installed = { status: 'installed', version: '1.3.1', bmadMode: 'external', integrity: 'verified', interfaceCompatibility: 'compatible' };
   data.workflowKit = installed; data.workflowKitInstallTarget.state = installed;
   const view = await mount(t, data);
   await view.click('開始使用'); await view.click('開啟 WorkflowKit 設定');
-  assert.match(view.document.querySelector('.tool-drawer').textContent, /外部安裝（保留，由使用者管理）.*v7\.2\.0/s);
+  assert.ok(view.document.querySelector('.tool-drawer').textContent.includes(
+    'BMAD：外部安裝（保留，由使用者管理） · v' + data.bmad.version
+  ));
 });
 
 test('BMAD runs the current validated request in Codex CLI only after the user selects Execute', async t => {

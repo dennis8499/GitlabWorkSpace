@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { build } from 'vite';
 import { JSDOM, VirtualConsole } from 'jsdom';
+import bmadSource from '../../resources/bmad/source.json' with { type: 'json' };
 import { bmadEnvironmentSnapshot, bmadUiSnapshot } from '../fixtures/bmad-ui.mjs';
 import { inMemoryWebviewFixture } from './webview-bundle.mjs';
 
@@ -147,7 +148,7 @@ test('environment checks display actual tool evidence and pinned documentation l
   assert.match(view.document.querySelector('.bmad-prerequisites').textContent, /不需要 Node\.js/);
   await view.click('開啟終端機'); assert.deepEqual(view.calls.at(-1), ['terminal']);
   await view.click('查看最新 Release ↗'); assert.equal(view.calls.at(-1)[1], 'https://github.com/bmad-code-org/BMAD-METHOD/releases/latest');
-  await view.click('版本依據 ↗'); assert.match(view.calls.at(-1)[1], /\/tag\/v7\.2\.0$/);
+  await view.click('版本依據 ↗'); assert.equal(view.calls.at(-1)[1], bmadSource.releaseUrl);
   await view.render({ environment: bmadEnvironmentSnapshot('C:/another-project') });
   assert.equal(view.document.querySelector('.bmad-tool-checks'), null, 'checks from a previous project cannot appear as current evidence');
 });
@@ -210,7 +211,7 @@ test('unknown versions, blocked evidence and observation failures remain visible
   data.steps.find(step => step.id === 'build').artifacts[0].status = 'blocked';
   data.diagnostics = [{ code: 'conflict', message: '兩個正式來源的狀態不同。', path: '_bmad-output/story.md' }];
   const view = await mount(t, { snapshot: data });
-  assert.match(view.document.querySelector('.bmad-version').textContent, /7\.3\.0.*7\.2\.0/);
+  assert.equal(view.document.querySelector('.bmad-version').textContent, '專案 ' + data.version + ' · 教學 ' + data.guidanceVersion);
   assert.match(view.document.querySelector('.bmad-environment-notice').textContent, /尚未經本頁驗證/);
   assert.match(view.document.querySelector('.bmad-observation').textContent, /更新失敗/);
   assert.match(view.document.querySelector('.bmad-artifact').textContent, /受阻/);

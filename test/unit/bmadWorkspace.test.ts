@@ -13,7 +13,6 @@ const configuredRoots = new Map<string, string>();
 const opened: string[] = [], shown: string[] = [], copied: string[] = [], terminals: any[] = [];
 const fixtureExecutable = { file: 'fixture-codex', version: '0.169.0' };
 const watches: Array<{ base: string; pattern: string }> = [];
-let _terminalAvailable = true;
 const vscode = {
   Uri: { file: uri, joinPath: (base: ReturnType<typeof uri>, ...parts: string[]) => uri(path.join(base.fsPath, ...parts)) },
   RelativePattern: class { constructor(public baseUri: ReturnType<typeof uri>, public pattern: string) {} },
@@ -70,7 +69,7 @@ async function fixture(t: test.TestContext) {
       await write(target, `.agents/skills/${skill}/SKILL.md`, `---\nname: ${skill}\n---\n`);
     }
   }
-  configuredRoots.clear(); opened.length = 0; shown.length = 0; copied.length = 0; terminals.length = 0; watches.length = 0; _terminalAvailable = true;
+  configuredRoots.clear(); opened.length = 0; shown.length = 0; copied.length = 0; terminals.length = 0; watches.length = 0;
   vscode.workspace.isTrusted = true;
   vscode.workspace.workspaceFolders = [{ uri: uri(root), name: '專案' }];
   let features = ['bmad-workflow']; let runtimeReason: string | undefined; let runtimeChecks = 0, kitChecks = 0;
