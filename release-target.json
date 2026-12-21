@@ -1,21 +1,28 @@
 {
-  "schema": "gitlab-workspace/release-target/v1",
-  "version": "0.64.1",
-  "ci": { "cell": "windows-current", "runner": "windows-2025", "imageOs": "win25-vs2026" },
-  "desktop": { "release": "26H2", "build": "26300.10251" },
-  "vscode": "1.151.0",
-  "python": "3.14.7",
+  "ci": {
+    "cell": "windows-current",
+    "imageOs": "win25-vs2026",
+    "runner": "windows-2025"
+  },
+  "codex": "0.178.0",
+  "desktop": {
+    "build": "26300.10251",
+    "release": "26H2"
+  },
   "gitlab": {
-    "version": "19.6.3",
     "image": "gitlab/gitlab-ce@sha256:e77539eb7fdda954ae9abee29c893656b3e9978e123765bab4c409e742a1bc1e",
-    "url": "http://127.0.0.1:8930"
+    "url": "http://127.0.0.1:8930",
+    "version": "19.6.3"
   },
-  "workflowKit": {
-    "version": "3.0.0",
-    "descriptorSha256": "6fa475e9aa9d2467c941dc22ab7656d986d6925cc998339c84459fa88c7cafac"
-  },
+  "nvda": "2026.3.2",
   "powerShell": "7.7.1",
   "powerShellSha256": "8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48",
-  "codex": "0.178.0",
-  "nvda": "2026.3.2"
+  "python": "3.14.7",
+  "schema": "gitlab-workspace/release-target/v1",
+  "version": "0.64.1",
+  "vscode": "1.151.0",
+  "workflowKit": {
+    "descriptorSha256": "3f571b6e6875ab92db17d50ef18c4931eae107b87ff90e422798d4137841dd7b",
+    "version": "3.0.1"
+  }
 }
