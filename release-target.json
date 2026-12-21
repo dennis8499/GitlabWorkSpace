@@ -4,9 +4,9 @@
     "imageOs": "win25-vs2026",
     "runner": "windows-2025"
   },
-  "codex": "0.178.0",
+  "codex": "0.179.0",
   "desktop": {
-    "build": "26300.10251",
+    "build": "26300.10253",
     "release": "26H2"
   },
   "gitlab": {
@@ -20,7 +20,7 @@
   "python": "3.14.7",
   "schema": "gitlab-workspace/release-target/v1",
   "version": "0.64.1",
-  "vscode": "1.151.0",
+  "vscode": "1.151.1",
   "workflowKit": {
     "descriptorSha256": "3f571b6e6875ab92db17d50ef18c4931eae107b87ff90e422798d4137841dd7b",
     "version": "3.0.1"
