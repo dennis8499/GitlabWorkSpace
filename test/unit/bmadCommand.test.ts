@@ -12,8 +12,8 @@ function fixture(): BmadWorkflowSnapshot {
   const outputRoot = path.join(root, 'work output');
   const ticketScope = path.join(outputRoot, 'epic-orders');
   const inventory = path.join(ticketScope, 'tickets', 'tickets.toml');
-  return { root, outputRoot, activeInitiative: 'epic-orders', revision: 'one', version: '7.2.0',
-    guidanceVersion: '7.2.0', compatibility: 'verified',
+  return { root, outputRoot, activeInitiative: 'epic-orders', revision: 'one', version: '7.2.1',
+    guidanceVersion: '7.2.1', compatibility: 'verified',
     installation: { state: 'ready', reason: '' }, codex: { state: 'ready', skills: ['bmad-build', 'bmad'], reason: '' },
     observation: { state: 'watching' }, catalogSource: 'installed', nodes: [node], phases: [], edges: [],
     steps: [{ id: node.id, status: 'draft', summary: '', artifacts: [{ id: 'work', path: path.join(outputRoot, 'plan-task.md'),

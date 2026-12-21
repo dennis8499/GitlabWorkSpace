@@ -36,7 +36,7 @@ suite('BMAD dynamic artifact progress', () => {
     let controller: BmadWorkflowController | undefined;
     const modules = [['core-tools', 'BMad Core Tools'], ['method', 'BMad Method']];
     const nodes = parseBmadCatalog(catalog);
-    const moduleRecord = (code: string, module: string) => `[bmod]\ncode = "${code}"\nversion = "7.2.0"\nskills = ${JSON.stringify(nodes.filter(node => node.module === module).map(node => node.skill))}\n`;
+    const moduleRecord = (code: string, module: string) => `[bmod]\ncode = "${code}"\nversion = "7.2.1"\nskills = ${JSON.stringify(nodes.filter(node => node.module === module).map(node => node.skill))}\n`;
     async function fixture(name: string, outputFolder = '_bmad-output'): Promise<string> {
       const directory = path.join(temporary, name);
       await mkdir(path.join(directory, '_bmad'), { recursive: true });

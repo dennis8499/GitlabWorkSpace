@@ -3,11 +3,11 @@ import test from 'node:test';
 import { resolveSkillsContext } from '../../src/workspace/skillsContext';
 import type { InstalledWorkflowKitState } from '../../src/workspace/workspaceProtocol';
 import { bmadKitTaskIssue } from '../../src/workspace/bmadKit';
-import { workflowKitCapabilityAvailable } from '../../src/workspace/workflowKitCompatibility';
+import { workflowKitCapabilityAvailable, workflowKitReleaseCompatible } from '../../src/workspace/workflowKitCompatibility';
 
 test('compatible installations remain usable across independent versions and available updates', () => {
   const match = { status: 'matched' as const, root: '/project', profile: 'repository' as const, repositories: [{ name: 'project', path: '/project', matched: false }] };
-  for (const version of ['0.32.0', '1.0.0', '1.1.0']) {
+  for (const version of ['0.32.0', '1.0.0', '1.1.0', '3.0.0']) {
     const installed: InstalledWorkflowKitState = { status: 'update-available', version, profile: 'repository', workspaceContract: 2, installerApi: 1, capabilities: ['query'] };
     assert.deepEqual(resolveSkillsContext({ match, installed, revision: 'fixture' }).availableFeatures, ['query']);
     for (const incompatible of [{ ...installed, workspaceContract: 3 }, { ...installed, profile: 'group' as const }, { ...installed, status: 'error' as const },
@@ -17,6 +17,10 @@ test('compatible installations remain usable across independent versions and ava
     const unsupported = resolveSkillsContext({ match, installed: { ...installed, workspaceContract: 3 }, revision: 'fixture' });
     assert.match(unsupported.reason!, /整合介面尚未受此工作台支援/);
   }
+});
+
+test('WorkflowKit 3.0.0 release contract is supported', () => {
+  assert.equal(workflowKitReleaseCompatible({ workspaceContract: 2, installerApi: 1 }), true);
 });
 
 test('capability checks stay scoped and BMAD uses the shared verifier', () => {

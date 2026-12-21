@@ -23,7 +23,7 @@ async function fixture(t: test.TestContext) {
   await store.capture({ sourceRoot: group, taskId: 'another-task', outputRoot: unrelated });
   const sourceRoot = path.join(capture.root, '_bmad-output'), specFile = path.join(sourceRoot, ticketFolder, planName),
     inventory = path.join(sourceRoot, ticketFolder, 'tickets.toml'), ticketScope = path.join(sourceRoot, 'epic-orders');
-  const snapshot: BmadWorkflowSnapshot = { root: group, revision: 'fixed', version: '7.2.0', guidanceVersion: '7.2.0', compatibility: 'verified',
+  const snapshot: BmadWorkflowSnapshot = { root: group, revision: 'fixed', version: '7.2.1', guidanceVersion: '7.2.1', compatibility: 'verified',
     installation: { state: 'ready', reason: '' }, codex: { state: 'ready', reason: '', skills: ['bmad-build'] }, observation: { state: 'watching' },
     catalogSource: 'installed', nodes: [], phases: [], edges: [], steps: [{ id: 'build', status: 'draft', summary: '', artifacts: [{ id: 'spec', path: specFile,
       relativePath: 'epic-orders/tickets/story-pay-plan.md', fingerprint: hash(specification), status: 'draft', reason: '' }] }],

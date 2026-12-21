@@ -1,4 +1,4 @@
-"""Verify the pinned 1.5.0 release without a WorkflowKit or CommitReviewer checkout."""
+"""Verify v3 safely refuses the retired WorkflowKit 1.5.0 installation."""
 import io
 import json
 import os
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class CommitReviewerReleaseTests(unittest.TestCase):
-    def test_profiles_install_the_exact_native_payload_and_status_remains_read_only(self):
+    def test_profiles_refuse_legacy_upgrade_and_preserve_the_installed_payload(self):
         with tempfile.TemporaryDirectory(prefix='glw-commit-release-') as directory:
             base = Path(directory)
             fixture = base / 'assets'
@@ -49,11 +49,9 @@ class CommitReviewerReleaseTests(unittest.TestCase):
                         'status', str(target), '--expected-version', '1.5.0'], env=env, capture_output=True, text=True, encoding='utf-8')
                     self.assertEqual(0, status.returncode, status.stderr)
                     state = json.loads(status.stdout)
-                    self.assertIn(state['status'], ('installed', 'update-available'), state)
-                    self.assertEqual('verified', state['integrity'], state)
-                    self.assertEqual('1.5.0', state['version'])
-                    self.assertNotIn('syntax-context', state['capabilities'])
-                    self.assertTrue({'commit-draft', 'mr-precheck'} <= set(state['capabilities']))
+                    self.assertEqual('error', state['status'], state)
+                    self.assertEqual('unknown-package-identity', state['errorCode'], state)
+                    self.assertIn('3.0.0', state['message'], state)
                     self.assertEqual(before, marker.read_bytes())
                     (repo / 'feature.txt').write_text('new staged content\n', encoding='utf-8')
                     git('add', 'feature.txt')

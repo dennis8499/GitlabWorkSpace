@@ -17,7 +17,7 @@ const INITIATIVE = 'initiative-checkout';
 const EPIC = 'epic-pricing';
 const EPIC_TICKETS = `${OUTPUT}/${INITIATIVE}/tickets/${EPIC}/tickets`;
 const fixtureConfig = (output = OUTPUT, active = '') => `[core]\noutput_folder = ${JSON.stringify(output)}\nactive_initiative = ${JSON.stringify(active)}\n`;
-const record = (code: string, version = '7.2.0') => {
+const record = (code: string, version = '7.2.1') => {
   const module = code === 'method' ? 'BMad Method' : 'BMad Core Tools';
   const skills = parseBmadCatalog(CATALOG).filter(node => node.module === module).map(node => node.skill);
   return `[bmod]\ncode = "${code}"\nversion = "${version}"\nskills = ${JSON.stringify(skills)}\n`;
@@ -78,8 +78,8 @@ test('native Codex module records, runtime and skill metadata establish a verifi
     await write(root, '.agents/skills/bmad-build/bmod.toml', '[skill]\nrecommended_skills = ["bmad", { skill = "bmad-agent-po" }]\n' +
       '[skill.help]\nphase = "implement"\nwhen = "Observed native help"\nafter = ["bmad-code-review"]\n');
     const snapshot = await read(root);
-    assert.equal(snapshot.version, '7.2.0');
-    assert.equal(snapshot.guidanceVersion, '7.2.0');
+    assert.equal(snapshot.version, '7.2.1');
+    assert.equal(snapshot.guidanceVersion, '7.2.1');
     assert.equal(snapshot.compatibility, 'verified');
     assert.equal(snapshot.installation.state, 'ready');
     assert.equal(snapshot.codex.state, 'ready');

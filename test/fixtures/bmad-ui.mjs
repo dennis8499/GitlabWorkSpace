@@ -21,7 +21,7 @@ export function bmadUiSnapshot(root = 'C:/專案/服務 A') {
   const storyPath = `${ticketScope}/tickets/story-checkout-plan.md`;
   const inventoryPath = `${ticketScope}/tickets/tickets.toml`;
   const storyId = `${inventoryPath}#1`;
-  return { root, outputRoot, activeInitiative, revision: `${root}:revision-1`, version: '7.2.0', guidanceVersion: '7.2.0', compatibility: 'verified',
+  return { root, outputRoot, activeInitiative, revision: `${root}:revision-1`, version: '7.2.1', guidanceVersion: '7.2.1', compatibility: 'verified',
     installation: { state: 'ready', reason: '已偵測專案原生 BMAD 安裝。' },
     codex: { state: 'ready', skills: [...new Set(nodes.map(item => item.skill))], reason: '已偵測專案 Codex Skills。' },
     observation: { state: 'watching', lastSuccessfulAt: '2026-10-18T09:00:00Z' }, observedAt: '2026-10-18T09:00:00Z',

@@ -7,7 +7,7 @@ import { BmadWorkflowController } from '../../src/workspace/bmadWorkflowControll
 import type { BmadWorkflowSnapshot } from '../../src/workspace/bmadProtocol';
 
 function snapshot(root = '/project', revision = 'one'): BmadWorkflowSnapshot {
-  return { root, revision, version: '7.2.0', guidanceVersion: '7.2.0', compatibility: 'verified',
+  return { root, revision, version: '7.2.1', guidanceVersion: '7.2.1', compatibility: 'verified',
     codex: { state: 'ready', skills: ['bmad', 'bmad-agent-analyst'], reason: 'Ready' }, observation: { state: 'paused' }, installation: { state: 'ready', reason: 'Ready' }, catalogSource: 'installed',
     nodes: [{ id: 'brief', module: 'BMad Method', skill: 'bmad-agent-analyst', displayName: 'Brief', menuCode: 'CB', description: '',
       action: '', args: '-A', phase: 'plan', required: false, precededBy: [], followedBy: [], outputLocation: '', outputs: [] }],

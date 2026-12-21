@@ -1,5 +1,5 @@
 /** Versioned guidance; installation is managed by WorkflowKit. */
-export const BMAD_GUIDANCE_VERSION = '7.2.0';
+export const BMAD_GUIDANCE_VERSION = '7.2.1';
 export const BMAD_CODEX_COMMAND = 'codex';
 
 const source = 'https://docs.bmad-method.org';
@@ -8,7 +8,7 @@ export const BMAD_DOCUMENTATION_LINKS = [
   { id: 'existing', title: '在既有程式庫開始', url: `${source}/existing-codebases/start-in-an-existing-codebase/` },
   { id: 'skills', title: 'Skills 與代理參考', url: `${source}/reference/skills-and-agents/` },
   { id: 'build', title: '使用 Build 完成變更', url: `${source}/build/build-a-change/` },
-  { id: 'release', title: '7.2.0 Release', url: 'https://github.com/bmad-code-org/BMAD-METHOD/releases/tag/v7.2.0' },
+  { id: 'release', title: '7.2.1 Release', url: 'https://github.com/bmad-code-org/BMAD-METHOD/releases/tag/v7.2.1' },
   { id: 'latest', title: '查看最新 Release', url: 'https://github.com/bmad-code-org/BMAD-METHOD/releases/latest' },
   { id: 'uv', title: '安裝 uv', url: 'https://docs.astral.sh/uv/getting-started/installation/' }
 ] as const;

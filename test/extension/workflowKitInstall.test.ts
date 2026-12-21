@@ -186,8 +186,8 @@ suite('Pinned WorkflowKit installation', () => {
         const catalog = await readFile(path.join(extensionRoot, 'resources/bmad/bmad-help.csv'), 'utf8');
         const readBmad = () => readBmadWorkflow({ root, bundledCatalog: catalog });
         const bmad = await readBmad();
-        assert.equal(host.workflowKit.snapshot.state.upstreamVersions['bmad-method'], '7.2.0');
-        assert.equal(bmad.version, '7.2.0');
+        assert.equal(host.workflowKit.snapshot.state.upstreamVersions['bmad-method'], '7.2.1');
+        assert.equal(bmad.version, '7.2.1');
         assert.equal(bmad.installation.state, 'ready', JSON.stringify(bmad.diagnostics));
         assert.ok(bmad.codex.skills.includes('bmad'));
         assert.ok(bmad.codex.skills.includes('bmad-agent-po'));

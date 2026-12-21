@@ -8,7 +8,7 @@ import { buildBmadCommand } from '../../src/workspace/bmadCommand';
 import type { BmadWorkflowSnapshot } from '../../src/workspace/bmadProtocol';
 
 function snapshot(): BmadWorkflowSnapshot {
-  return { root: path.resolve('bmad-entry-fixture'), revision: 'ready', version: '7.2.0', guidanceVersion: '7.2.0', compatibility: 'verified',
+  return { root: path.resolve('bmad-entry-fixture'), revision: 'ready', version: '7.2.1', guidanceVersion: '7.2.1', compatibility: 'verified',
     installation: { state: 'ready', reason: '' }, codex: { state: 'ready', skills: ['wk-goal', 'wk-plan', 'wk-build', 'wk-verify', 'wk-project',
       'bmad', 'bmad-agent-po', 'bmad-build', 'bmad-build-auto', 'bmad-review'], reason: '' }, observation: { state: 'watching' },
     catalogSource: 'installed', nodes: [], phases: [], edges: [], steps: [], stories: [], currentCandidates: [], recommendations: [], watchDirectories: [], diagnostics: [] };

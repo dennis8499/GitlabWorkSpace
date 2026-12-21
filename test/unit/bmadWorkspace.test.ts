@@ -59,8 +59,8 @@ async function fixture(t: test.TestContext) {
   await fs.mkdir(root); await fs.mkdir(second); await fs.mkdir(path.join(base, 'storage'));
   await write(extensionRoot, 'resources/bmad/bmad-help.csv', CATALOG);
   for (const target of [root, second]) {
-    await write(target, '.agents/skills/bmod-core-tools/bmod.toml', '[bmod]\ncode = "core-tools"\nversion = "7.2.0"\nskills = ["bmad"]\n');
-    await write(target, METHOD_RECORD, '[bmod]\ncode = "method"\nversion = "7.2.0"\nskills = ["bmad-agent-pm", "bmad-build"]\n');
+    await write(target, '.agents/skills/bmod-core-tools/bmod.toml', '[bmod]\ncode = "core-tools"\nversion = "7.2.1"\nskills = ["bmad"]\n');
+    await write(target, METHOD_RECORD, '[bmod]\ncode = "method"\nversion = "7.2.1"\nskills = ["bmad-agent-pm", "bmad-build"]\n');
     await write(target, '_bmad/config.toml', '[core]\noutput_folder = "_bmad-output"\n');
     for (const runtime of ['scripts/config_utils.py', 'scripts/resolve_config.py', 'scripts/render_skill.py',
       'method/scripts/tickets.py', 'method/scripts/spec_lint.py', 'method/scripts/frontmatter.py']) {

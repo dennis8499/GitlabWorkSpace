@@ -115,7 +115,7 @@ function write(relative, body) {
 }
 write('_bmad/config.toml', '[core]\\noutput_folder = "_bmad-output"\\nactive_initiative = "epic-parser"\\n');
 for (const [code, skill] of [['core-tools', 'bmad'], ['method', 'bmad-build']]) {
-  write('.agents/skills/bmod-' + code + '/bmod.toml', '[bmod]\\ncode = "' + code + '"\\nversion = "7.2.0"\\nskills = ["' + skill + '"]\\n');
+  write('.agents/skills/bmod-' + code + '/bmod.toml', '[bmod]\\ncode = "' + code + '"\\nversion = "7.2.1"\\nskills = ["' + skill + '"]\\n');
   write('.agents/skills/' + skill + '/SKILL.md', '# Fixture');
 }
 for (const name of [
@@ -130,7 +130,7 @@ Promise.all([local(filename).readBmadWorkflow({bundledCatalog}),
   local(filename).readBmadWorkflow({root:fixture, bundledCatalog})])
   .then(([catalog, parsed]) => {
     if (catalog.nodes.length !== 24) throw new Error('Packaged BMAD catalog is incomplete');
-    if (parsed.version !== '7.2.0' || parsed.installation.state !== 'ready' || parsed.compatibility !== 'verified' ||
+    if (parsed.version !== '7.2.1' || parsed.installation.state !== 'ready' || parsed.compatibility !== 'verified' ||
         parsed.stories[0]?.nativeStatus !== 'built' || parsed.observation.state === 'error') {
       throw new Error('Packaged lazy YAML/TOML parsers did not read the fixture');
     }

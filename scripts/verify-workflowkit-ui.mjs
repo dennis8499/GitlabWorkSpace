@@ -32,13 +32,13 @@ async function render(mode, width, setup, name) {
   });
   const project = 'C:/專案/服務 A';
   const snapshot = bmadWorkspaceSnapshot(project);
-  const installed = { status: 'installed', version: '1.14.0', profile: 'repository', integrity: 'verified', interfaceCompatibility: 'compatible',
+  const installed = { status: 'installed', version: '3.0.0', profile: 'repository', integrity: 'verified', interfaceCompatibility: 'compatible',
     workspaceContract: 2, installerApi: 1,
-    bmadMode: 'bundled', capabilities: ['query', 'visualize', 'bmad-workflow', 'bmad-entrypoints'], upstreamVersions: { 'bmad-method': '7.2.0' } };
+    bmadMode: 'bundled', capabilities: ['query', 'visualize', 'bmad-workflow', 'bmad-entrypoints'], upstreamVersions: { 'bmad-method': '7.2.1' } };
   snapshot.bmad.codex.skills.push('wk-goal');
   snapshot.workflowKit = installed; snapshot.workflowKitInstallTarget.state = installed;
   snapshot.workflowKitSource = 'github';
-  snapshot.workflowKitReleases = [{ id: 'fixture-1.14.0', version: '1.14.0', source: 'github', assetName: 'gitlab-workspace-kit-1.14.0.zip',
+  snapshot.workflowKitReleases = [{ id: 'fixture-3.0.0', version: '3.0.0', source: 'github', assetName: 'gitlab-workspace-kit-3.0.0.zip',
     format: 'zip', entryRoot: 'workflow-kit', available: true, skillCount: 36 }];
   snapshot.skillsContext.installed = installed; snapshot.skillsContext.availableFeatures = installed.capabilities;
   snapshot.activeMode = mode;

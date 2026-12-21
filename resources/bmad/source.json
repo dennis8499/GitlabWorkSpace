@@ -1,14 +1,14 @@
 {
   "schema": "gitlab-workspace-bmad-source/v1",
   "id": "bmad-method",
-  "version": "7.2.0",
+  "version": "7.2.1",
   "repository": "https://github.com/bmad-code-org/BMAD-METHOD",
-  "commit": "c978bf8542c3f13f734dc70356266d40514c3a94",
+  "commit": "5b9138e610fb5f9d16e302b4be3f5f031f440864",
   "license": "MIT",
-  "sourceUrl": "https://github.com/bmad-code-org/BMAD-METHOD/tree/c978bf8542c3f13f734dc70356266d40514c3a94",
+  "sourceUrl": "https://github.com/bmad-code-org/BMAD-METHOD/tree/5b9138e610fb5f9d16e302b4be3f5f031f440864",
   "sourceKind": "official-module-help",
-  "releaseUrl": "https://github.com/bmad-code-org/BMAD-METHOD/releases/tag/v7.2.0",
-  "documentationUrl": "https://github.com/bmad-code-org/BMAD-METHOD/blob/v7.2.0/docs/start/install-bmad.md",
+  "releaseUrl": "https://github.com/bmad-code-org/BMAD-METHOD/releases/tag/v7.2.1",
+  "documentationUrl": "https://github.com/bmad-code-org/BMAD-METHOD/blob/v7.2.1/docs/start/install-bmad.md",
   "catalogSha256": "777aec0409c7cf8776926fb1e5908dd440478d36bda1410c2267a58455c2452b",
-  "verifiedAt": "2026-12-07"
+  "verifiedAt": "2026-12-21"
 }

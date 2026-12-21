@@ -1,9 +1,9 @@
 import type { BmadCommandRequest, BmadWorkflowSnapshot } from './bmadProtocol';
 
-/** Generated mirror of WorkflowKit's common/bmad-entrypoints.json; parity is tested. */
+/** Generated mirror of WorkflowKit's common/references/bmad-entrypoints.json; parity is tested. */
 export const BMAD_ENTRY_REGISTRY = {
   "schema": "workflowkit-bmad-entrypoints/v1",
-  "bmadVersion": "7.2.0",
+  "bmadVersion": "7.2.1",
   "entries": [
     {
       "id": "goal",
