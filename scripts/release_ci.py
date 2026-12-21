@@ -159,7 +159,7 @@ def asset_names(repository, version):
     return [f"gitlab-workspace-{version}.vsix", "SHA256SUMS"]
 
 
-def validate_checksums(files):
+def _validate_checksums(files, digests=None):
     for name, data in files.items():
         if name != "SHA256SUMS" and not name.endswith(".sha256"):
             continue
@@ -171,7 +171,13 @@ def validate_checksums(files):
         expected = set(files) - {name} if name == "SHA256SUMS" else {name.removesuffix(".sha256")}
         require(set(rows) == expected, "Checksum file inventory differs")
         for filename, expected_digest in rows.items():
-            require(filename in files and digest(files[filename]) == expected_digest, "Checksum differs: " + filename)
+            require(filename in files, "Checksum differs: " + filename)
+            actual = (digests.get(filename) if digests is not None else digest(files[filename]))
+            require(actual == expected_digest, "Checksum differs: " + filename)
+
+
+def validate_checksums(files):
+    _validate_checksums(files)
 
 
 def record(root, repository, cell, directory):
@@ -315,6 +321,7 @@ def unpack_artifact(raw):
 def verify_artifacts(api, run, source, jobs, *, fallback=False):
     artifacts = api.pages(f"actions/runs/{run['id']}/artifacts", "artifacts")
     canonical = {}
+    canonical_digests = {}
     for cell, job in jobs.items():
         attempt = int(job.get("run_attempt", 1))
         name = f"release-ci-{source['sha']}-{cell}-{attempt}"
@@ -339,12 +346,16 @@ def verify_artifacts(api, run, source, jobs, *, fallback=False):
         require(timestamp(run["created_at"]) - dt.timedelta(minutes=5) <= timestamp(proof["created_at"]) <= utcnow() + dt.timedelta(minutes=5), "Invalid proof timestamp")
         expected = asset_names(source["repository"], source["version"]) if cell == source["canonical"] else []
         require(set(files) == set(expected) == set(proof["files"]), "Artifact file inventory differs")
+        file_digests = {}
         for filename, data in files.items():
-            require(proof["files"][filename] == {"sha256": digest(data), "bytes": len(data)}, "Release asset digest differs: " + filename)
+            file_digest = digest(data)
+            file_digests[filename] = file_digest
+            require(proof["files"][filename] == {"sha256": file_digest, "bytes": len(data)}, "Release asset digest differs: " + filename)
         if cell == source["canonical"]:
             canonical = files
+            canonical_digests = file_digests
     require(canonical, "No canonical assets")
-    validate_checksums(canonical)
+    _validate_checksums(canonical, canonical_digests)
     return canonical
 
 
@@ -401,11 +412,11 @@ DESKTOP_CHECKS = frozenset({
 })
 
 
-def verify_desktop_proof(source, proof, vsix, run_id):
+def _verify_desktop_proof(source, proof, run_id, *, vsix_digest):
     target = source["release_target"]
     require(isinstance(proof, dict) and proof.get("schema") == "gitlab-workspace/desktop-proof/v1",
             "Desktop verification proof missing or invalid")
-    require(proof.get("sha") == source["sha"] and proof.get("vsixSha256") == digest(vsix) and
+    require(proof.get("sha") == source["sha"] and proof.get("vsixSha256") == vsix_digest and
             str(proof.get("ciRunId")) == str(run_id), "Desktop verification tested a different commit, VSIX or CI run")
     versions = {name: target[name] for name in ("desktop", "vscode", "python", "powerShell", "codex", "nvda")}
     versions.update(gitlab=target["gitlab"]["version"], gitlabImage=target["gitlab"]["image"],
@@ -432,11 +443,17 @@ def verify_desktop_proof(source, proof, vsix, run_id):
                 "Codex terminal cold/warm readiness gate failed")
 
 
+def verify_desktop_proof(source, proof, vsix, run_id):
+    _verify_desktop_proof(source, proof, run_id, vsix_digest=digest(vsix))
+
+
 def publish_assets(api, tag, source, files, *, proof_run_id=None, desktop_proof=None):
+    asset_digests = {name: digest(data) for name, data in files.items()}
     if source.get("release_target"):
-        vsix = files[f"gitlab-workspace-{source['version']}.vsix"]
-        verify_desktop_proof(source, desktop_proof, vsix, proof_run_id)
-    validate_checksums(files)
+        vsix_name = f"gitlab-workspace-{source['version']}.vsix"
+        vsix = files[vsix_name]
+        _verify_desktop_proof(source, desktop_proof, proof_run_id, vsix_digest=asset_digests[vsix_name])
+    _validate_checksums(files, asset_digests)
     validate_tag_target(api, tag, source)
     path = "releases/tags/" + urllib.parse.quote(tag, safe="")
     release = api.request(path)
@@ -450,7 +467,7 @@ def publish_assets(api, tag, source, files, *, proof_run_id=None, desktop_proof=
                         f"- Complete configured CI matrix: [run {proof_run_id}]({ci_url})\n"
                         "- Published bytes match the validated canonical artifacts.\n\n"
                         "| Asset | SHA-256 | Bytes |\n| --- | --- | ---: |\n" +
-                        "".join(f"| `{name}` | `{digest(data)}` | {len(data)} |\n" for name, data in sorted(files.items())))
+                        "".join(f"| `{name}` | `{asset_digests[name]}` | {len(data)} |\n" for name, data in sorted(files.items())))
         release = api.request("releases", "POST", {"tag_name": tag, "target_commitish": source["sha"],
                               "name": tag, "body": notes["body"] + verification, "draft": True, "prerelease": expected_prerelease})
     require(bool(release.get("prerelease")) == expected_prerelease, "Existing release prerelease status conflicts with version")
@@ -475,7 +492,7 @@ def publish_assets(api, tag, source, files, *, proof_run_id=None, desktop_proof=
         data = api.request(f"releases/assets/{asset['id']}", raw=True)
         require(data == files[asset["name"]], "Public asset download differs: " + asset["name"])
     return {"tag": tag, "sha": source["sha"], "url": release["html_url"], "ci_run_id": proof_run_id,
-            "assets": {name: {"sha256": digest(data), "bytes": len(data)} for name, data in files.items()}}
+            "assets": {name: {"sha256": asset_digests[name], "bytes": len(data)} for name, data in files.items()}}
 
 
 def main(argv=None):
