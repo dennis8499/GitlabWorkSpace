@@ -555,5 +555,5 @@
     "vscode:prepublish": "node scripts/run-validation.mjs prepublish",
     "watch": "tsc -watch -p ."
   },
-  "version": "0.64.1"
+  "version": "0.64.2"
 }
