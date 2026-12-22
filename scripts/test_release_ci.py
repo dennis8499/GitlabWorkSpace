@@ -439,11 +439,11 @@ class DesktopProofTests(unittest.TestCase):
         target = json.loads((Path(__file__).resolve().parents[1] / "release-target.json").read_text(encoding="utf-8"))
         source = {"sha": "a" * 40, "release_target": target}
         artifact = b"fixture-vsix"
-        versions = {name: target[name] for name in ("desktop", "vscode", "python", "powerShell", "codex", "nvda")}
+        versions = {name: target[name] for name in ("desktop", "vscode", "python", "powerShell", "codex")}
         versions.update(gitlab=target["gitlab"]["version"], gitlabImage=target["gitlab"]["image"],
                         workflowKit=target["workflowKit"])
         proof = {
-            "schema": "gitlab-workspace/desktop-proof/v1", "sha": source["sha"], "ciRunId": 10,
+            "schema": "gitlab-workspace/desktop-proof/v2", "sha": source["sha"], "ciRunId": 10,
             "vsixSha256": ci.digest(artifact), "versions": versions,
             "checks": {check: {"status": "PASS", "evidenceSha256": "b" * 64} for check in ci.DESKTOP_CHECKS},
             "local20": {"repositories": 20, "gitlabRequests": 0, "p95Ms": 100, "warmMs": 1_000},
@@ -455,7 +455,9 @@ class DesktopProofTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ci.ProofError):
                 ci.verify_desktop_proof(source, dict(proof, **{field: value}), artifact, "10")
         for fields in (
-            {"checks": {**proof["checks"], "keyboard-nvda": {"status": "SKIPPED", "evidenceSha256": "b" * 64}}},
+            {"schema": "gitlab-workspace/desktop-proof/v1"},
+            {"versions": dict(versions, nvda="2026.3.2")},
+            {"checks": {**proof["checks"], "keyboard": {"status": "SKIPPED", "evidenceSha256": "b" * 64}}},
             {"local20": dict(proof["local20"], gitlabRequests=1)},
             {"local20": dict(proof["local20"], p95Ms=100.01)},
             {"terminal": {"coldMs": [1] * 4, "warmMs": [1] * 5}},

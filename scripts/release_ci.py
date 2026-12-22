@@ -408,17 +408,17 @@ def validate_tag_target(api, tag, source):
 DESKTOP_CHECKS = frozenset({
     "workspace-trust", "editor-drafts-restart", "editor-drafts-conflict", "gitlab-live-writes",
     "uncertain-write-reconciliation", "overlapping-group-boards", "native-mr-diff", "native-push-approval",
-    "native-worker-2000", "workflowkit-github-online-offline", "workflowkit-gitea-online-offline", "keyboard-nvda",
+    "native-worker-2000", "workflowkit-github-online-offline", "workflowkit-gitea-online-offline", "keyboard",
 })
 
 
 def _verify_desktop_proof(source, proof, run_id, *, vsix_digest):
     target = source["release_target"]
-    require(isinstance(proof, dict) and proof.get("schema") == "gitlab-workspace/desktop-proof/v1",
+    require(isinstance(proof, dict) and proof.get("schema") == "gitlab-workspace/desktop-proof/v2",
             "Desktop verification proof missing or invalid")
     require(proof.get("sha") == source["sha"] and proof.get("vsixSha256") == vsix_digest and
             str(proof.get("ciRunId")) == str(run_id), "Desktop verification tested a different commit, VSIX or CI run")
-    versions = {name: target[name] for name in ("desktop", "vscode", "python", "powerShell", "codex", "nvda")}
+    versions = {name: target[name] for name in ("desktop", "vscode", "python", "powerShell", "codex")}
     versions.update(gitlab=target["gitlab"]["version"], gitlabImage=target["gitlab"]["image"],
                     workflowKit=target["workflowKit"])
     require(proof.get("versions") == versions, "Desktop verification versions differ from release target")
