@@ -63,7 +63,9 @@ const instrumentation = String.raw`(() => {
     if (action === 'markdown') {
       await wait(() => document.querySelector('#security-markdown-probe'));
       const node = document.querySelector('#security-markdown-probe');
-      return { ...result, text: node.textContent, styleAttribute: node.hasAttribute('style'), handler: node.hasAttribute('onmouseover'), styleTags: document.querySelectorAll('.markdown style').length };
+      return { ...result, text: node.textContent, styleAttribute: node.hasAttribute('style'), handler: node.hasAttribute('onmouseover'),
+        styleTags: document.querySelectorAll('.markdown style').length,
+        externalImages: document.querySelectorAll('.description img[data-security-external], .description source[data-security-external]').length };
     }
     if (action === 'attachment' || action === 'attachmentClick') {
       await wait(() => document.querySelector('.description a[data-browser-attachment]'));
@@ -146,7 +148,7 @@ suite('Production Webview CSP without GitLab credentials', function () {
           options: { members: [], labels: [], milestones: [], templates: [], warnings: [] }, discussions: [], links: [], mergeRequests: [],
           reactions: [], noteReactions: {}, todos: [], tasks: [], timelogs: [], startDate: null, warnings: [] } } });
       if (request.type === 'issueRequest' && request.request.type === 'preview') void post({ type: 'issueResponse', revision: 1,
-        response: { type: 'reply', requestId: request.request.requestId, result: { html: '<style>body{position:fixed}</style><span id="security-markdown-probe" style="position:fixed" onmouseover="alert(1)">safe Markdown</span><img src="' + attachmentUrl + '" alt="private image">' } } });
+        response: { type: 'reply', requestId: request.request.requestId, result: { html: '<style>body{position:fixed}</style><span id="security-markdown-probe" style="position:fixed" onmouseover="alert(1)">safe Markdown</span><img src="https://tracker.invalid/pixel.gif" data-security-external="https" alt="external tracker"><img src="http://tracker.invalid/pixel.gif" data-security-external="http" alt="external tracker"><img srcset="https://tracker.invalid/1x.gif 1x, https://tracker.invalid/2x.gif 2x" data-security-external="srcset" alt="external tracker"><picture><source srcset="https://tracker.invalid/picture.gif 1x" data-security-external="picture"><img src="" alt="external tracker"></picture><img src="' + attachmentUrl + '" alt="private image">' } } });
       if (request.type === 'issueRequest' && request.request.type === 'image') {
         imageReads++;
         void post({ type: 'issueResponse', revision: 1, response: { type: 'reply', requestId: request.request.requestId,
@@ -194,6 +196,7 @@ suite('Production Webview CSP without GitLab credentials', function () {
       await post({ type: 'issueNavigation', navigation: { mode: 'detail', projectId: 1, issueIid: 1, revision: 1 } });
       const markdown = await inspect('markdown'); assert.equal(markdown.text, 'safe Markdown');
       assert.equal(markdown.styleAttribute, false); assert.equal(markdown.handler, false); assert.equal(markdown.styleTags, 0);
+      assert.equal(markdown.externalImages, 0);
       // Chromium can report rejected styles while DOMPurify parses hostile input
       // in an inert document. None survive sanitization or change the live UI.
       assert.ok(markdown.violations.every((value: string) => value.startsWith('style-src')));

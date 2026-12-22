@@ -66,15 +66,28 @@ function Markdown({ html, baseUrl, images, onImage, onLink }: { html: string; ba
   const prepared = useMemo(() => {
     const template = document.createElement('template');
     const pendingImages: string[] = [];
+    const baseOrigin = new URL(baseUrl).origin;
     template.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style'], FORBID_ATTR: ['style'] });
-    for (const element of template.content.querySelectorAll('a[href], img[src]')) {
+    for (const element of template.content.querySelectorAll('a[href], img[src], img[srcset], picture source[srcset]')) {
+    if (element.tagName === 'SOURCE') { element.remove(); continue; }
+    if (element.tagName === 'IMG' && element.hasAttribute('srcset')) {
+      element.removeAttribute('srcset');
+      if (!element.hasAttribute('src')) { element.remove(); continue; }
+    }
     const attribute = element.tagName === 'A' ? 'href' : 'src';
     const value = element.getAttribute(attribute);
-    if (!value) continue;
+    if (!value) {
+      if (element.tagName === 'IMG') element.remove();
+      continue;
+    }
     try {
       const resolved = new URL(value, baseUrl);
-      if (resolved.protocol !== 'https:' && resolved.origin !== new URL(baseUrl).origin) element.removeAttribute(attribute);
-      else if (element.tagName === 'IMG' && resolved.origin === new URL(baseUrl).origin && resolved.pathname.includes('/uploads/')) {
+      if (element.tagName === 'IMG' && (resolved.origin !== baseOrigin || !resolved.pathname.includes('/uploads/'))) {
+        element.remove();
+        continue;
+      }
+      if (resolved.protocol !== 'https:' && resolved.origin !== baseOrigin) element.removeAttribute(attribute);
+      else if (element.tagName === 'IMG') {
         const image = images[resolved.href];
         if (image?.status === 'ready') element.setAttribute('src', image.dataUrl);
         else if (image?.status === 'browserRequired') {

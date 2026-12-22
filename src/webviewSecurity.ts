@@ -6,7 +6,7 @@ export type WebviewSurface = 'dashboard' | 'sidebar';
 export function createWebviewCsp(source: string, nonce: string, surface: WebviewSurface): string {
   return ["default-src 'none'", `style-src ${source}`, "style-src-attr 'none'",
     `script-src 'nonce-${nonce}' ${source}`, `font-src ${source}`,
-    ...(surface === 'dashboard' ? [`img-src ${source} data: https:`, `worker-src ${source} blob:`] : [])].join('; ') + ';';
+    ...(surface === 'dashboard' ? [`img-src ${source} data:`, `worker-src ${source} blob:`] : [])].join('; ') + ';';
 }
 
 const attribute = (value: string): string => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');

@@ -18,6 +18,10 @@ test('both production surfaces prohibit inline styles and nonce every entry scri
     assert.equal(csp.includes('worker-src'), surface === 'dashboard');
     assert.equal(csp.includes("'wasm-unsafe-eval'"), false);
     assert.equal(csp.includes('connect-src'), false);
-    if (surface === 'dashboard') assert.match(csp, /worker-src https:\/\/resources.test blob:/);
+    if (surface === 'dashboard') {
+      assert.equal(csp.split('; ').find(directive => directive.startsWith('img-src ')),
+        'img-src https://resources.test data:');
+      assert.match(csp, /worker-src https:\/\/resources.test blob:/);
+    }
   }
 });
