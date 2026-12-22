@@ -4,7 +4,7 @@
 
 ## 工作流程包相容性
 
-0.64.1 將 WorkflowKit 3.0.1 設為目前整合基準，並同步 BMAD 7.2.1 的教學目錄與入口。工作台仍依套件介面及能力啟用 WorkflowKit 功能。詳見[版本說明](docs/releases/v0.64.1.md)及[安裝與審查操作](docs/user-guide.md#skillswiki-與審查)。
+0.64.1 將 WorkflowKit 3.0.2 設為目前整合基準，並同步 BMAD 7.2.1 的教學目錄與入口。工作台仍依套件介面及能力啟用 WorkflowKit 功能。詳見[版本說明](docs/releases/v0.64.1.md)及[安裝與審查操作](docs/user-guide.md#skillswiki-與審查)。
 
 ## 快速開始
 

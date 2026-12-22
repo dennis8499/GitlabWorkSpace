@@ -127,7 +127,7 @@ MR 詳情的 **複製 MergeReviewer 提示詞** 與 **複製 ReleaseReviewer 提
 
 先在原生 Settings 的 `gitlabWorkspace.projectRoot` 確認共用專案根目錄，再開啟 **BMAD 開發流程**。頁首顯示實際安裝版本、Codex Skills、監看狀態與最後更新時間。按 **重新偵測** 重新核對本機環境。教學依 [BMAD v7.2.1](https://github.com/bmad-code-org/BMAD-METHOD/releases/tag/v7.2.1)，其他 v7 版本標示相容性未驗證。
 
-**開始使用** 顯示 Codex CLI 與 uv 的檢查結果。工作台以 WorkflowKit 3.0.1 提供的 BMAD 7.2.1 為支援基準。使用 BMAD 前請準備 [uv](https://docs.astral.sh/uv/getting-started/installation/)。隨附技能透過安裝根目錄的 `.agents/gitlab-workspace-kit/run.py` 執行，暫存檔與 uv 快取放在 `.gitlab-workspace/runtime/`。
+**開始使用** 顯示 Codex CLI 與 uv 的檢查結果。工作台以 WorkflowKit 3.0.2 提供的 BMAD 7.2.1 為支援基準。使用 BMAD 前請準備 [uv](https://docs.astral.sh/uv/getting-started/installation/)。隨附技能透過安裝根目錄的 `.agents/gitlab-workspace-kit/run.py` 執行，暫存檔與 uv 快取放在 `.gitlab-workspace/runtime/`。
 
 1. 開啟 WorkflowKit 設定，檢查並安裝或更新整合包。根目錄已有外部 BMAD 時會保留原安裝，畫面顯示管理模式。
 2. 在 **開始使用** 選擇入口並輸入需求，按 **複製 BMAD 提示詞**。
@@ -142,7 +142,7 @@ MR 詳情的 **複製 MergeReviewer 提示詞** 與 **複製 ReleaseReviewer 提
 
 ### 工作流程包安裝與更新
 
-在 **工具與環境** 管理獨立發行的 WorkflowKit。GitlabWorkSpace v0.64.1 的固定驗證基準為 WorkflowKit 3.0.1；預設使用 GitHub Release，公司內網可手動切換至 `01002903/WorkflowKit` Gitea 備援。按 **檢查最新正式版** 讀取所選來源的最新正式 Release，再按 **下載並安裝／更新**。套件與 Extension 各自編版；若最新 Release 的安裝介面或附件無法使用，畫面會顯示原因，不會自動改用舊版或另一來源。工作台功能則依實際契約與能力啟用。
+在 **工具與環境** 管理獨立發行的 WorkflowKit。GitlabWorkSpace v0.64.1 的固定驗證基準為 WorkflowKit 3.0.2；預設使用 GitHub Release，公司內網可手動切換至 `01002903/WorkflowKit` Gitea 備援。按 **檢查最新正式版** 讀取所選來源的最新正式 Release，再按 **下載並安裝／更新**。套件與 Extension 各自編版；若最新 Release 的安裝介面或附件無法使用，畫面會顯示原因，不會自動改用舊版或另一來源。工作台功能則依實際契約與能力啟用。
 
 在原生 Settings 的 `gitlabWorkspace.projectRoot` 選定共用專案根目錄；同視窗多個資料夾時，先選本次操作的專案資料夾。分析頁顯示相同根目錄，不另提供 Skills Repo 選擇器或 Group／Repo 模式開關。工作區或 remote 改變後，重新進入分析頁或手動更新以核對情境與安裝狀態。
 

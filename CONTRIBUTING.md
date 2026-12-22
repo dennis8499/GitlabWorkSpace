@@ -85,7 +85,7 @@ node scripts/live-validation.mjs cleanup-acceptance --environment current --run-
 
 依序執行並確認各步結果。Setup 建立 manifest 後，遇到失敗也使用相同 Run ID 執行清理。使用 `--evidence-dir .gitlab-workspace-validation/runs/<new-directory>` 指定一個新目錄。效能比較使用 `--compare-with` 指向先前執行的 benchmark 報告。
 
-`release-target.json` 固定 WorkflowKit 3.0.1 的版本及正式描述檔 SHA-256。使用其他本機候選包時，將 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_ASSETS` 指向附件目錄，並以候選版本與 `release.json` 的小寫 SHA-256 分別設定 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_VERSION` 和 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_DESCRIPTOR_SHA256`，再執行 `npm run test:compatibility`。正式驗證須清除候選版本與摘要設定。`GITLAB_WORKSPACE_WIKI_TEST_ROOTS` 可指定已安裝的 Wiki 根目錄以執行本地探索測試。使用 WorkflowKit 3.0.1 的 `scripts/export-status-helper.py` 產生 `resources/workflow-kit-status.py` 及支援清單。
+`release-target.json` 固定 WorkflowKit 3.0.2 的版本及正式描述檔 SHA-256。使用其他本機候選包時，將 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_ASSETS` 指向附件目錄，並以候選版本與 `release.json` 的小寫 SHA-256 分別設定 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_VERSION` 和 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_DESCRIPTOR_SHA256`，再執行 `npm run test:compatibility`。正式驗證須清除候選版本與摘要設定。`GITLAB_WORKSPACE_WIKI_TEST_ROOTS` 可指定已安裝的 Wiki 根目錄以執行本地探索測試。使用 WorkflowKit 3.0.2 的 `scripts/export-status-helper.py` 產生 `resources/workflow-kit-status.py` 及支援清單。
 
 工作台使用 VS Code 的 `getState/setState` 保存 Issue、MR、Commit 草稿與選取狀態。隱藏時取消畫面讀取並釋放 Webview；已送出的寫入與工時計時仍繼續。恢復時使用 Host 快取並回傳完成回執，前端不重送寫入。側欄只接收 Repo 摘要，不接收 Diff 或提交歷史。
 

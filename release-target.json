@@ -21,7 +21,7 @@
   "version": "0.64.3",
   "vscode": "1.151.1",
   "workflowKit": {
-    "descriptorSha256": "3f571b6e6875ab92db17d50ef18c4931eae107b87ff90e422798d4137841dd7b",
-    "version": "3.0.1"
+    "descriptorSha256": "8ec5a55f94a5d4db0e46a2fc624acfa21e378960d3dfa1f22df3e160c4008c1b",
+    "version": "3.0.2"
   }
 }
