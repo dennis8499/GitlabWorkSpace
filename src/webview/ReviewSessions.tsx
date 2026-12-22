@@ -7,7 +7,6 @@ export interface ReviewSessionsProps {
   sessions: ReviewSessionSummary[];
   error?: string;
   privateRefCleanupRetry?: boolean;
-  onRun?: (id: string, action: 'resume' | 'refresh') => void;
   onRefresh: () => void;
   onLoadProgress?: (id: string) => void;
   onCancel: (id: string) => void;

@@ -297,7 +297,7 @@ export type OperationRecoveryMetadata = Pick<WorkspaceOperationState, 'requestId
 export type WorkspaceRequest = (NotificationRequest
   | import('./editorDraftProtocol').EditorDraftRequest
   | { type: 'runCodexCli'; source: import('../codex/cliProtocol').CodexCliSource }
-  | { type: 'openCodexChatDraft'; source: import('../codex/cliProtocol').CodexCliSource }
+  | { type: 'copyMergeRequestReviewPrompt'; projectId: number; iid: number; reviewerTool: import('./reviewSessionProtocol').ReviewerToolId; expectedScope?: string }
   | { type: 'resetCodexCliRun'; runId: string }
   | { type: 'showCodexCliTerminal'; runId: string }
   | { type: 'codexCliSettings'; action: 'check' | 'login' | 'executable' }

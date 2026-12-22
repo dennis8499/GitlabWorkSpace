@@ -39,7 +39,6 @@ import { ensureManagedRepositoryCache } from '../codex/managedRepository';
 import { ownedStoragePath } from '../storage/ownedStorage';
 import { actionUsesGitLab } from './gitLabDependency';
 import type { CodexCliRunState, CodexCliRunSummary, CodexCliSource } from '../codex/cliProtocol';
-import { fillCodexChatDraft } from '../codex/chatDraft';
 import { probeCliBuildAuto } from '../codex/buildAutoCli';
 import { openManualCodexTerminal, resolveCodexPowerShell, type ManualCodexTerminal } from '../codex/manualTerminal';
 import { resolveCodexExecutable, type CodexExecutable } from '../codex/process';
@@ -796,9 +795,8 @@ export class WorkspacePanel implements vscode.Disposable {
 
   private notificationTarget(request: WorkspaceRequest): NotificationTarget {
     if (request.type === 'codexCliSettings') return { kind: 'tools', section: 'codex' };
-    if ((request.type === 'runCodexCli' || request.type === 'openCodexChatDraft') && request.source.kind === 'merge-request') {
-      return { kind: 'mergeRequest', projectId: request.source.projectId, iid: request.source.iid };
-    }
+    if (request.type === 'copyMergeRequestReviewPrompt') return { kind: 'mergeRequest', projectId: request.projectId, iid: request.iid };
+    if (request.type === 'runCodexCli' && request.source.kind === 'merge-request') return { kind: 'mergeRequest', projectId: request.source.projectId, iid: request.source.iid };
     if ('projectId' in request && typeof request.projectId === 'number') {
       if ('issueIid' in request && typeof request.issueIid === 'number') return { kind: 'issue', projectId: request.projectId, iid: request.issueIid };
       if ('iid' in request && typeof request.iid === 'number') return { kind: 'mergeRequest', projectId: request.projectId, iid: request.iid };
@@ -1747,7 +1745,7 @@ export class WorkspacePanel implements vscode.Disposable {
         else await this.refresh({ forceNetwork: true, forceRepositories: true, refreshGitSnapshot: true, reason: 'manual' });
         break;
       case 'runCodexCli': await this.runCodexCli(request.source); break;
-      case 'openCodexChatDraft': await this.openCodexChatDraft(request.source); break;
+      case 'copyMergeRequestReviewPrompt': await this.copyMergeRequestReviewPrompt(request); break;
       case 'resetCodexCliRun': await this.resetCodexCliRun(request.runId); break;
       case 'showCodexCliTerminal': this.currentCodexRun(request.runId)?.terminal?.show(); break;
       case 'codexCliSettings': await this.configureCodexCli(request.action); break;
@@ -2924,67 +2922,29 @@ export class WorkspacePanel implements vscode.Disposable {
     return task;
   }
 
-  private async openCodexChatDraft(source: CodexCliSource): Promise<void> {
-    if (!vscode.workspace.isTrusted) throw new Error('請先信任此 VS Code 工作區，才能準備 Codex Chat 草稿。');
-    const checkAccess = this.captureProjectAccess(source.kind === 'merge-request');
+  private async copyMergeRequestReviewPrompt(request: Extract<WorkspaceRequest, { type: 'copyMergeRequestReviewPrompt' }>): Promise<void> {
+    if (!vscode.workspace.isTrusted) throw new Error('請先信任此 VS Code 工作區，才能準備 MR 審查提示詞。');
+    const source: Extract<CodexCliSource, { kind: 'merge-request' }> = { kind: 'merge-request', projectId: request.projectId,
+      iid: request.iid, reviewerTool: request.reviewerTool, expectedScope: request.expectedScope };
+    const checkAccess = this.captureProjectAccess(true);
     const context = await this.resolveProjectContext();
     checkAccess();
-    const projectRoot = context.root;
-    if (!projectRoot) throw new Error('請先選擇專案根目錄。');
+    if (!context.root) throw new Error('請先選擇專案根目錄。');
     this.projectContext = context;
     const check = () => {
       checkAccess();
       if (this.disposed || !vscode.workspace.isTrusted) throw new Error('工作區已關閉或信任狀態已變更。');
-      if ((source.kind === 'skill' || source.kind === 'review') && source.revision !== this.getSkillsContext().revision) {
-        throw new Error('工作區或 Skills 狀態已變更，請重新確認。');
-      }
     };
-    const draft = await this.withCodexInput(async () => {
-      check();
-      const root = await realpath(projectRoot);
-      this.operationPhase('openCodexChatDraft', '正在準備 Codex Chat 草稿…');
-      const prompt = await this.prepareCodexChatPrompt(source, root, check);
-      if (!prompt) return undefined;
-      check();
-      const failure = await fillCodexChatDraft(vscode, prompt, check);
-      return { prompt, failure };
-    });
-    if (!draft) { this.noteOutcome({ status: 'cancelled', effect: 'none' }); return; }
-    if (!draft.failure) {
-      this.post({ type: 'message', message: '已填入 Chat 草稿。請核對代理為 Codex 後自行送出。' });
-      return;
-    }
-    if (await vscode.window.showWarningMessage(draft.failure, '複製提示詞') !== '複製提示詞') {
-      this.noteOutcome({ status: 'cancelled', effect: 'none' });
-      return;
-    }
+    this.operationPhase('copyMergeRequestReviewPrompt', '正在核對 MR 與準備提示詞…');
+    const prompt = await this.prepareMergeRequestReviewPrompt(source, await realpath(context.root), check);
+    if (!prompt) { this.noteOutcome({ status: 'cancelled', effect: 'none' }); return; }
     check();
-    await vscode.env.clipboard.writeText(draft.prompt);
-    this.post({ type: 'message', message: '已複製 Codex Chat 提示詞。' });
+    await vscode.env.clipboard.writeText(prompt);
+    this.noteOutcome({ effect: 'applied' });
+    this.post({ type: 'message', message: `已複製 ${source.reviewerTool === 'merge-reviewer' ? 'MergeReviewer' : 'ReleaseReviewer'} MR 審查提示詞。` });
   }
 
-  private async prepareCodexChatPrompt(source: CodexCliSource, root: string, check: () => void): Promise<string | undefined> {
-    if (source.kind === 'merge-request') return this.prepareChatMergeRequest(source, root, check);
-    if (source.kind === 'bmad') {
-      const task = await this.prepareBmadCommand(source.request, true);
-      const auto = !bmadStatusRequest(task.snapshot, source.request) &&
-        (source.request.nativeSkill === 'bmad-build-auto' || source.request.skill === 'bmad-build-auto');
-      const archive = (source.request.artifactId || source.request.storyId) && task.snapshot.persistedArtifactRoots?.length;
-      const projectProposal = source.request.command === 'skill' &&
-        ['bmad-project-context', 'bmad-customize'].includes(source.request.skill ?? '');
-      return [`請以專案根目錄 ${JSON.stringify(root)} 處理下列 BMAD 工作。`, task.prompt,
-        projectProposal ? '先準備專案設定的變更提案或差異供我檢閱，經我確認後才寫入原專案。' : '',
-        archive ? '若要接續已保存的工作紀錄，先向我確認可寫的接續副本，並保留來源紀錄。' : '',
-        auto ? '開始 Build Auto 前，先核對工作樹乾淨且 Repo 有獨立的 .git 目錄，並在目前 Codex 工作階段驗證能啟動並等待同步子代理、能在沙箱中建立本機 Git 提交。條件不足時停止，請我改用一般 Build。' : ''
-      ].filter(Boolean).join('\n\n');
-    }
-    const prepared = source.kind === 'review' ? await this.prepareNativeReviewCli(source)
-        : await this.prepareSkillGuideTask(source, undefined, undefined, true);
-    await prepared.verifyHandoff?.();
-    return `請以專案根目錄 ${JSON.stringify(prepared.root)} 為準，先讀取已安裝的 ${JSON.stringify(prepared.skill.path)}。\n\n${prepared.prompt}`;
-  }
-
-  private async prepareChatMergeRequest(source: Extract<CodexCliSource, { kind: 'merge-request' }>, root: string,
+  private async prepareMergeRequestReviewPrompt(source: Extract<CodexCliSource, { kind: 'merge-request' }>, root: string,
     check: () => void): Promise<string | undefined> {
     const mr = await this.readCliMergeRequest(source, check);
     const proof = await this.assertWorkflowKitReady(source.reviewerTool, root, check);
@@ -3460,7 +3420,7 @@ export class WorkspacePanel implements vscode.Disposable {
   private assertCliMergeRequestUnchanged(expected: CliMergeRequestBinding, actual: CliMergeRequestBinding): void {
     if (expected.project.id !== actual.project.id || expected.project.http_url_to_repo !== actual.project.http_url_to_repo ||
       expected.head !== actual.head || expected.base !== actual.base || expected.sourceProjectId !== actual.sourceProjectId ||
-      expected.targetBranch !== actual.targetBranch) throw new Error('MR 的固定來源或目標版本已變更，請重新開啟審查。');
+      expected.targetBranch !== actual.targetBranch) throw new Error('MR 的固定來源或目標版本已變更，請重新準備審查提示詞。');
   }
 
   private async prepareCliMergeRequest(source: Extract<CodexCliSource, { kind: 'merge-request' }>, binding: CliMergeRequestBinding,
@@ -3543,7 +3503,6 @@ export class WorkspacePanel implements vscode.Disposable {
     }
   }
   private async copySkillGuidePrompt(request: Extract<WorkspaceRequest, { type: 'copySkillGuidePrompt' }>): Promise<void> {
-    if (request.featureId === 'ingest') throw new Error('建立／更新 Repo Wiki 請從工作流程頁啟動 Codex CLI。');
     const prepared = await this.prepareSkillGuideTask(request, undefined, undefined, true);
     this.operationPhase('copySkillGuidePrompt', '寫入剪貼簿…');
     await prepared.verifyHandoff?.();
@@ -5041,7 +5000,7 @@ export class WorkspacePanel implements vscode.Disposable {
     if (current()) await this.refreshBmadWorkflow(true);
   }
 
-  private async prepareBmadCommand(request: BmadCommandRequest, chatDraft = false) {
+  private async prepareBmadCommand(request: BmadCommandRequest) {
     const snapshot = await this.requireBmadSnapshot(request.revision, request.command !== 'task' && !request.artifactId && !request.storyId);
     if (request.command === 'task' || request.command === 'entry') {
       const kit = this.workflowKit.snapshot;
@@ -5053,7 +5012,7 @@ export class WorkspacePanel implements vscode.Disposable {
     const workflowKitRunner = snapshot.root && kit.context?.root && sameLocalPath(kit.context.root, snapshot.root)
       && kit.state.status === 'installed' && kit.state.integrity === 'verified'
       ? await readWorkflowKitRunnerBinding(snapshot.root) : undefined;
-    return { snapshot, prompt: buildBmadCommand(snapshot, request, workflowKitRunner, chatDraft), runner: workflowKitRunner };
+    return { snapshot, prompt: buildBmadCommand(snapshot, request, workflowKitRunner), runner: workflowKitRunner };
   }
 
   private async openBmadTerminal(revision: string): Promise<void> {

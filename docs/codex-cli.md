@@ -1,20 +1,12 @@
-# 在 VS Code 開啟 Codex Chat 草稿
+# 將 GitLab Workspace 提示詞交給 Codex
 
-準備受信任的本機 VS Code 工作區及專案所需的 WorkflowKit。自動預填需要 VS Code 原生 Chat 提供可建立編輯器分頁的 Codex 工作階段。VS Code 的 Codex Agent Host 設定與登入方式見 [VS Code 的 Codex 說明](https://code.visualstudio.com/docs/agents/run/agent-harnesses#_codex)。
+Skills、Wiki Ingest、BMAD、MR Reviewer 與審查紀錄都直接提供提示詞複製操作。填妥表單或選取審查紀錄後，複製提示詞，再貼到相同專案根目錄的 Codex 對話。工作台不會自動開啟或填入 Chat 草稿。
 
-1. 從 **工作流程 → Skills 或 BMAD** 填寫表單後按 **在 Codex Chat 開啟**，或從 MR 詳情選擇 MergeReviewer 或 ReleaseReviewer。
-2. 在新開啟的 Chat 分頁核對代理為 Codex，確認工作目錄和草稿，再自行選擇模型及送出。
-3. 如果目前的 Chat 無法預填，選擇 **複製提示詞**，貼到所用的 Codex 對話。
+MR Reviewer 提示詞會固定目前 MR 的來源與目標 SHA，並帶入所選 Reviewer。準備好提示詞後，依照內容核對本機 Repo 與固定提交；如果 MR 的來源或目標提交已變更，重新複製提示詞。
 
-MR 草稿會帶入固定的來源與目標 SHA。依草稿備妥指定 Repo 和提交，再執行 Reviewer。若 MR 更新，請重新開啟草稿。報告保存於 Reviewer 使用的 Repo `review-reports/`。可在工作流程頁查看報告，或從既有紀錄開啟接續與重新同步草稿。
+審查紀錄提供 **複製恢復審查指令** 與 **複製重新同步指令**。恢復會沿用固定證據；重新同步會建立新審查。BMAD 預設一般 Build，Build Auto 需要本機能力檢查通過。
 
-BMAD 預設一般 Build。Build Auto 草稿會要求在接收任務的 Codex 工作階段先確認 Git 與同步子代理能力，再開始實作。
-
-## 手動貼上提示詞
-
-在工作流程頁使用 **複製提示詞** 或 **複製指令**，可貼到相同專案的 Codex 對話。若使用終端，從 **工具與環境 → Codex CLI** 檢查執行檔與登入狀態。可在 VS Code 使用者設定以 `gitlabWorkspace.codex.executablePath` 指定 CLI 路徑。
-
-BMAD 的 **其他方式 → 檢查 CLI Build Auto** 可檢查手動 CLI 工作需要的本機提交能力。
+如需使用終端，從 **工具與環境 → Codex CLI** 檢查執行檔與登入狀態。可在 VS Code 使用者設定以 `gitlabWorkspace.codex.executablePath` 指定 CLI 路徑。BMAD 的 **其他方式 → 檢查 CLI Build Auto** 可檢查本機提交能力。
 
 ## 復原本機工作流程鎖
 

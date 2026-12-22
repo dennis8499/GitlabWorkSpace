@@ -23,7 +23,7 @@ Git 遠端操作在開始前固定認證來源，不會在多步驟命令途中�
 
 ## 本機成果
 
-本地 Wiki、BMAD 文件及 Reviewer 報告可直接在 VS Code 開啟。報告結論適用於其記錄的固定版本。原生 Reviewer 的報告與工作階段也可從工作流程頁查看。[Codex Chat 操作說明](codex-cli.md)
+本地 Wiki、BMAD 文件及 Reviewer 報告可直接在 VS Code 開啟。報告結論適用於其記錄的固定版本。原生 Reviewer 的報告與工作階段也可從工作流程頁查看。[Codex 提示詞與 CLI 操作說明](codex-cli.md)
 
 ## 草稿保存與恢復
 

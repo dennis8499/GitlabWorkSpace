@@ -128,9 +128,8 @@ async function fixture(t: test.TestContext) {
   return { host, root, cwd, skillPath, heads, calls, selected, choices, changes, launched, terminal, leasePaths, logs };
 }
 
-test('MR Chat drafts preserve both pinned commits and offer copy when a native editor is unavailable', async t => {
+test('MR reviewer prompt copying preserves both pinned commits', async t => {
   const f = await fixture(t);
-  const warning = t.mock.method(vscode.window, 'showWarningMessage', async (_message: string, item: string) => item);
   const clipboard = t.mock.method(vscode.env.clipboard, 'writeText');
   const proof = { version: 'verified-kit' };
   f.host.assertWorkflowKitReady = async () => proof;
@@ -138,8 +137,7 @@ test('MR Chat drafts preserve both pinned commits and offer copy when a native e
   f.host.getSkillsContext = () => ({ revision, root: f.root });
   f.host.readCliMergeRequest = async () => ({ project: { id: 7, path_with_namespace: 'team/project', http_url_to_repo: 'https://gitlab.test/team/project.git' },
     sourceProjectId: 7, targetBranch: 'main', base: 'b'.repeat(40), head: 'a'.repeat(40) });
-  await f.host.dispatchMessage({ type: 'openCodexChatDraft', source: mergeRequest('merge-reviewer') });
-  assert.equal(warning.mock.callCount(), 1);
+  await f.host.dispatchMessage({ type: 'copyMergeRequestReviewPrompt', projectId: 7, iid: 4, reviewerTool: 'merge-reviewer', expectedScope: 'connected-scope' });
   assert.equal(clipboard.mock.callCount(), 1);
   const [draft] = clipboard.mock.calls[0].arguments;
   assert.ok(draft.includes('team/project') && draft.includes('MR !4'));

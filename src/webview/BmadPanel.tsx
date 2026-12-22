@@ -19,7 +19,6 @@ export interface BmadPanelProps {
   onRefresh: () => void;
   onCheckBuildAuto?: () => void;
   onCopyCommand: (request: BmadCommandRequest) => void;
-  onRunCommand?: (request: BmadCommandRequest) => void;
   onOpenTerminal: () => void;
   onOpenDocumentation: (url: string) => void;
   onOpenArtifact: (stepId: string, path: string) => void;
@@ -51,7 +50,7 @@ import { availabilityProps, blockedWhen, firstBlocker } from './featureAvailabil
 import { normalizeProjectRoot } from './projectUiState';
 
 /** Guidance never changes progress; all project state comes from observed native artifacts. */
-export function BmadPanel({ snapshot, environment, kit, state, onChange, onEnvironmentChange = onChange, onRefresh, onCheckBuildAuto, onCopyCommand, onRunCommand, onOpenTerminal, onOpenDocumentation, onOpenArtifact, onOpenSettings }: BmadPanelProps) {
+export function BmadPanel({ snapshot, environment, kit, state, onChange, onEnvironmentChange = onChange, onRefresh, onCheckBuildAuto, onCopyCommand, onOpenTerminal, onOpenDocumentation, onOpenArtifact, onOpenSettings }: BmadPanelProps) {
   const [localState, setLocalState] = useState<BmadPanelState>({});
   const ui = state ?? localState;
   const initialSection = useRef<Section>();
@@ -92,8 +91,8 @@ export function BmadPanel({ snapshot, environment, kit, state, onChange, onEnvir
   const selectedGuide = selected ? BMAD_CAPABILITY_GUIDES[selected.skill] : undefined;
   const expanded = ui.expandedPhases ?? phases.map(phase => phase.id);
   const findNode = (skill: string, action = ''): BmadCatalogNode | undefined => nodes.find(node => node.skill === skill && node.action === action);
-  const available = (node?: BmadCatalogNode, chatDraft = false): boolean => !!node && !!snapshot.root && snapshot.installation.state === 'ready'
-    && snapshot.compatibility !== 'unsupported' && snapshot.codex.skills.includes(node.skill) && (node.skill !== 'bmad-build-auto' || !bmadAutoBuildIssue(snapshot, chatDraft));
+  const available = (node?: BmadCatalogNode): boolean => !!node && !!snapshot.root && snapshot.installation.state === 'ready'
+    && snapshot.compatibility !== 'unsupported' && snapshot.codex.skills.includes(node.skill) && (node.skill !== 'bmad-build-auto' || !bmadAutoBuildIssue(snapshot));
   const availability = (node?: BmadCatalogNode): string => !node || !snapshot.codex.skills.includes(node.skill)
     ? '此專案尚未安裝此能力' : node.skill === 'bmad-build-auto' && bmadAutoBuildIssue(snapshot) ? bmadAutoBuildIssue(snapshot)! : snapshot.compatibility === 'unsupported' ? '目前版本無法安全提供此指令'
       : !snapshot.root ? '請先選擇專案資料夾' : snapshot.installation.state !== 'ready' ? '請先補齊 BMAD 初始化' : '已偵測 Codex Skill';
@@ -145,7 +144,7 @@ export function BmadPanel({ snapshot, environment, kit, state, onChange, onEnvir
   const kitIssue = bmadKitTaskIssue(kit, routerReady);
   const entryNativeReady = bmadEntrySkills(snapshot, selectedEntry.id).length > 0;
   const selectedAuto = selectedEntry.id === 'build' && ui.selectedBuildMode === 'auto';
-  const autoDraftIssue = bmadAutoBuildIssue(snapshot, !!onRunCommand);
+  const autoDraftIssue = bmadAutoBuildIssue(snapshot);
   const entryIssue = selectedEntry.id !== 'goal' && !routerReady || routerReady && !entryNativeReady
     ? '此入口尚未安裝或外部 BMAD 缺少對應能力，請更新 WorkflowKit 或核對原生 Skills。' : selectedAuto ? autoDraftIssue : undefined;
   const taskRequest = (): BmadCommandRequest => routerReady ? { revision: snapshot.revision, command: 'entry', entry: selectedEntry.id,
@@ -162,9 +161,8 @@ export function BmadPanel({ snapshot, environment, kit, state, onChange, onEnvir
     blockedWhen(snapshot.observation.state === 'error', '專案工作紀錄讀取失敗，請重新偵測。', 'error', snapshot.observation.error),
     blockedWhen(kitIssue, kitIssue ?? '', 'warning'), blockedWhen(entryIssue, entryIssue ?? '', 'warning'), blockedWhen(!taskReady, 'BMAD 操作條件尚未確認，請重新偵測。'),
     blockedWhen(!(ui.requirement ?? '').trim(), '請先描述本次需求。'));
-  const copyAutoIssue = selectedAuto ? bmadAutoBuildIssue(snapshot) : undefined;
-  const copyTaskBlocked = firstBlocker(taskBlocked, blockedWhen(copyAutoIssue, copyAutoIssue ?? '', 'warning'));
-  const bmadBlockers = { '在 Codex Chat 開啟': taskBlocked, '複製 BMAD 提示詞': copyTaskBlocked };
+  const copyTaskBlocked = taskBlocked;
+  const bmadBlockers = { '複製 BMAD 提示詞': copyTaskBlocked };
 
   return <div class="bmad-panel">
     <header class="bmad-page-heading"><div><div class="bmad-eyebrow">BMAD METHOD · CODEX</div>
@@ -196,12 +194,7 @@ export function BmadPanel({ snapshot, environment, kit, state, onChange, onEnvir
         <code>{entry.label}</code><strong>{entry.title}</strong><span>{entry.description}</span></button>)}</div>
       <div class="bmad-inline-actions" aria-label="BMAD 三個常用操作">
         <button type="button" class="secondary" onClick={() => change({ selectedEntry: 'build', selectedBuildMode: 'build', selectedSection: 'start' })}>開始明確變更</button>
-        <button type="button" class="secondary" onClick={() => {
-          const current = snapshot.currentCandidates.length === 1 ? snapshot.currentCandidates[0] : undefined;
-          const node = current && nodesById.get(current.stepId);
-          if (node && onRunCommand && available(node, true)) onRunCommand(candidateRequest(current, node));
-          else change({ selectedSection: 'progress' });
-        }}>繼續既有工作</button>
+        <button type="button" class="secondary" onClick={() => change({ selectedSection: 'progress' })}>查看既有工作</button>
         <button type="button" class="secondary" onClick={() => { change({ selectedSection: 'progress' }); onRefresh(); }}>查看進度與下一步</button>
       </div>
     </section>
@@ -227,13 +220,13 @@ export function BmadPanel({ snapshot, environment, kit, state, onChange, onEnvir
           <option value="build">一般 Build</option><option value="auto" disabled={!!autoDraftIssue}>Build Auto（先建立本機 Commit）</option>
         </select>{autoDraftIssue && <span class="bmad-muted">{autoDraftIssue}</span>}</label>}
         <p>工作根目錄：<code>{snapshot.root ?? '尚未選擇專案資料夾'}</code>；產出目錄：<code>{snapshot.outputRoot ?? '_bmad-output/'}</code>。</p>
-        <div class="bmad-inline-actions">{onRunCommand && <FeatureButton type="button" class="primary" blocker={taskBlocked} onClick={() => onRunCommand(taskRequest())}>在 Codex Chat 開啟</FeatureButton>}
-          <details class="workflow-alternatives"><summary>其他方式</summary><button type="button" class="secondary" {...availabilityProps('bmad-actions', copyTaskBlocked)}
-            onClick={() => onCopyCommand(taskRequest())}>複製 BMAD 提示詞</button>
+        <div class="bmad-inline-actions"><FeatureButton type="button" class="primary" blocker={copyTaskBlocked}
+            onClick={() => onCopyCommand(taskRequest())}>複製 BMAD 提示詞</FeatureButton>
+          <details class="workflow-alternatives"><summary>其他方式</summary>
             <button type="button" class="secondary" {...availabilityProps('bmad-root', rootBlocked)} onClick={() => onCopyCommand({ revision: snapshot.revision, command: 'codex' })}>複製 Codex 指令</button>
             {selectedEntry.id === 'build' && onCheckBuildAuto && <button type="button" class="secondary" onClick={onCheckBuildAuto}>檢查 CLI Build Auto</button>}
             <p>在相同根目錄啟動 <code>{BMAD_CODEX_COMMAND}</code>，貼上提示詞。</p></details></div>
-        <FeatureNotices id="bmad-actions" items={bmadBlockers}>{!taskReady && <><button type="button" onClick={onRefresh}>重新偵測</button><button type="button" onClick={onOpenSettings}>開啟 WorkflowKit 設定</button></>}</FeatureNotices><p>在 Codex Chat 確認草稿後自行送出。「目前進度」顯示已儲存的產物。</p>
+        <FeatureNotices id="bmad-actions" items={bmadBlockers}>{!taskReady && <><button type="button" onClick={onRefresh}>重新偵測</button><button type="button" onClick={onOpenSettings}>開啟 WorkflowKit 設定</button></>}</FeatureNotices><p>複製提示詞後貼到 Codex 執行。「目前進度」顯示已儲存的產物。</p>
         {!taskReady && <p class="bmad-environment-notice" role="status">請確認 BMAD 與 $bmad 已安裝並重新偵測；需要安裝或更新時請開啟 WorkflowKit 設定。</p>}
       </div>
       <div class="bmad-prerequisites"><h3>執行環境</h3><p>在 VS Code 原生 Chat 啟用 Codex，並準備 BMAD 工作流程所需的 uv。WorkflowKit 安裝本身不需要 Node.js。</p>
@@ -245,7 +238,7 @@ export function BmadPanel({ snapshot, environment, kit, state, onChange, onEnvir
     </section>}
 
     {selectedSection === 'capabilities' && <section id="bmad-section-capabilities" class="bmad-section" role="tabpanel" aria-labelledby="bmad-tab-capabilities">
-      <div class="bmad-section-heading"><div><h2>你現在想完成什麼？</h2><p>選擇情境查看適用能力，再開啟 Codex Chat 草稿或複製指令。</p></div>
+      <div class="bmad-section-heading"><div><h2>你現在想完成什麼？</h2><p>選擇情境查看適用能力，再複製指令到 Codex 執行。</p></div>
         <button type="button" class="bmad-text-button" onClick={() => openDocumentation('planning')}>官方路徑選擇 ↗</button></div>
       <div class="bmad-task-grid">{BMAD_TASK_GUIDES.map(task => <button type="button" key={task.id} data-task-id={task.id}
         class={`bmad-task-card${selectedTask.id === task.id ? ' bmad-task-selected' : ''}`} aria-pressed={selectedTask.id === task.id}
@@ -266,7 +259,7 @@ export function BmadPanel({ snapshot, environment, kit, state, onChange, onEnvir
               <button type="button" class={`bmad-flow-step${selected?.id === node.id ? ' bmad-step-selected' : ''}`} data-step-id={node.id} aria-pressed={selected?.id === node.id}
                 onClick={() => selectNode(node)} onKeyDown={keyboardCatalog}><strong>{nodeTitle(node)}</strong><code>{nativeCommand(node.skill, node.action)}</code><span>{availability(node)}</span></button></li>)}</ul></section>)}</div>
           {selected && <section class="bmad-step-detail"><h3>{nodeTitle(selected)}</h3><p>{selectedGuide?.purpose ?? selected.description}</p>
-            <div class="bmad-command-line"><code>{nativeCommand(selected.skill, selected.action)}</code><button type="button" class="secondary" onClick={() => copyGuidance(selected.skill, selected)}>複製能力指令</button>{onRunCommand && <button type="button" class="primary" disabled={!available(selected, true)} onClick={() => onRunCommand({ revision: snapshot.revision, command: 'skill', skill: selected.skill, stepId: selected.id })}>在 Codex Chat 開啟</button>}</div>
+            <div class="bmad-command-line"><code>{nativeCommand(selected.skill, selected.action)}</code><button type="button" class="secondary" onClick={() => copyGuidance(selected.skill, selected)}>複製能力指令</button></div>
             <dl class="bmad-capability-facts">{selectedGuide && <><div><dt>準備什麼</dt><dd>{selectedGuide.input}</dd></div><div><dt>會得到什麼</dt><dd>{selectedGuide.output}</dd></div></>}<div><dt>下一步</dt><dd>{selectedGuide?.nextStep ?? '用 $bmad 依目前產物判斷下一步。'}</dd></div></dl>
             {stepsById.get(selected.id)?.summary && <p class="bmad-muted">{stepsById.get(selected.id)!.summary}</p>}
             {snapshot.edges.some(edge => edge.to === selected.id || edge.from === selected.id) && <div class="bmad-related"><p>參考順序，請依本次任務調整：</p>
@@ -285,7 +278,7 @@ export function BmadPanel({ snapshot, environment, kit, state, onChange, onEnvir
         const artifactId = candidate.artifactId && stepsById.get(candidate.stepId)?.artifacts.some(artifact => artifact.id === candidate.artifactId) ? candidate.artifactId : undefined;
         const storyId = candidate.storyId && snapshot.stories.some(story => story.id === candidate.storyId) ? candidate.storyId : undefined;
         return <li key={`${candidate.stepId}:${candidate.artifactId ?? candidate.storyId ?? index}`} class="bmad-current-card"><span class="bmad-current-label">{node ? nodeTitle(node) : candidate.stepId}</span><h3>{candidate.label}</h3><p>{candidate.reason}</p>
-          {node && <><FeatureButton type="button" class="secondary" blocker={firstBlocker(blockedWhen(!available(node), availability(node), 'warning'), blockedWhen(snapshot.observation.state === 'error', '請先重新偵測工作紀錄。', 'error', snapshot.observation.error))} onClick={() => candidate.blockedArtifactId ? onCopyCommand(candidateRequest(candidate, node)) : copySkill(node, storyId ? { storyId } : artifactId ? { artifactId } : undefined)}>複製工作指令</FeatureButton>{node && onRunCommand && available(node, true) && <button type="button" class="primary" onClick={() => onRunCommand(candidateRequest({ ...candidate, artifactId, storyId }, node))}>在 Codex Chat 開啟</button>}</>}</li>;
+          {node && <FeatureButton type="button" class="secondary" blocker={firstBlocker(blockedWhen(!available(node), availability(node), 'warning'), blockedWhen(snapshot.observation.state === 'error', '請先重新偵測工作紀錄。', 'error', snapshot.observation.error))} onClick={() => candidate.blockedArtifactId ? onCopyCommand(candidateRequest(candidate, node)) : copySkill(node, storyId ? { storyId } : artifactId ? { artifactId } : undefined)}>複製工作指令</FeatureButton>}</li>;
       })}</ul> : <p class="bmad-empty-position">尚未觀察到可確定的目前位置。可用 <code>$bmad</code> 讀取專案並取得建議。</p>}
       {snapshot.recommendations.length > 0 && <div class="bmad-recommendations"><h3>依現有證據建議</h3><ul>{snapshot.recommendations.map(item => <li key={item.stepId}><strong>{nodesById.has(item.stepId) ? nodeTitle(nodesById.get(item.stepId)!) : item.stepId}</strong><span>{item.reason}</span></li>)}</ul></div>}
       <details class="bmad-progress-details"><summary>展開工作與產物 <span>{snapshot.stories.length} 個工作項目 · {artifacts.length} 份產物</span></summary>

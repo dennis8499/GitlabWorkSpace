@@ -1,6 +1,6 @@
 # 本地 Codebase Wiki
 
-在 **工作流程 → Skills → Codebase LLM Wiki** 選擇查詢、Ingest、品質檢查或其他 Wiki 功能。填妥表單後按 **在 Codex Chat 開啟**。核對新分頁中的範圍、來源與輸出位置，再自行送出。
+在 **工作流程 → Skills → Codebase LLM Wiki** 選擇查詢、Ingest、品質檢查或其他 Wiki 功能。填妥表單後按 **複製提示詞**，貼到相同專案根目錄的 Codex 對話，再核對範圍、來源與輸出位置。
 
 Group 工作區使用 `GroupRoot/wiki/`。直接開啟 Repo 時使用 `RepoRoot/wiki/`。Group 中指定單一 Repo 只會縮小來源範圍，成果仍放在 Group 的共用 Wiki。
 
@@ -16,7 +16,7 @@ Group 工作區使用 `GroupRoot/wiki/`。直接開啟 Repo 時使用 `RepoRoot/
 
 完整更新會使用 coverage helper 保存逐檔來源、處置及對應頁面，並核對原要求的範圍。局部更新只檢查指定路徑及變更的頁面。遇到缺檔、來源漂移或映射缺漏時，結果會列出尚待處理的項目。
 
-Wiki 圖表可從 Skills 功能表單開啟草稿。Group 引用使用 `Repo/path`。使用方式見 [Codex Chat 操作說明](codex-cli.md)。
+Wiki 圖表提示詞可從 Skills 功能表單複製。Group 引用使用 `Repo/path`。貼上方式見 [Codex 提示詞與 CLI 操作說明](codex-cli.md)。
 
 功能探索及程式健檢可選擇在對話回報或保存 Wiki。功能探索預設只回報；選擇保存需要 WorkflowKit 1.14.0 或更新版本。工作台提供的保存程式會在 Wiki 交易中再次驗證每個來源 Repo 的覆蓋與快照，並一併保存報告、索引及逐 Repo 機器可讀結果。程式健檢預設保存報告，選擇對話時不更新 Wiki。
 
@@ -32,4 +32,4 @@ Wiki 圖表可從 Skills 功能表單開啟草稿。Group 引用使用 `Repo/pat
 
 選擇單一路徑或全部專案，預設互動模式先預覽、待確認再寫入。批次模式沿用既有授權與來源覆蓋檢查。Group 內只使用根目錄的共用 Wiki，單一 Repo 不會擴張到父目錄。
 
-在已信任的工作區安裝 WorkflowKit 2.1.0 後，使用 **執行 Wiki Doctor（唯讀）** 查看環境、安裝狀態與 Wiki 檢查結果。逐項檢視 pass、info、warning、error 和建議做法。這項操作不會建立 Chat 草稿，也不會修改或修復 Wiki。
+在已信任的工作區安裝 WorkflowKit 2.1.0 後，使用 **執行 Wiki Doctor（唯讀）** 查看環境、安裝狀態與 Wiki 檢查結果。逐項檢視 pass、info、warning、error 和建議做法。這項操作不會修改或修復 Wiki。

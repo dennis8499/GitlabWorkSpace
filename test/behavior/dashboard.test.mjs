@@ -124,7 +124,7 @@ test('a virtual workspace keeps GitLab data visible and blocks local controls ev
   assert.equal(document.querySelector('.clone-submit').disabled, true);
   assert.equal([...document.querySelectorAll('button')].find(button => button.textContent === '一鍵掃描 Repo').disabled, true);
   assert.match(document.querySelector('.app-shell').textContent, /需要磁碟上的專案資料夾/);
-  assert.equal(view.requests.some(request => ['clone', 'scanRepositories', 'openCodexChatDraft'].includes(request.type)), false);
+  assert.equal(view.requests.some(request => ['clone', 'scanRepositories'].includes(request.type)), false);
   view.sendSnapshot({ ...data, activeMode: 'git' }); await view.tick();
   assert.equal(document.querySelector('.git-workbench'), null);
   view.sendSnapshot({ ...data, activeMode: 'developer' }); await view.tick();
@@ -2687,7 +2687,7 @@ test('reviewer native branch picks preserve manual edits and correlate field, Re
   });
 });
 
-test('MR one-click routes both reviewers to local Codex CLI with the current MR scope', async t => {
+test('MR details copy both Reviewer prompts with the current MR scope', async t => {
   const data = snapshot('reviewer');
   setSkillsContext(data);
   const request = { id: 41, iid: 4, project_id: 2, title: 'Beta review', state: 'opened', source_branch: 'feature/payment',
@@ -2697,17 +2697,20 @@ test('MR one-click routes both reviewers to local Codex CLI with the current MR 
     sections: { diffs: { status: 'ready' }, discussions: { status: 'ready' } } };
   const view = await mount({ mode: 'reviewer' }, data, {}, () => {}, { autoOperations: false }); t.after(() => view.dom.window.close());
   const document = view.dom.window.document;
-  assert.equal(view.requests.some(message => message.type === 'openCodexChatDraft'), false);
   const buttons = [...document.querySelectorAll('.mr-cli-review-actions button')];
-  assert.deepEqual(buttons.map(button => button.textContent), ['在 Codex Chat 開啟 MergeReviewer', '在 Codex Chat 開啟 ReleaseReviewer']);
+  assert.deepEqual(buttons.map(button => button.textContent), ['複製 MergeReviewer 提示詞', '複製 ReleaseReviewer 提示詞']);
   for (const [index, reviewerTool] of ['merge-reviewer', 'release-reviewer'].entries()) {
-    assert.equal(buttons[index].disabled, false);
+    assert.equal(buttons[index].disabled, false, document.querySelector('.mr-cli-review-actions').outerHTML + ' ' +
+      (document.getElementById(buttons[index].getAttribute('aria-describedby'))?.textContent ?? 'no blocker text') + ' requests=' +
+      JSON.stringify(view.rawRequests.map(({ type, operationId, resourceKey }) => ({ type, operationId, resourceKey }))));
     buttons[index].click(); await view.tick();
-    assert.deepEqual(structuredClone(view.requests.findLast(message => message.type === 'openCodexChatDraft')), {
-      type: 'openCodexChatDraft', source: { kind: 'merge-request', projectId: 2, iid: 4, reviewerTool, expectedScope: data.connectedScope }
+    assert.deepEqual(structuredClone(view.requests.findLast(message => message.type === 'copyMergeRequestReviewPrompt')), {
+      type: 'copyMergeRequestReviewPrompt', projectId: 2, iid: 4, reviewerTool, expectedScope: data.connectedScope
     });
+    view.receipt(view.rawRequests.findLast(message => message.type === 'copyMergeRequestReviewPrompt'));
+    await view.tick();
   }
-  assert.equal(view.requests.filter(message => message.type === 'openCodexChatDraft').length, 2);
+  assert.equal(view.requests.filter(message => message.type === 'copyMergeRequestReviewPrompt').length, 2);
   const merge = { runId: 'merge-run', title: 'MergeReviewer', source: 'merge-request', projectId: 2, iid: 4, state: 'failed' };
   const release = { runId: 'release-run', title: 'ReleaseReviewer', source: 'merge-request', projectId: 2, iid: 4, state: 'running' };
   view.sendSnapshot({ ...data, codexCliRuns: [merge, release] }); await view.tick();
@@ -2820,7 +2823,6 @@ test('clone destination precedes project choices without a Wiki task shortcut', 
   assert.match(destination.textContent, /C:\/group/);
   assert.ok(destination.compareDocumentPosition(choices) & view.dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'users see the fixed download destination before selecting repositories');
   assert.equal(document.querySelector('.clone-list-column .local-wiki-launch'), null);
-  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
 });
 
 test('settings display the same root for installation and Skills', async t => {

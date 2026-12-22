@@ -22,7 +22,7 @@ const wikiGroups = [
   { title: '知識維護', ids: ['ingest', 'lint', 'adr', 'synthesis', 'visualize'] },
 ];
 
-export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, onCopy, onRun, onRunReview, onOpenSettings, kitInstalled, skillsContext,
+export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, onCopy, onOpenSettings, kitInstalled, skillsContext,
   reviewerRepositories, onPickBranch, operationScope,
   reviewSessions = [], reviewSessionsTool, reviewSessionsError, onLoadReviewSessions, onLoadReviewProgress, reviewerCapabilitiesStatus, reviewerNoFetchSupported,
   onLoadReviewerCapabilities, onCancelReview, onCopyReviewRefresh, onCopyReviewResume, onOpenReviewReport,
@@ -34,8 +34,6 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
   onChange: (update: (current: SkillGuideState) => SkillGuideState, input?: { key: string; value: string }) => void;
   onEnvironmentChange?: (update: (current: SkillGuideState) => SkillGuideState) => void;
   onCopy: (text: string, featureId: string) => void;
-  onRun?: (featureId: string) => void;
-  onRunReview?: (tool: ReviewerToolId, id: string, action: 'resume' | 'refresh') => void;
   onOpenSettings: () => void;
   onLoadBranches?: (repo: string) => void;
   onPickBranch?: (request: PickSkillBranch) => void;
@@ -117,12 +115,12 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
   const unavailable = skillsContext?.reason ?? (!context.root && !context.groupRoot ? '請先選擇專案資料夾。'
     : !kitInstalled ? '請先安裝或更新工作流程包。'
     : !available ? '目前安裝版本未提供此功能，請更新 Skills。' : context.repositoryScanStatus !== 'ready' ? '正在辨識本機 Repo…' : '');
-  const runBlocked = firstBlocker(
+  const promptBlocked = firstBlocker(
     blockedWhen(!available, unavailable || '目前環境尚未提供此功能，請開啟設定準備 Skills。', 'warning'),
     blockedWhen(advanced?.invalid, '請確認進階審查選項與已驗證的歷次紀錄。', 'warning'),
     blockedWhen(offlineBlocked, reviewerCapabilitiesStatus === 'loading' ? '正在確認僅本機審查能力。' : '目前安裝無法確認僅本機審查能力；請更新工作流程包。', 'warning'),
     blockedWhen(promptError, promptError, 'error'), blockedWhen(!ready, reviewer ? '請填妥必要欄位，並使用明確分支名稱。' : '請填妥必要欄位。'));
-  const copyBlocked = firstBlocker(blockedWhen(copyPending, '正在處理剪貼簿，請稍候。'), runBlocked);
+  const copyBlocked = firstBlocker(blockedWhen(copyPending, '正在處理剪貼簿，請稍候。'), promptBlocked);
   const branchesBlocked = blockedWhen(!repo, '請先選擇目前工作區中的 Repo。');
   const groups = tool === 'codebase-wiki' ? wikiGroups : [{ title: '功能', ids: cards.filter(item => item.tool === tool).map(item => item.id) }];
   const selectTool = (id: SkillGuideToolId) => onChange(current => ({ ...current, tool: id }));
@@ -206,11 +204,10 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
             : '已核對舊版 Reviewer 介面；未宣告唯讀進度。'}
         </p>}
           <details class="wiki-prompt-details"><summary>檢視提示詞預覽</summary><pre class="wiki-prompt-preview">{prompt || promptError}</pre></details>
-          <div class="skills-action-bar">{onRun && <button class="primary" type="button" {...availabilityProps('skills-run', runBlocked)} onClick={() => onRun(card.id)}>在 Codex Chat 開啟</button>}
-            {card.id !== 'ingest' && <details class="workflow-alternatives"><summary>其他方式</summary><button class="secondary wiki-copy-button" type="button" {...availabilityProps('skills-copy', copyBlocked)} aria-label={`複製${card.title}提示詞`}
-              onClick={() => onCopy(prompt, card.id)}>{copyPending ? '正在處理剪貼簿…' : '複製提示詞'}</button><FeatureNotices id="skills-copy" items={{ '複製提示詞': copyBlocked }} /><p class="subtle">在相同專案根目錄的 Codex 對話貼上提示詞。</p></details>}</div>
-          <FeatureNotices id="skills-run" items={{ '在 Codex Chat 開啟': runBlocked }}>{!available && <button type="button" onClick={onOpenSettings}>準備環境與 Skills</button>}</FeatureNotices>
-          <p class="skills-next-step">在 Codex Chat 核對草稿後自行送出。</p>
+          <div class="skills-action-bar"><button class="primary wiki-copy-button" type="button" {...availabilityProps('skills-copy', copyBlocked)} aria-label={`複製${card.title}提示詞`}
+            onClick={() => onCopy(prompt, card.id)}>{copyPending ? '正在處理剪貼簿…' : '複製提示詞'}</button></div>
+          <FeatureNotices id="skills-copy" items={{ '複製提示詞': copyBlocked }}>{!available && <button type="button" onClick={onOpenSettings}>準備環境與 Skills</button>}</FeatureNotices>
+          <p class="skills-next-step">複製提示詞後，貼到相同專案根目錄的 Codex 對話即可執行。</p>
         <OperationFeedback resourceKey={`skill:${card.id}`} scopeRevision={operationScope} />
         <OperationFeedback resourceKey="skills" scopeRevision={operationScope} />
         {(tool === 'merge-reviewer' || tool === 'release-reviewer') && onLoadReviewSessions && <ReviewSessions tool={tool}
@@ -220,7 +217,7 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
           onLoadProgress={onLoadReviewProgress && (tool === 'release-reviewer' ||
             context.reviewerCapabilities?.schema === 'MergeReviewCapabilities/v1' && context.reviewerCapabilities.features.summary_status &&
             context.reviewerCapabilities.features.outcome_summaries) ? id => onLoadReviewProgress(tool, id) : undefined}
-          onRun={onRunReview ? (id, action) => onRunReview(tool, id, action) : undefined} onCancel={id => onCancelReview?.(tool, id)} onCopyRefresh={id => onCopyReviewRefresh?.(tool, id)}
+          onCancel={id => onCancelReview?.(tool, id)} onCopyRefresh={id => onCopyReviewRefresh?.(tool, id)}
           onCopyResume={id => onCopyReviewResume?.(tool, id)} onOpenReport={id => onOpenReviewReport?.(tool, id)} />}
       </section>
     </div>

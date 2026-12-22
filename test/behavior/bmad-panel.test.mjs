@@ -250,23 +250,23 @@ test('section tabs support keyboard navigation and persist the chosen section', 
   assert.equal(view.saved.selectedSection, 'capabilities'); assert.equal(view.document.activeElement.id, 'bmad-tab-capabilities');
 });
 
-test('BMAD can draft Build Auto before a separate CLI capability check', async t => {
+test('BMAD copies task prompts and keeps Build Auto gated by the CLI capability check', async t => {
   const snapshot = withoutProgress(); snapshot.codex.skills.push('wk-goal', 'wk-plan', 'wk-build', 'wk-verify', 'wk-project', 'bmad-build-auto');
-  const runs = []; let probes = 0;
+  let probes = 0;
   const view = await mount(t, { snapshot, controlled: true, state: { selectedSection: 'start', requirement: '新增退款流程' },
-    onRunCommand: request => runs.push(copy(request)), onCheckBuildAuto: () => probes++ });
+    onCheckBuildAuto: () => probes++ });
   assert.equal(view.document.querySelectorAll('.bmad-entry-grid button').length, 5);
   await view.click('開始明確變更');
-  await view.click('在 Codex Chat 開啟');
-  assert.equal(runs.at(-1).command, 'entry'); assert.equal(runs.at(-1).entry, 'build'); assert.equal(runs.at(-1).nativeSkill, 'bmad-build');
-  assert.equal(view.document.querySelector('#bmad-build-mode option[value="auto"]').disabled, false);
+  await view.click('複製 BMAD 提示詞');
+  const copied = view.calls.filter(([action]) => action === 'copy').map(([, request]) => request);
+  assert.equal(copied.at(-1).command, 'entry'); assert.equal(copied.at(-1).entry, 'build'); assert.equal(copied.at(-1).nativeSkill, 'bmad-build');
+  assert.equal(view.document.querySelector('#bmad-build-mode option[value="auto"]').disabled, true);
   const select = view.document.querySelector('#bmad-build-mode'); select.value = 'auto';
   select.dispatchEvent(new view.dom.window.Event('change', { bubbles: true })); await view.tick();
-  await view.click('在 Codex Chat 開啟'); assert.equal(runs.at(-1).nativeSkill, 'bmad-build-auto');
-  assert.equal(probes, 0);
   assert.equal(view.button('複製 BMAD 提示詞').disabled, true);
+  assert.equal(probes, 0);
   await view.click('檢查 CLI Build Auto'); assert.equal(probes, 1);
   await view.click('查看進度與下一步');
   assert.equal(view.document.querySelector('#bmad-tab-progress').getAttribute('aria-selected'), 'true');
-  assert.equal(runs.length, 2, 'Viewing progress does not start another model task');
+  assert.equal(copied.length, 1, 'Viewing progress does not copy another prompt');
 });

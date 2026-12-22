@@ -84,7 +84,7 @@ async function mount(t, profile, saved, features, initialSnapshot = snapshot(pro
     holdOperations: () => { holdOperations = true; }, get savedState() { return state; } };
 }
 
-for (const profile of ['group', 'repository']) test(`${profile} Wiki choices reach the Chat draft`, async t => {
+for (const profile of ['group', 'repository']) test(`${profile} Wiki choices copy a ready prompt`, async t => {
   const view = await mount(t, profile, undefined, ['query', 'ingest', 'functional-exploration', 'audit']);
   const { document, change } = view;
   document.getElementById('skill-feature-ingest').click(); await view.tick();
@@ -92,12 +92,15 @@ for (const profile of ['group', 'repository']) test(`${profile} Wiki choices rea
   assert.match(document.querySelector('.wiki-prompt-preview').textContent, /預覽後等待我確認/);
   await change('[id="wiki-input-ingest.mode"]', '批次');
   assert.match(document.querySelector('.wiki-prompt-preview').textContent, /批次請求授權/);
+  assert.ok(document.querySelector('.wiki-copy-button'));
+  document.querySelector('.wiki-copy-button').click(); await view.tick();
+  assert.equal(view.requests.findLast(item => item.type === 'copySkillGuidePrompt').featureId, 'ingest');
 
   document.getElementById('skill-feature-functional-exploration').click(); await view.tick();
   await change('[id="wiki-input-functional-exploration.destination"]', '保存 Wiki');
   assert.match(document.querySelector('.wiki-prompt-preview').textContent, /wiki\/synthesis\/functional-exploration/);
   document.querySelector('.skills-action-bar .primary').click(); await view.tick();
-  assert.equal(view.requests.findLast(item => item.type === 'openCodexChatDraft').source.inputs['functional-exploration.destination'], '保存 Wiki');
+  assert.equal(view.requests.findLast(item => item.type === 'copySkillGuidePrompt').inputs['functional-exploration.destination'], '保存 Wiki');
 
   document.getElementById('skill-feature-audit').click(); await view.tick();
   await change('[id="wiki-input-audit.destination"]', '對話');
@@ -259,19 +262,14 @@ for (const profile of ['group', 'repository']) test(`${profile} branch review pr
   const copy=view.requests.findLast(request => request.type==='copySkillGuidePrompt');
   assert.equal(copy.featureId,'merge-repo'); assert.equal(copy.inputs['merge-repo.head'],'feature/review');
   assert.equal(document.querySelector('.skills-codex-button'),null);
-  assert.match(document.querySelector('.skills-action-bar .workflow-alternatives').textContent,/複製提示詞.*在相同專案根目錄/);
-  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false, 'copying does not open a Chat draft');
-  const run = [...document.querySelectorAll('.skills-action-bar button')].find(button => button.textContent === '在 Codex Chat 開啟');
-  assert.ok(run); assert.equal(run.disabled, false); run.click(); await view.tick();
-  const execute = view.requests.findLast(request => request.type === 'openCodexChatDraft');
-  assert.equal(execute.source.kind, 'skill'); assert.equal(execute.source.featureId, copy.featureId);
-  assert.equal(execute.source.revision, copy.revision); assert.deepEqual({ ...execute.source.inputs }, { ...copy.inputs });
+  assert.equal(document.querySelector('.skills-action-bar .workflow-alternatives'), null);
+  assert.equal(document.querySelector('.skills-action-bar .primary').textContent, '複製提示詞');
   assert.equal(view.requests.some(request => request.type==='openCodexTerminal'),false);
   const reopened=await mount(t,profile,view.savedState);
   assert.equal(reopened.document.querySelector('[id="wiki-input-merge-repo.head"]').value,'feature/review');
   assert.equal(reopened.document.querySelector('.skills-codex-button'),null);
   assert.equal(reopened.requests.some(request => request.type==='openCodexTerminal'),false);
-  assert.equal(reopened.requests.some(request => request.type === 'openCodexChatDraft'), false, 'reopening does not open a Chat draft');
+  assert.equal(reopened.document.querySelector('.skills-action-bar .primary').textContent, '複製提示詞');
 });
 
 for (const profile of ['group', 'repository']) test(`${profile} local-only review requires verified support and requests local branches`, async t => {
@@ -352,18 +350,17 @@ test('Release local controls keep same-ID Merge sessions separate and resume the
   assert.doesNotMatch(view.document.querySelector('.review-sessions').textContent, /foreign-merge/);
   await view.send({ type: 'reviewSessions', revision: 'group-revision', tool: 'release-reviewer', sessions: [{ ...row, state: 'published', phase: 'complete', cleanupPending: true }] });
   assert.match(view.document.querySelector('.review-sessions').textContent, /報告已保存，暫存清理待重試/);
-  button('複製恢復審查指令').click(); await view.tick();
+  button('複製清理重試指令').click(); await view.tick();
   assert.equal(view.requests.findLast(request => request.type === 'copyReviewResume').tool, 'release-reviewer');
   assert.equal(button('取消審查'), undefined);
-  assert.ok(button('在 Codex Chat 重試清理'));
+  assert.ok(button('複製清理重試指令'));
   await view.send({ type: 'reviewSessions', revision: 'group-revision', tool: 'release-reviewer', sessions: [{ ...row, state: 'failed', phase: 'terminal' }] });
   assert.equal(button('複製恢復審查指令'), undefined);
-  assert.equal(button('在 Codex Chat 接續審查'), undefined);
-  assert.ok(button('在 Codex Chat 重新同步'));
+  assert.ok(button('複製重新同步指令'));
   await view.send({ type: 'reviewSessions', revision: 'group-revision', tool: 'release-reviewer', sessions: [{ ...row, state: 'cancelled', phase: 'terminal' }] });
-  assert.equal(button('在 Codex Chat 接續審查'), undefined);
+  assert.equal(button('複製恢復審查指令'), undefined);
   await view.send({ type: 'reviewSessions', revision: 'group-revision', tool: 'release-reviewer', sessions: [{ ...row, state: 'published', phase: 'complete', reportPath: 'C:/report.md' }] });
-  assert.equal(button('在 Codex Chat 接續審查'), undefined);
+  assert.equal(button('複製恢復審查指令'), undefined);
   assert.ok(button('開啟報告'));
   assert.ok(button('複製重新同步指令'));
   assert.equal(view.requests.some(request => ['refresh', 'refreshMergeRequest', 'gitAction', 'openCodexTerminal'].includes(request.type)), false);
@@ -472,7 +469,7 @@ test('review cards retire a completed operation while retaining checked semantic
   await send({ ...row, state: 'failed', phase: 'terminal', retainedContext: true,
     recovery: { terminal: true, recoverable: false, nextAction: 'inspect-render-error' }, error: 'Report rendering failed.' });
   assert.match(card().textContent, /Report rendering failed/); assert.match(card().textContent, /清理診斷暫存/);
-  assert.doesNotMatch(card().textContent, /在 Codex Chat 接續審查/);
+  assert.doesNotMatch(card().textContent, /在 Codex Chat/);
 });
 
 test('both published reviewer cards distinguish publication from incomplete, complete and unknown review coverage', async t => {
@@ -545,7 +542,7 @@ test('copy feedback blocks duplicate clicks, allows retry and ignores obsolete e
   for (const [field,value] of [['base','main'],['head','feature/review']]) await view.change(`[id="wiki-input-merge-repo.${field}"]`,value,'input');
   view.holdOperations(); const button=view.document.querySelector('.wiki-copy-button'); button.click(); button.click(); await view.tick();
   assert.equal(view.requests.filter(request => request.type==='copySkillGuidePrompt').length,1); assert.equal(button.disabled,true);
-  assert.equal(view.document.querySelector('.skills-action-bar > button.primary').disabled, false, 'clipboard work never blocks preparing a Codex task');
+  assert.equal(view.document.querySelector('.skills-action-bar > button.primary').disabled, true, 'clipboard work blocks another copy');
   const request=view.requests.findLast(request => request.type==='copySkillGuidePrompt');
   view.dom.window.dispatchEvent(new view.dom.window.MessageEvent('message',{data:{type:'operationChanged',operation:{requestId:request.operationId,
     scopeRevision:request.operationScope,resourceKey:'skill:merge-repo',action:'copySkillGuidePrompt',label:'複製提示詞',phase:'處理失敗',status:'failed',error:'套件已變更',startedAt:Date.now()}}}));
@@ -677,7 +674,7 @@ test('retired MR branch handoff events cannot replace a user-entered branch revi
   assert.equal(view.document.getElementById('wiki-input-merge-repo.base').value, 'origin/main');
   assert.equal(view.document.getElementById('wiki-input-merge-repo.head').value, 'feature/user-selection');
   assert.equal(view.requests.some(request => request.type === 'loadSkillBranches'), false);
-  assert.equal(view.requests.some(request => request.type === 'openCodexChatDraft'), false);
+  assert.equal(view.document.querySelector('.skills-action-bar .primary').textContent, '複製提示詞');
 });
 
 test('Alt+Down opens a native branch picker while normal arrow keys preserve text editing', async t => {
@@ -710,7 +707,7 @@ for (const profile of ['group', 'repository']) test(profile + ' Wiki Doctor uses
   assert.doesNotMatch(view.document.querySelector('.wiki-doctor').textContent, /run lint/);
   await view.send({ ...request, type: 'wikiDoctor', result });
   assert.match(view.document.querySelector('.wiki-doctor').textContent, /run lint/);
-  assert.equal(view.requests.some(r => r.type === 'openCodexChatDraft'), false);
+  assert.equal(view.document.querySelector('.wiki-copy-button').textContent, '複製提示詞');
   view.document.getElementById('skill-feature-ingest').click();
   await view.tick();
   await view.change('[id="wiki-input-ingest.pageType"]', '業務需求');
@@ -745,7 +742,7 @@ test('Release advanced form binds only verified publications and distinct worksp
   await view.tick();
   view.document.querySelector('.skills-action-bar .primary').click();
   await view.tick();
-  const inputs = view.requests.findLast(r => r.type === 'openCodexChatDraft').source.inputs;
+  const inputs = view.requests.findLast(r => r.type === 'copySkillGuidePrompt').inputs;
   assert.equal(inputs['release-review.previous'], row.requestId);
   assert.equal(inputs['release-review.noFsmonitor'], 'true');
   assert.deepEqual(JSON.parse(inputs['release-review.rollout']), [{ path: peer.path,

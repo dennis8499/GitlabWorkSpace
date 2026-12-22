@@ -30,11 +30,11 @@ const validationActivityLabel: Record<string, string> = {
 };
 const duration = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
-export function ReviewSessions({ tool, sessions, error, privateRefCleanupRetry = false, onRefresh, onCancel, onCopyRefresh, onCopyResume, onOpenReport, onRun, onLoadProgress }: ReviewSessionsProps) {
+export function ReviewSessions({ tool, sessions, error, privateRefCleanupRetry = false, onRefresh, onCancel, onCopyRefresh, onCopyResume, onOpenReport, onLoadProgress }: ReviewSessionsProps) {
   const label = tool === 'merge-reviewer' ? '本機合併審查' : '本機上版檢查';
   return <section class="review-sessions" aria-label={label}>
     <header><h3>{label}</h3><button type="button" class="secondary" onClick={onRefresh}>更新審查狀態</button></header>
-    {error ? <p role="status">{error}</p> : !sessions.length ? <p class="subtle">尚無審查紀錄。在 Codex Chat 送出草稿並建立審查後，這裡會顯示各份審查的進度。</p>
+    {error ? <p role="status">{error}</p> : !sessions.length ? <p class="subtle">尚無審查紀錄。複製 Reviewer 提示詞並在 Codex 執行審查後，這裡會顯示各份審查的進度。</p>
       : <div class="review-session-list">{sessions.map(item => <article key={item.requestId}>
         <div><strong>{item.repository}</strong><small>{item.requestId.slice(0, 8)}</small></div>
         <p>{item.head} → {item.base}</p>
@@ -92,20 +92,13 @@ export function ReviewSessions({ tool, sessions, error, privateRefCleanupRetry =
           {onLoadProgress && item.state === 'published' && <button class="secondary" type="button" onClick={() => onLoadProgress(item.requestId)}>讀取發布摘要</button>}
           {onLoadProgress && tool === 'release-reviewer' && ['ready', 'reviewing', 'validating'].includes(item.state) &&
             <button class="secondary" type="button" onClick={() => onLoadProgress(item.requestId)}>更新進度</button>}
-          {item.reportPath ? <button class="primary" type="button" onClick={() => onOpenReport(item.requestId)}>開啟報告</button>
-            : onRun && (reviewSessionActions(item).resume
-              ? <button class="primary" type="button" onClick={() => onRun(item.requestId, 'resume')}>{item.cleanupPending ? '在 Codex Chat 重試清理' : '在 Codex Chat 接續審查'}</button>
-              : (item.state === 'failed' || item.recovery?.terminal) && <button class="primary" type="button" onClick={() => onRun(item.requestId, 'refresh')}>在 Codex Chat 重新同步</button>)}
+          {item.reportPath && <button class="primary" type="button" onClick={() => onOpenReport(item.requestId)}>開啟報告</button>}
+          {reviewSessionActions(item).resume && <button class="secondary" type="button" onClick={() => onCopyResume(item.requestId)}>{item.cleanupPending ? '複製清理重試指令' : '複製恢復審查指令'}</button>}
+          {reviewSessionActions(item).refresh && <button class="secondary" type="button" onClick={() => onCopyRefresh(item.requestId)}>複製重新同步指令</button>}
           {reviewSessionActions(item, privateRefCleanupRetry).cancel &&
             <button class="secondary" type="button" onClick={() => onCancel(item.requestId)}>{canRetryPrivateRefs(item, privateRefCleanupRetry)
               ? '重試回收 Git 暫存 ref' : item.recovery?.terminal && item.retainedContext ? '清理診斷暫存' : '取消審查'}</button>}
-          <details class="workflow-alternatives"><summary>其他操作</summary>
-          {onRun && <>{item.reportPath && reviewSessionActions(item).resume && <button type="button" onClick={() => onRun(item.requestId, 'resume')}>{item.cleanupPending ? '在 Codex Chat 重試清理' : '在 Codex Chat 接續審查'}</button>}
-            {(item.reportPath || item.state !== 'failed' && !item.recovery?.terminal) && <button type="button" onClick={() => onRun(item.requestId, 'refresh')}>在 Codex Chat 重新同步</button>}</>}
-          {reviewSessionActions(item).resume &&
-            <button class="secondary" type="button" onClick={() => onCopyResume(item.requestId)}>複製恢復審查指令</button>}
-          <button class="secondary" type="button" onClick={() => onCopyRefresh(item.requestId)}>複製重新同步指令</button>
-          <p class="subtle">恢復沿用固定證據；重新同步會建立新的審查。</p></details>
+          <p class="subtle">恢復沿用固定證據；重新同步會建立新的審查。</p>
         </div>
       </article>)}</div>}
     <p class="subtle">狀態來自本機紀錄；更新狀態不會連線 GitLab。重新同步會建立新的審查；恢復沿用同份固定證據。</p>

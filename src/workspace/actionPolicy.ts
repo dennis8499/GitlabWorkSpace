@@ -17,7 +17,7 @@ export interface ActionPolicy {
 // These exhaustive tables also classify control traffic, which must never
 // produce further lifecycle messages or notifications.
 export const workspaceActionKinds = {
-  runCodexCli: 'write', openCodexChatDraft: 'write', codexCliSettings: 'read', resetCodexCliRun: 'control', showCodexCliTerminal: 'control',
+  runCodexCli: 'write', copyMergeRequestReviewPrompt: 'write', codexCliSettings: 'read', resetCodexCliRun: 'control', showCodexCliTerminal: 'control',
   ready: 'control',
   loadEditorDraft: 'control', saveEditorDraft: 'control',
   reconcileOperations: 'control',
@@ -233,7 +233,7 @@ const quickActionKinds = {
 } satisfies Record<string, ActionKind>;
 
 export const operationLabels: Record<string, string> = {
-  runCodexCli: '啟動 Codex CLI', openCodexChatDraft: '開啟 Codex Chat 草稿', codexCliSettings: 'Codex CLI 環境',
+  runCodexCli: '啟動 Codex CLI', copyMergeRequestReviewPrompt: '複製 MR Reviewer 提示詞', codexCliSettings: 'Codex CLI 環境',
   pickSkillBranch: '選擇審查分支',
   gitPickRepository: '選擇 Repo', gitPickBranch: '選擇分支', gitPickRemote: '選擇遠端', openMergeRequestDiff: '開啟 MR 原生 Diff',
   checkWorkflowKitReleases: '檢查最新正式版',
@@ -273,7 +273,7 @@ const localWorkspaceActions = new Set([
 export function isLocalWorkspaceAction(value: string | { type: string; [key: string]: unknown }): boolean {
   if (typeof value === 'string') return localWorkspaceActions.has(value);
   const action = value.type === 'perform' ? String(value.action) : value.type;
-  if (action === 'runCodexCli' || action === 'openCodexChatDraft') return (value.source as { kind?: unknown } | undefined)?.kind !== 'merge-request';
+  if (action === 'runCodexCli') return (value.source as { kind?: unknown } | undefined)?.kind !== 'merge-request';
   if (action === 'refresh') return ['sa', 'bmad', 'git'].includes(String(value.mode)) ||
     value.mode === 'clone' && value.projectSource === 'local';
   if (action === 'confirmOperationResult' && value.recovery && typeof value.recovery === 'object') {
@@ -362,7 +362,7 @@ export function describeAction(value: { type: string }, context: ActionContext =
   else if (request.type === 'cancelRepositoryDetails' || request.type === 'reconcileOperations') kind = 'control';
   else if (action === 'openRepository') resourceKey = 'git:' + request.repositoryId;
   else if (action === 'gitOpenRepository') resourceKey = 'git-path:' + canonicalRoot(request.path);
-  else if ((action === 'runCodexCli' || action === 'openCodexChatDraft') && request.source) {
+  else if (action === 'runCodexCli' && request.source) {
     resourceKey = codexCliResourceKey(request.source);
     slot = resourceKey;
   } else if (action === 'codexCliSettings') {
@@ -379,7 +379,7 @@ export function describeAction(value: { type: string }, context: ActionContext =
   else if (rootActions.has(action) || action === 'refreshRepositories') resourceKey = 'repositories';
   else if (skillsActions.has(action)) resourceKey = 'skills';
   else if (request.id && /Timer|TimeEntry/.test(action)) resourceKey = 'time:' + request.id;
-  const clipboard = action === 'copy' || action === 'copySkillGuidePrompt' || action === 'copyReviewRefresh' || action === 'copyReviewResume' || action === 'copyBmadCommand' || (request.type === 'issueRequest' && request.request.type === 'copyDescription');
+  const clipboard = action === 'copy' || action === 'copySkillGuidePrompt' || action === 'copyReviewRefresh' || action === 'copyReviewResume' || action === 'copyBmadCommand' || action === 'copyMergeRequestReviewPrompt' || (request.type === 'issueRequest' && request.request.type === 'copyDescription');
   const nestedType = request.type === 'gitAction' ? request.action.type : request.type === 'issueRequest' ? request.request.type : undefined;
   const latest = latestActions.has(action) || (request.type === 'perform' && action.startsWith('open') && !['openNotifications', 'openSettings'].includes(action))
     || (request.type === 'gitAction' && ['open', 'readDiff', 'readCommit', 'rebasePreview'].includes(nestedType))
