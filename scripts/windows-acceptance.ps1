@@ -74,7 +74,7 @@ installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 try:
     installer.assert_safe(Path(sys.argv[2]), "workspace-link/payload", allow_missing=True)
-except ValueError:
+except installer.KitError:
     raise SystemExit(0)
 raise SystemExit("junction path was accepted")
 '@
@@ -82,8 +82,11 @@ raise SystemExit("junction path was accepted")
     & $node.Source (Join-Path $repositoryRoot 'scripts/run-python.mjs') $junctionProbe (Join-Path $repositoryRoot 'resources/workflow-kit-status.py') $groupDirectory
     if ($LASTEXITCODE -ne 0) { throw 'The installer accepted a junction inside a Group workspace path.' }
 
-    & $npm.Source test
-    if ($LASTEXITCODE -ne 0) { throw 'npm test failed.' }
+    # package.json's test script is exactly this command. Use the resolved Node
+    # binary directly so the documented acceptance script does not depend on a
+    # second shell resolving node from the inherited PATH.
+    & $node.Source (Join-Path $repositoryRoot 'scripts/run-validation.mjs') all
+    if ($LASTEXITCODE -ne 0) { throw 'The package.json test script failed.' }
 
     $manifest = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $repositoryRoot 'package.json') | ConvertFrom-Json
     $vsixPath = Join-Path $repositoryRoot ('dist/' + $manifest.name + '-' + $manifest.version + '.vsix')
@@ -132,13 +135,13 @@ raise SystemExit("junction path was accepted")
         vsixPath = Get-RepositoryRelativePath $vsixPath
         vsixSha256 = (Get-FileHash -LiteralPath $vsixPath -Algorithm SHA256).Hash.ToLowerInvariant()
         tests = [ordered]@{
-            npmTest = 'passed'
+            packageTestScript = 'passed'
             installerTests = 'passed'
             windowsFixtures = 'passed'
             isolatedVsCodeInstall = 'passed'
             vsixVerification = 'passed'
         }
-        verification = @('npm test', 'Unicode and space-containing Git workspace', 'mixed CRLF and LF file', 'junction creation and installer rejection', 'VSIX build', 'isolated VS Code CLI installation')
+        verification = @('package.json test script: node scripts/run-validation.mjs all', 'Unicode and space-containing Git workspace', 'mixed CRLF and LF file', 'junction creation and installer rejection', 'VSIX build', 'isolated VS Code CLI installation')
     }
     $reportDirectory = Join-Path $repositoryRoot 'dist'
     New-Item -ItemType Directory -Path $reportDirectory -Force | Out-Null
