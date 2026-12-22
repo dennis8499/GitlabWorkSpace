@@ -1,9 +1,9 @@
 {
-  "candidate": "b7618a922fb679982d6be8b2d493c98b0cd185f0",
+  "candidate": "2654f30ab400584e05a97dcd542420ada42f41e1",
   "dependencies": {},
   "previousTag": "v0.64.0",
   "repository": "GitlabWorkSpace",
-  "runId": "20261221T192821Z-2175e812",
+  "runId": "20261222T014141Z-aa7aea59",
   "schema": "workspace-release/v1",
   "targetVersion": "0.64.1"
 }
