@@ -18,10 +18,10 @@
   "powerShellSha256": "8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48",
   "python": "3.14.7",
   "schema": "gitlab-workspace/release-target/v1",
-  "version": "0.64.3",
+  "version": "0.64.4",
   "vscode": "1.151.1",
   "workflowKit": {
-    "descriptorSha256": "8ec5a55f94a5d4db0e46a2fc624acfa21e378960d3dfa1f22df3e160c4008c1b",
-    "version": "3.0.2"
+    "descriptorSha256": "d9a4f2e25ca55fe5fa7dc4a8be169af05563b5216671ea1f6e372bc4baf897de",
+    "version": "3.0.3"
   }
 }

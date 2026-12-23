@@ -114,6 +114,14 @@ test('display and executable request share exact inputs; structured prompt is at
   const next = { ...context, reviewLaunch: launch };
   const compact = buildSkillGuideContext(card, next) + '\n\n' + buildSkillGuidePrompt(card, inputs, next);
   assert.ok(compact.length <= legacy.length * 0.5, `${compact.length}/${legacy.length}`);
+  assert.doesNotMatch(compact, /獨立 Codex CLI/);
+  const v6 = { ...capabilities, features: { ...capabilities.features, verified_dependency_web_search: true } };
+  for (const source of [context, next]) {
+    const prompt = buildSkillGuidePrompt(card, inputs, { ...source, reviewerCapabilities: v6 });
+    assert.match(prompt, /首批 step.*獨立 Codex CLI.*另計模型用量.*證據 ID/);
+  }
+  assert.doesNotMatch(buildSkillGuidePrompt(card, inputs, { ...next, reviewerCapabilities: v6,
+    reviewLaunch: { ...launch, action: 'finish' } }), /獨立 Codex CLI/);
   t.diagnostic(JSON.stringify({ legacyChars: legacy.length, structuredChars: compact.length, reductionPercent: (1 - compact.length / legacy.length) * 100 }));
   for (const field of ['workspace', 'project', 'base', 'head', 'request_id'] as const) assert.ok(compact.includes(launch.request[field]));
   assert.ok(compact.includes(launch.sha256)); assert.ok(compact.includes(reviewLaunchCommand(launch)));

@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readPublicationDetails } from '../../src/workspace/reviewPublication';
+import { mergeSummary, readPublicationDetails } from '../../src/workspace/reviewPublication';
 import { parseReleaseReviewProgress } from '../../src/workspace/reviewSessions';
 import { parseWikiDoctor } from '../../src/workspace/wikiDoctor';
 import type { ReviewerSessionCapabilities } from '../../src/workspace/reviewSessionProtocol';
 
 const requestId = 'a'.repeat(32);
+test('merge publication distinguishes verified searches, missing records and offline mode', () => {
+  const summary = (web_search?: object) => mergeSummary({ dependency_summary: { web_search } }).join(' ');
+  assert.match(summary(), /未提供驗證紀錄/);
+  assert.match(summary({ offline: true, required: 0 }), /僅本機，未執行/);
+  assert.match(summary({ required: 0 }), /沒有可查詢/);
+  assert.match(summary({ required: 2, verified: 1, pending: 1 }), /Web Search.*已驗證 1\/2 個版本，待查 1/);
+});
 const status = { schema: 'ReleaseReviewStatusSummary/v1', state: 'published', request_id: requestId,
   publication: { complete: true, report_path: 'report.md', review_outcome: { outcome_paged: true } } };
 const features = { published_network_log_paging: true, published_outcome_paging: true };

@@ -188,6 +188,11 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
   const release = card.tool === 'release-reviewer';
   const reviewer = release || card.tool === 'merge-reviewer';
   const noFetch = card.tool === 'merge-reviewer' && input('network') === MERGE_NETWORK_LOCAL;
+  const webLookup = card.tool === 'merge-reviewer' && !noFetch && context.reviewLaunch?.action !== 'finish' &&
+    context.reviewerCapabilities?.schema === 'MergeReviewCapabilities/v1' &&
+    context.reviewerCapabilities.features.verified_dependency_web_search
+    ? ['v6 首批 step 會用獨立 Codex CLI 查詢已確認公開的套件版本，另計模型用量。請核對 Web Search 事件與開啟的原文，引用本次證據 ID。缺證據時保留待確認。']
+    : [];
   const runtime = release ? context.releaseReviewRuntimeRoot : context.reviewRuntimeRoot;
   const effort = input('effort') === 'auto' ? 'high' : input('effort') || 'high';
   if (!['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) throw new Error('Luna 思考強度無效。');
@@ -201,9 +206,10 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
       `Repo：${request.project}\n分支：${request.head} → ${request.base}\n工作區：${request.workspace}\nRequest：${request.request_id}`,
       ...(request.tool === 'merge-reviewer' && launch.action !== 'finish' ? [`資料來源：${noFetch ? MERGE_NETWORK_LOCAL : MERGE_NETWORK_DEFAULT}。` +
         (noFetch ? '不執行 Git fetch 或套件上游 Web Search；不足的證據保留待確認。' : '')] : []),
+      ...webLookup,
       ...reviewOptionSummary(request),
       ...(context.reviewerCapabilities?.schema === 'MergeReviewCapabilities/v1' && context.reviewerCapabilities.features.verified_coverage_v5
-        ? ['依 v5 驗證涵蓋範圍、優先序、依賴與受影響 Repo，核對比較結果和發布收據。'] : []),
+        ? ['依工作階段政策驗證涵蓋範圍、優先序、依賴與受影響 Repo，核對比較結果和發布收據。'] : []),
       ...(release && context.reviewerCapabilities?.schema === 'ReviewCapabilities/v1' && context.reviewerCapabilities.features?.published_outcome_paging
         ? ['核對待處理更新、未讀證據和上版候選。發布後依 status 續讀 outcome 與 network_log 各自的游標，保留缺口。'] : []),
       'PowerShell 讀取 Skill、JSON 與報告時使用 Get-Content -Raw -Encoding UTF8 -LiteralPath。',
@@ -255,6 +261,7 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
     ...(release ? ['先讀完可取得的證據，只確認實際收到的頁面。確實受阻時記錄缺口並發布未完成報告。'] : []),
     ...(card.tool === 'merge-reviewer' ? [`資料來源：${noFetch ? MERGE_NETWORK_LOCAL : MERGE_NETWORK_DEFAULT}。` +
       (noFetch ? '不執行 Git fetch 或套件上游 Web Search；不足的證據保留待確認。' : '')] : []),
+    ...webLookup,
     (prepared ? '先讀上述已安裝 Skill 的 SKILL.md 與 references/fast-session.md；' : '先讀上述已安裝 Skill 的 SKILL.md 與 references/session-workflow.md；') + '審查準則、固定證據、報告與完成門檻以該 Skill 為準。依情境載入 Group、部署依賴或恢復文件。',
     ...(context.reviewerBinding ? ['已安裝入口：' + JSON.stringify(installedReviewerIdentity(context.reviewerBinding)),
       prepared ? 'helper 啟動前自動核對上述整套 payload SHA-256；不符時停止，請重新複製提示詞。'

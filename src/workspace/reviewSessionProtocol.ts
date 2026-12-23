@@ -181,6 +181,7 @@ export interface NativeMergeReviewerCapabilities {
     compare_with?: boolean;
     outcome_summaries?: boolean;
     verified_coverage_v5?: boolean;
+    verified_dependency_web_search?: boolean;
     publication_receipt_v2?: boolean;
   };
 }

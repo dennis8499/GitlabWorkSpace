@@ -79,7 +79,8 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
           .some(name => typeof features[name as keyof typeof features] !== 'boolean')) {
         throw new Error('已安裝 Reviewer 功能或來源身分不相容，請重新安裝相同來源的工作流程包。');
       }
-      if ((['no_fetch', 'compare_with', 'summary_status', 'outcome_summaries', 'verified_coverage_v5', 'publication_receipt_v2'] as const)
+      if ((['no_fetch', 'compare_with', 'summary_status', 'outcome_summaries', 'verified_coverage_v5',
+        'verified_dependency_web_search', 'publication_receipt_v2'] as const)
         .some(key => features[key] !== undefined && typeof features[key] !== 'boolean')) {
         throw new Error('已安裝 Reviewer 的能力格式不相容。');
       }

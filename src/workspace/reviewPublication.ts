@@ -13,6 +13,13 @@ export function mergeSummary(outcome: Row): string[] {
   if (row(p)) details.push(['P0', 'P1', 'P2', 'P3'].map(k => k + ' ' + count(p[k])).join(' · '));
   if (row(c)) details.push(`已審查 ${count(c.reviewed)}/${count(c.total)}，行為檢查 ${count(c.behavior_checks)}，缺口 ${count(c.gaps)}`);
   if (row(d)) details.push(`依賴 ${count(d.total)}，已審查 ${count(d.reviewed)}，未變動 ${count(d.unchanged)}，待查 ${count(d.pending)}`);
+  if (row(d)) {
+    const web = d.web_search;
+    if (!row(web)) details.push('套件 Web Search　未提供驗證紀錄');
+    else if (web.offline === true) details.push('套件 Web Search　僅本機，未執行');
+    else if (web.required === 0) details.push('套件 Web Search　沒有可查詢的公開版本');
+    else details.push(`套件 Web Search　已驗證 ${count(web.verified)}/${count(web.required)} 個版本，待查 ${count(web.pending)}`);
+  }
   const items = row(affected) ? affected.items : affected;
   if (Array.isArray(items)) {
     const names = items.slice(0, 3).filter(row).map(item => label(item.name) + '（' + label(item.effect) + '）');
