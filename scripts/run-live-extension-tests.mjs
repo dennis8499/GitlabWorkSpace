@@ -10,6 +10,7 @@ import { compareLiveBenchmarks } from './live-benchmark-comparison.mjs';
 import { sameFilesystemPath, createLiveTestProfile, reserveEvidenceDirectory, evidenceRuns } from './live-test-paths.mjs';
 import { liveEnvironments } from './live-environments.mjs';
 import acceptanceFixture from './live-acceptance-fixture.cjs';
+import { setupLocal20 } from './live-validation.mjs';
 import RELEASE_TARGET from '../release-target.json' with { type: 'json' };
 
 const { acceptancePaths, assertAcceptanceTarget, readAcceptanceManifest, assertAcceptanceReport } = acceptanceFixture;
@@ -124,15 +125,16 @@ function readTestReport(reportFile) {
 }
 
 function safeError(error) {
-  return Object.values(ENVS).reduce((message, config) => {
-    const token = process.env[config.tokenName];
+  const names = [...Object.values(ENVS).map(config => config.tokenName), 'GLW_ACCEPTANCE_SANDBOX_TOKEN'];
+  return names.reduce((message, name) => {
+    const token = process.env[name];
     return token ? message.split(token).join('[redacted]') : message;
   }, error instanceof Error ? error.message : 'Live Extension Host validation failed.');
 }
 
 function classifyLiveStatus(error) {
   const message = error instanceof Error ? error.message : String(error);
-  return /timed out|fetch failed|ECONNREFUSED|network error|set GLW_CURRENT_TOKEN|no (?:demo|load) fixture manifest|fixture manifest.*does not match/i.test(message)
+  return /timed out|fetch failed|ECONNREFUSED|network error|set GLW_(?:CURRENT|ACCEPTANCE_SANDBOX)_TOKEN|no (?:demo|load|local20) fixture manifest|fixture manifest.*does not match/i.test(message)
     ? 'BLOCKED' : 'FAIL';
 }
 
@@ -166,6 +168,24 @@ function readLiveFixture(key, args) {
     const locations = acceptancePaths(ROOT, args.runId);
     const manifest = readAcceptanceManifest(ROOT, args.runId);
     return { fixtureManifest: locations.manifest, checkoutRoot: manifest.checkoutRoot, groupPath: manifest.group.fullPath };
+  }
+  if (args.fixture === 'local20') {
+    const fixtureManifest = path.join(STATE, 'runs', args.runId, `${key}-local20.json`);
+    let manifest;
+    if (!existsSync(fixtureManifest)) setupLocal20(args.runId);
+    try { manifest = JSON.parse(readFileSync(fixtureManifest, 'utf8')); }
+    catch { throw new Error(`No local20 fixture manifest exists for ${key}; prepare it with scripts/live-validation.mjs setup-local20 --run-id ${args.runId}.`); }
+    const expectedGroupPath = `local-validation/local20-${args.runId}`;
+    const expectedWorkspace = path.resolve(STATE, 'workspaces', key, args.runId, 'local20');
+    const checkoutRoot = path.resolve(manifest.checkoutRoot ?? '');
+    if (manifest.schema !== 'GitLabWorkspaceLocal20Fixture/v1' || manifest.phase !== 'ready' || manifest.environment !== key || manifest.runId !== args.runId ||
+        manifest.group?.fullPath !== expectedGroupPath || !sameFilesystemPath(checkoutRoot, expectedWorkspace) ||
+        manifest.resources?.projects?.length !== 20 || JSON.stringify(manifest.targetCounts) !== JSON.stringify({ projects: 20 })) {
+      throw new Error('The local20 manifest does not match this exact run and repository inventory.');
+    }
+    const marker = path.join(checkoutRoot, '.gitlab-workspace-local20-owner.json');
+    if (!existsSync(marker) || readFileSync(marker, 'utf8') !== manifest.ownerMarker) throw new Error('The local20 workspace ownership differs from its manifest.');
+    return { fixtureManifest, checkoutRoot, groupPath: manifest.group.fullPath };
   }
   const demo = args.fixture === 'demo';
   const fixtureManifest = path.join(STATE, 'runs', demo ? 'demo' : args.runId, `${key}-${demo ? 'retained' : 'load'}.json`);
@@ -212,8 +232,9 @@ function launchStartupDiagnostic(executable, packageInfo, { userData, extensions
 
 async function runOne(key, round, args, executable, packageInfo) {
   const config = ENVS[key];
-  const token = process.env[config.tokenName];
-  if (!token) throw new Error(`Set ${config.tokenName} in the parent process environment before running live tests.`);
+  const tokenName = args.fixture === 'acceptance' ? 'GLW_ACCEPTANCE_SANDBOX_TOKEN' : config.tokenName;
+  const token = args.fixture === 'local20' ? `local20-synthetic-${args.runId}` : process.env[tokenName];
+  if (!token) throw new Error(`Set ${tokenName} in the parent process environment before running live tests.`);
   const { fixtureManifest, checkoutRoot, groupPath } = readLiveFixture(key, args);
   const profileId = `${key}-${round}-${process.pid}-${Date.now()}`;
   const profile = createLiveTestProfile(TEST_PROFILE_ROOT, profileId, !!process.env.VSCODE_PORTABLE);
@@ -237,7 +258,7 @@ async function runOne(key, round, args, executable, packageInfo) {
   const env = {
     ...profile.environment,
     // The fixture is under the development checkout, but its Git commands must only see fixture repositories.
-    ...(args.fixture === 'acceptance' ? { GIT_CEILING_DIRECTORIES: path.dirname(checkoutRoot) } : {}),
+    ...(['acceptance', 'local20'].includes(args.fixture) ? { GIT_CEILING_DIRECTORIES: path.dirname(checkoutRoot) } : {}),
     ...(args.fixture === 'load' ? { GITLAB_WORKSPACE_RUNTIME_DIR: path.join(userData, 'gitlab-runtime') } : {}),
     ELECTRON_RUN_AS_NODE: undefined,
     GLW_CURRENT_TOKEN: undefined,
@@ -248,6 +269,7 @@ async function runOne(key, round, args, executable, packageInfo) {
     GLW_LIVE_MANIFEST: fixtureManifest,
     GLW_LIVE_GROUP_PATH: groupPath,
     GLW_LIVE_FIXTURE: args.fixture,
+    GLW_LIVE_LOCAL_FIXTURE: args.fixture === 'local20' ? '1' : undefined,
     GLW_LIVE_RUN_ID: args.runId,
     GLW_LIVE_COLD_STARTED_AT: String(Date.now()),
     GLW_LIVE_WORKSPACE_ROOT: checkoutRoot,
@@ -1126,11 +1148,13 @@ async function main() {
   const benchmark = !!startupDiagnostic || process.argv.includes('--benchmark') || process.env.GLW_LIVE_BENCHMARK === '1';
   const baseline = process.argv.includes('--baseline');
   if (baseline && !benchmark) throw new Error('--baseline is only supported in benchmark mode.');
-  const fixture = option('--fixture', benchmark ? 'load' : 'demo');
-  if (!['demo', 'load', 'acceptance'].includes(fixture)) throw new Error('Use --fixture demo, --fixture load, or --fixture acceptance.');
+  const benchmarkFixture = baseline || process.argv.includes('--baseline-vsix') || process.argv.includes('--baseline-version') ? 'load' : 'local20';
+  const fixture = option('--fixture', benchmark ? benchmarkFixture : 'demo');
+  if (!['demo', 'load', 'acceptance', 'local20'].includes(fixture)) throw new Error('Use --fixture demo, --fixture load, --fixture acceptance, or --fixture local20.');
   const label = option('--label', '');
   if (label && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(label)) throw new Error('--label may contain only 1–32 lowercase letters, digits, and hyphens.');
-  const runId = option('--run-id', process.env.GLW_RUN_ID ?? (fixture === 'demo' ? 'demo' : ''));
+  const defaultRunId = fixture === 'demo' ? 'demo' : fixture === 'local20' ? `local20-${Date.now().toString(36)}` : '';
+  const runId = option('--run-id', process.env.GLW_RUN_ID ?? defaultRunId);
   if (!/^[a-z0-9][a-z0-9-]{3,39}$/.test(runId)) throw new Error('Provide --run-id with 4–40 lowercase letters, digits, and hyphens for the selected fixture.');
   const rounds = option('--rounds', startupDiagnostic ? '3' : benchmark ? '10' : '1');
   const roundCount = Number(rounds);
@@ -1141,6 +1165,9 @@ async function main() {
   const heapDiagnostic = process.argv.includes('--heap-diagnostic');
   const gitGui = process.argv.includes('--git-gui') || process.env.GLW_LIVE_GIT_GUI === '1';
   const args = { gitGui, benchmark, baseline, fixture, runId, label, paired, heapDiagnostic, startupDiagnostic };
+  if (fixture === 'local20' && (!benchmark || paired || baseline || heapDiagnostic || startupDiagnostic || gitGui || localGitGui || process.argv.includes('--compare-with'))) {
+    throw new Error('--fixture local20 requires a standalone --benchmark run with no baseline or Git GUI mode.');
+  }
   if (paired && (!baselineVsix || !/^\d+\.\d+\.\d+$/.test(baselineVersion ?? '') ||
     !benchmark || fixture !== 'load' || baseline || localGitGui || gitGui || process.argv.includes('--compare-with'))) {
     throw new Error('Paired load benchmarks require --benchmark, --baseline-vsix <file> and --baseline-version <version>.');
@@ -1243,7 +1270,7 @@ function writeLiveSummary(keys, roundCount, { args, packageInfo, results, failur
     mode: args.startupDiagnostic ? 'startup-diagnostic' : args.heapDiagnostic ? 'heap-diagnostic' :
       args.benchmark ? 'benchmark' : args.gitGui ? 'git-gui' : fixture === 'acceptance' ? 'live-acceptance' : 'live-smoke',
     ...(args.startupDiagnostic ? { startupScenario: args.startupDiagnostic } : {}),
-    fixture, runId, ...(args.paired ? { paired: true } : {}),
+    fixture, runId, ...(fixture === 'local20' ? { transport: 'synthetic-local-only' } : {}), ...(args.paired ? { paired: true } : {}),
     ...(label ? { label } : {}),
     environments: results, failures,
     ...(args.benchmark && !diagnostic ? { performance: keys.map((environment) => {
@@ -1301,7 +1328,7 @@ function writeLiveSummary(keys, roundCount, { args, packageInfo, results, failur
 
 main().catch((error) => {
   const message = error instanceof Error ? error.message : 'Live Extension Host validation failed.';
-  const redacted = ['GLW_CURRENT_TOKEN', 'GLW_LIVE_TOKEN'].reduce((value, name) => {
+  const redacted = ['GLW_CURRENT_TOKEN', 'GLW_LIVE_TOKEN', 'GLW_ACCEPTANCE_SANDBOX_TOKEN'].reduce((value, name) => {
     const token = process.env[name];
     return token ? value.split(token).join('[redacted]') : value;
   }, message);
@@ -1310,4 +1337,5 @@ main().catch((error) => {
 }).finally(() => {
   process.env.GLW_CURRENT_TOKEN = '';
   process.env.GLW_LIVE_TOKEN = '';
+  process.env.GLW_ACCEPTANCE_SANDBOX_TOKEN = '';
 });

@@ -123,4 +123,4 @@ function assertAcceptanceReport(report) {
 }
 
 module.exports = { acceptanceTarget, acceptanceSchema, ownershipFile, acceptancePaths, assertAcceptanceTarget, assertAcceptanceRemote, assertFixturePath,
-  assertFixtureOwnership, readAcceptanceManifest, assertAcceptanceReport };
+  assertFixtureOwnership, readAcceptanceManifest, recordAcceptanceIssue, assertAcceptanceReport };

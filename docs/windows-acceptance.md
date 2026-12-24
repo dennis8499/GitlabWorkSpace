@@ -22,4 +22,25 @@ Use a dedicated GitLab test project for authenticated acceptance. Keep the tests
 | MR review | Run MergeReviewer and ReleaseReviewer from same-project and fork MRs. Verify the native report receipt against both SHAs, including when the cache starts empty. A changed SHA during model selection must prevent launch. Confirm manual comments, approvals and merge use existing GitLab permissions and head SHA rules. |
 | Release tools | Download the latest compatible formal WorkflowKit Release from GitHub or the selected Gitea mirror for both profiles. Verify that VSIX contains no offline package and offers no local ZIP import. Check stable version selection, pagination, interrupted downloads, incorrect digests, source switching and project changes during an operation. Run the ZIP standalone installer separately after extraction. Native installs require an actual workspace Git root (including worktrees), never arbitrary folders or subdirectories. Verify profile conversion in both directions, supported historical and pre-removal baselines, transaction rollback and interrupted recovery, and local modification rejection. Unfinished development records do not block upgrades. Preserve Wiki, personal Skills, work records and reports. UI navigation never installs. Another root’s installation must not enable features or supply its version. Validate source pins, both payload hashes, malformed archives, capacities, managed conflicts and deterministic rebuilds. |
 
-The local GitLab instance currently responds to unauthenticated requests, but a valid isolated test project and test token are still required for authenticated acceptance. Windows 10 22H2 and a live Gitea connection remain explicitly pending until those environments are available.
+Authenticated GitLab acceptance uses a pre-provisioned sandbox namespace with one dedicated project and an unprotected `main` branch. Supply `GLW_ACCEPTANCE_PROJECT_PATH` and `GLW_ACCEPTANCE_SANDBOX_TOKEN`; use a Group Access Token scoped to that sandbox namespace with Developer or Maintainer access and `api` plus `write_repository`. The Extension Host needs the namespace for Group selection and project listing, so the sandbox namespace must contain only this acceptance project. The runner rejects Owner access, creates only a run-specific review branch, Issue and Merge Request, and never creates or deletes a Group or project. Cleanup closes an unfinished run-owned MR, removes its exact Issue and review branch, and keeps the project and MR receipt for audit. Use a fresh run ID each time. Do not use an Owner PAT.
+
+GitLab requires the namespace Owner role to provision a Group Access Token. That role is only needed for one-time token setup; acceptance uses the lower-role sandbox token and never receives the Owner credential.
+
+```powershell
+$RunId = 'acceptance-20261223-01'
+$env:GLW_ACCEPTANCE_PROJECT_PATH = 'grp-sn-maint/gitlab-workspace-acceptance/service'
+node scripts/live-validation.mjs setup-acceptance --run-id $RunId --project-path $env:GLW_ACCEPTANCE_PROJECT_PATH
+node scripts/run-live-extension-tests.mjs --fixture acceptance --run-id $RunId
+node scripts/live-validation.mjs cleanup-acceptance --run-id $RunId --project-path $env:GLW_ACCEPTANCE_PROJECT_PATH
+```
+
+Measure local Repo search with the offline fixture. It creates 20 independent local Git repositories and supplies synthetic GitLab reads inside the Extension Host; no GitLab credential is read and no GitLab network transport is used.
+
+```powershell
+$RunId = 'local20-20261223-01'
+node scripts/live-validation.mjs setup-local20 --run-id $RunId
+node scripts/run-live-extension-tests.mjs --benchmark --fixture local20 --run-id $RunId
+node scripts/live-validation.mjs cleanup-local20 --run-id $RunId
+```
+
+Windows 10 22H2 and a live Gitea connection remain explicitly pending until those environments are available.

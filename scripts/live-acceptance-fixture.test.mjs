@@ -211,7 +211,6 @@ test('acceptance commands reject an unpinned environment before making an authen
 
 test('fixture seeding requires the exact dedicated project remote', t => {
   const f = fixture(t);
-  const project = f.manifest.project.path;
-  assert.doesNotThrow(() => assertAcceptanceRemote(acceptanceTarget.url + '/' + project + '.git', project));
-  assert.throws(() => assertAcceptanceRemote(acceptanceTarget.url + '/other/service.git', project), /dedicated project/);
+  assert.doesNotThrow(() => assertAcceptanceRemote(`${acceptanceTarget.url}/${projectPath}.git`, projectPath));
+  assert.throws(() => assertAcceptanceRemote(`${acceptanceTarget.url}/other/service.git`, projectPath), /dedicated project/);
 });

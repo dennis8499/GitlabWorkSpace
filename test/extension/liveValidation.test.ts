@@ -46,6 +46,44 @@ function fixtureRepositoryPath(...parts: string[]): string {
   return process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved;
 }
 
+function createLocal20Transport(baseUrl: string, manifest: { group: { id: number; fullPath: string }; resources: { projects: Array<{ id: number; name: string; path: string; path_with_namespace: string }> } }, expectedToken: string): typeof fetch {
+  const origin = new URL(baseUrl).origin;
+  const group = { id: manifest.group.id, name: manifest.group.fullPath.split('/').at(-1), full_path: manifest.group.fullPath,
+    web_url: `${baseUrl}/groups/${manifest.group.fullPath}`, visibility: 'private' };
+  const projects = manifest.resources.projects.map((item) => ({
+    ...item, web_url: `${baseUrl}/${item.path_with_namespace}`, http_url_to_repo: `${baseUrl}/${item.path_with_namespace}.git`,
+    ssh_url_to_repo: null, default_branch: 'main', empty_repo: false,
+    namespace: { id: manifest.group.id, name: group.name, full_path: manifest.group.fullPath },
+    permissions: { project_access: { access_level: 40 }, group_access: null }
+  }));
+  const json = (value: unknown, status = 200): Response => new Response(JSON.stringify(value), {
+    status, headers: { 'content-type': 'application/json; charset=utf-8' }
+  });
+  return async (input, init) => {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input.toString() : input.url);
+    if (url.origin !== origin) throw new Error('The local20 transport blocked an external GitLab request.');
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    if (headers.get('PRIVATE-TOKEN') !== expectedToken) return json({ message: 'Unauthorized' }, 401);
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    const route = url.pathname.replace(/^\/api\/(?:v\d+\/)?/, '');
+    if (route === 'user' && method === 'GET') return json({ id: 8801, username: 'local20-fixture', name: 'Local 20 Repo Fixture' });
+    if (route === 'metadata' && method === 'GET' || route === 'version' && method === 'GET') {
+      return json({ version: process.env.GLW_LIVE_EXPECTED_GITLAB_VERSION, revision: 'local-fixture', enterprise: false });
+    }
+    if (route === 'graphql' && method === 'POST') {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      const aliases = [...body.matchAll(/(type\d+):\s*__type\(name:\s*"([A-Za-z_][A-Za-z0-9_]*)"\)/g)].map((match) => match[1]);
+      return json({ data: Object.fromEntries(aliases.map((alias) => [alias, null])) });
+    }
+    if (route === 'groups' && method === 'GET') return json([group]);
+    if (route === `groups/${manifest.group.id}` && method === 'GET') return json(group);
+    if (route.startsWith(`groups/${manifest.group.id}/projects`) && method === 'GET') return json(projects);
+    if (route.startsWith(`groups/${manifest.group.id}/`) && method === 'GET') return json([]);
+    if (method !== 'GET') throw new Error(`The local20 transport rejected unexpected write ${method} ${route}.`);
+    return json([]);
+  };
+}
+
 suite('Live GitLab Workspace Webview validation', function () {
   this.timeout(240_000);
 
@@ -383,10 +421,15 @@ suite('Live GitLab Workspace Webview validation', function () {
   const reportPath = process.env.GLW_LIVE_REPORT!;
   const fixture = process.env.GLW_LIVE_FIXTURE ?? 'demo';
   const runId = process.env.GLW_LIVE_RUN_ID ?? 'demo';
-  assert.ok(fixture === 'demo' || fixture === 'load' || fixture === 'acceptance', 'the selected fixture is recognized');
+  assert.ok(fixture === 'demo' || fixture === 'load' || fixture === 'acceptance' || fixture === 'local20', 'the selected fixture is recognized');
   const acceptanceFixture = fixture === 'acceptance' ? loadLiveAcceptance(runId) : undefined;
+  const localFixture = fixture === 'local20';
+  if (localFixture) {
+    assert.equal(process.env.GLW_LIVE_LOCAL_FIXTURE, '1', 'local20 is explicitly isolated from the real GitLab transport');
+    assert.match(process.env.GLW_LIVE_TOKEN ?? '', /^local20-synthetic-/, 'local20 uses only a synthetic in-process credential');
+  }
   const acceptance: Record<string, 'PASS'> = {};
-  const expectedRepoCount = acceptanceFixture ? 1 : fixture === 'load' ? 20 : 3;
+  const expectedRepoCount = acceptanceFixture ? 1 : fixture === 'load' || localFixture ? 20 : 3;
   const benchmarkRun = process.env.GLW_LIVE_BENCHMARK === '1';
   const baselineBenchmark = process.env.GLW_LIVE_BENCHMARK_BASELINE === '1';
   const heapDiagnostic = process.env.GLW_LIVE_HEAP_DIAGNOSTIC === '1';
@@ -402,8 +445,15 @@ suite('Live GitLab Workspace Webview validation', function () {
 
   const originalFetch = globalThis.fetch;
   let gitLabOffline = false;
+  const local20Transport = localFixture
+    ? createLocal20Transport(baseUrl, JSON.parse(readFileSync(process.env.GLW_LIVE_MANIFEST!, 'utf8')) as {
+      group: { id: number; fullPath: string };
+      resources: { projects: Array<{ id: number; name: string; path: string; path_with_namespace: string }> };
+    }, token)
+    : undefined;
   const { fetch: recordFetch, metrics, requestCount } = observeGitLabApi(baseUrl, async (input, init) => {
     if (gitLabOffline) throw new TypeError('The isolated GitLab transport is offline.');
+    if (local20Transport) return local20Transport(input, init);
     return originalFetch(input, init);
   });
   api.setFetchForTesting(recordFetch);
@@ -535,7 +585,7 @@ suite('Live GitLab Workspace Webview validation', function () {
 
     const localSearchMs: number[] = [];
     let localSearchApiRequests = 0;
-    if (fixture === 'load') {
+    if (fixture === 'load' || localFixture) {
       const selectedPath = repoPaths.at(-1);
       assert.ok(selectedPath, 'the load manifest contains the selected test Repo');
       const apiRequestsBeforeSearch = requestCount();
@@ -547,7 +597,7 @@ suite('Live GitLab Workspace Webview validation', function () {
         localSearchMs.push(sample.elapsedMs);
       }
       localSearchApiRequests = requestCount() - apiRequestsBeforeSearch;
-      if (!benchmarkRun) assert.equal(localSearchApiRequests, 0, 'local Repo filtering makes no GitLab requests');
+      if (localFixture || !benchmarkRun) assert.equal(localSearchApiRequests, 0, 'local Repo filtering makes no GitLab requests');
       await ui.measureLocalFilter('input[aria-label="搜尋 Repo"]', '', '.clone-list-column .count');
     }
 
@@ -566,7 +616,7 @@ suite('Live GitLab Workspace Webview validation', function () {
     const fixtureRepos = repoPaths.map((repoPath) => fixtureRepositoryPath(workspaceRoot, path.posix.basename(repoPath)));
     const discoveredFixtureRepos = async () => {
       const { repositories } = await api.getGitRepositoryState();
-      if (fixture !== 'load') return repositories.length >= expectedRepoCount + 1;
+      if (fixture !== 'load' && !localFixture) return repositories.length >= expectedRepoCount + 1;
       const discovered = new Set(repositories.map((repo) => fixtureRepositoryPath(repo.path)));
       return fixtureRepos.every((repo) => discovered.has(repo));
     };
@@ -644,6 +694,7 @@ suite('Live GitLab Workspace Webview validation', function () {
     const report = {
       schema: 'GitLabWorkspaceLiveExtensionEvidence/v1', generatedAt: new Date().toISOString(),
       environment, baseUrl, expectedGitLabVersion, version: api.session.metadata?.version, revision: api.session.metadata?.revision ?? null,
+      transport: localFixture ? 'synthetic-local-only' : 'gitlab-http',
       vscodeVersion: vscode.version, currentUserId: connected.id, selectedGroup: group.full_path,
       testedArtifact: { vsix: process.env.GLW_LIVE_VSIX, sha256: process.env.GLW_LIVE_VSIX_SHA256, version: extension.packageJSON.version },
       projects: groupPath, visibleRepoCount,
@@ -707,7 +758,10 @@ interface LiveAcceptanceManifest {
   userId: number;
   checkoutRoot: string;
   group: { id: number; fullPath: string };
-  project: { id: number; path: string; sourceBranch: string; baseSha: string; headSha: string; mergeRequestIid: number; acceptanceIssueIid?: number };
+  project: {
+    id: number; path: string; baseBranch: string; targetBranch: string; sourceBranch: string; baseSha: string; headSha: string;
+    mergeRequestIid: number; acceptanceIssueIid?: number;
+  };
 }
 
 function loadLiveAcceptance(runId: string): LiveAcceptanceManifest {
@@ -733,7 +787,10 @@ async function exerciseGitLabAcceptance(api: TestExtensionApi, manifest: LiveAcc
   const { project } = manifest;
   const serverProject = await client.getProject(project.id);
   assert.equal(serverProject.path_with_namespace, project.path);
-  assert.equal(serverProject.permissions?.group_access?.access_level, 50, 'the fixture account has owner access through its group');
+  const sandboxAccess = serverProject.permissions?.group_access?.access_level ?? serverProject.permissions?.project_access?.access_level;
+  assert.ok(Number.isSafeInteger(sandboxAccess) && sandboxAccess! >= 30 && sandboxAccess! <= 40,
+    'the fixture uses Developer or Maintainer access without Owner permissions');
+  assert.equal(serverProject.default_branch, project.baseBranch, 'the dedicated project default branch is the acceptance target');
   passed['account-and-group'] = 'PASS';
 
   // VS Code suppresses modal prompts in Extension Test mode. Match the real request before supplying the fixture's decision.
@@ -825,10 +882,11 @@ async function exerciseGitLabAcceptance(api: TestExtensionApi, manifest: LiveAcc
   const version = await client.findMergeRequestDiffVersion(project.id, iid, refs);
   assert.ok(version, 'the MR has a fixed diff version for the recorded refs');
   const beforeDiff = metrics.length;
+  const reviewFile = `validation/review-${runId}.md`;
   await vscode.commands.executeCommand('gitlabWorkspace.openReviewerMode');
   await host.dispatchMessage({ type: 'selectMergeRequest', projectId: project.id, iid });
   await host.dispatchMessage({ type: 'loadMergeRequestSection', section: 'diffs', projectId: project.id, iid });
-  await ui.waitUntil("Array.from(document.querySelectorAll('.mr-native-diff')).some(button => button.textContent.includes('validation/review.md'))",
+  await ui.waitUntil(`Array.from(document.querySelectorAll('.mr-native-diff')).some(button => button.textContent.includes(${JSON.stringify(reviewFile)}))`,
     30_000, 'the Webview shows the committed file in the fixed diff');
   assert.ok(metrics.slice(beforeDiff).some(metric => metric.method === 'GET' &&
     metric.path === 'projects/' + project.id + '/merge_requests/' + iid + '/versions/' + version && metric.status === 200),
@@ -836,7 +894,7 @@ async function exerciseGitLabAcceptance(api: TestExtensionApi, manifest: LiveAcc
   const diff = await client.getMergeRequestDiffVersion(project.id, iid, version, refs);
   assert.deepEqual(diff.diffRefs, refs);
   assert.equal(diff.truncated, false);
-  assert.ok(diff.diffs.some(file => file.new_path === 'validation/review.md' && file.new_file === true && file.diff.includes('Fixture ' + runId)));
+  assert.ok(diff.diffs.some(file => file.new_path === reviewFile && file.new_file === true && file.diff.includes('Fixture ' + runId)));
   const reportTab = "Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === '留言與核准')";
   await ui.waitUntil('Boolean(' + reportTab + ')', 15_000, 'the Webview shows the MR report tab');
   await ui.evaluate('(' + reportTab + ').click()');
@@ -853,7 +911,7 @@ async function exerciseGitLabAcceptance(api: TestExtensionApi, manifest: LiveAcc
   assert.equal(metrics.filter(metric => metric.method === 'POST' && metric.path.endsWith('/approve')).length, 0);
   passed['merge-request'] = 'PASS';
 
-  const main = await client.getRepositoryBranch(project.id, 'main');
+  const main = await client.getRepositoryBranch(project.id, project.targetBranch);
   assert.notEqual(main.commit.id, project.baseSha);
   const notificationRevision = api.getNotificationsForTesting().revision;
   await confirm('showWarningMessage', '更新預設分支', [manifest.group.fullPath],

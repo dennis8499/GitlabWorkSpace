@@ -524,7 +524,7 @@
     "url": "https://github.com/dennis8499/GitlabWorkSpace.git"
   },
   "scripts": {
-    "benchmark:live": "npm run package && node scripts/run-live-extension-tests.mjs --benchmark",
+    "benchmark:live": "npm run package && node scripts/run-live-extension-tests.mjs --benchmark --fixture local20",
     "benchmark:performance": "npm run compile && node --expose-gc scripts/performance-benchmark.cjs",
     "build:dev": "npm run compile && npm run build:webview",
     "build:webview": "npm run typecheck:webview && vite build --config vite.dashboard.config.mjs",
