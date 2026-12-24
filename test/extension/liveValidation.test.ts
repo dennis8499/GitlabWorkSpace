@@ -236,7 +236,9 @@ suite('Live GitLab Workspace Webview validation', function () {
       mkdirSync(emptyRepo, { recursive: true });
       execFileSync('git', ['init', '-b', 'main'], { cwd: emptyRepo, stdio: 'ignore', windowsHide: true });
       const nativeGitExtension = await vscode.extensions.getExtension('vscode.git')!.activate() as { getAPI(version: number): { openRepository(root: vscode.Uri): Promise<unknown> } };
-      assert.ok(await nativeGitExtension.getAPI(1).openRepository(vscode.Uri.file(emptyRepo)));
+      // Git's openRepository API can return undefined while the Repo is being
+      // registered. The picker below verifies the actual native state.
+      await nativeGitExtension.getAPI(1).openRepository(vscode.Uri.file(emptyRepo));
       await nativeSelectGitRepository(ui, page, 'empty-repo');
       await ui.waitUntil(`document.querySelector('.git-repo-heading strong')?.textContent === 'empty-repo' && document.querySelector('.git-center .git-empty-list')?.textContent?.includes('尚無提交歷史')`, 15_000, 'An unborn Repo opens its empty graph.');
       assert.equal(await ui.count('.git-wip-row'), 1);
@@ -251,7 +253,7 @@ suite('Live GitLab Workspace Webview validation', function () {
       compatibility.rapidRepoSwitching = 'PASS';
       const worktreeRoot = path.join(path.dirname(workspaceRoot), 'validation-worktree');
       execFileSync('git', ['worktree', 'add', '-b', 'validation/worktree', worktreeRoot, 'HEAD'], { cwd: workspaceRoot, stdio: 'ignore', windowsHide: true });
-      assert.ok(await nativeGitExtension.getAPI(1).openRepository(vscode.Uri.file(worktreeRoot)));
+      await nativeGitExtension.getAPI(1).openRepository(vscode.Uri.file(worktreeRoot));
       await nativeSelectGitRepository(ui, page, 'validation-worktree');
       await ui.waitUntil(`document.querySelector('button.git-branch-picker > .git-picker-label')?.textContent?.trim() === 'validation/worktree ▾' && !!document.querySelector('.git-commit-row:not(.git-wip-row)')`, 15_000, 'The linked Worktree shows its own branch and shared commit history.');
       compatibility.worktree = 'PASS';
@@ -263,7 +265,7 @@ suite('Live GitLab Workspace Webview validation', function () {
       execFileSync('git', ['-c', 'user.name=Native Validation', '-c', 'user.email=native-validation@example.test', 'commit', '-m', 'Submodule fixture'], { cwd: moduleSource, stdio: 'ignore', windowsHide: true });
       execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', moduleSource, 'validation-module'], { cwd: workspaceRoot, stdio: 'ignore', windowsHide: true });
       const submoduleRoot = path.join(workspaceRoot, 'validation-module');
-      assert.ok(await nativeGitExtension.getAPI(1).openRepository(vscode.Uri.file(submoduleRoot)));
+      await nativeGitExtension.getAPI(1).openRepository(vscode.Uri.file(submoduleRoot));
       await nativeSelectGitRepository(ui, page, 'validation-module');
       await ui.waitUntil(`document.querySelector('.git-repo-heading strong')?.textContent === 'validation-module' && document.querySelector('.git-commit-list')?.textContent?.includes('Submodule fixture')`, 15_000, 'The Submodule resolves its gitdir file and shows its own commit history.');
       compatibility.submodule = 'PASS';

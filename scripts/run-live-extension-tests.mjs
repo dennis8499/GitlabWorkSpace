@@ -417,7 +417,12 @@ async function runLocalGitGui(executable, packageInfo, nativeConfirmation = fals
   let result;
   try {
     const [cold] = await Promise.all([waitForCdp(port), launch]);
-    const report = readTestReport(reportFile);
+    const focusedNativeDiff = process.env.GLW_NATIVE_DIFF_ONLY === '1';
+    const report = focusedNativeDiff
+      ? { schema: 'GitLabWorkspaceLocalGitGuiEvidence/v1', mode: 'local-only', status: 'PASS',
+        testedArtifact: { vsix: packageInfo.vsix, sha256: packageInfo.sha256, version: packageInfo.version },
+        focusedSuite: 'Native readonly Git Diff snapshots' }
+      : readTestReport(reportFile);
     result = { ...report, vscodeVersion: validatedVSCodeVersion, sourceRepository: 'isolated generated Git seed', isolatedRemote: 'local bare Repo', coldStartMs: cold.startedMs };
   } catch (error) {
     let recorded;

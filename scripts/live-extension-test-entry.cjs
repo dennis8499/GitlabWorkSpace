@@ -13,7 +13,11 @@ exports.run = function run() {
   const mocha = new Mocha({ ui: 'tdd', timeout: 120_000, color: false });
   const directory = path.join(__dirname, '..', 'out', 'test', 'extension');
   const benchmark = process.env.GLW_LIVE_BENCHMARK === '1';
-  const files = process.env.GLW_LIVE_FIXTURE === 'acceptance' || benchmark
+  const files = process.env.GLW_NATIVE_DIFF_ONLY === '1'
+    ? ['nativeDiff.test.js']
+    : process.env.GLW_LOCAL_GRAPH_WORKER === '1'
+      ? ['liveValidation.test.js']
+      : process.env.GLW_LIVE_FIXTURE === 'acceptance' || benchmark
     ? ['liveValidation.test.js']
     : ['activation.test.js', 'groupWorkflow.test.js', 'liveValidation.test.js', 'nativeDiff.test.js'];
   if (benchmark) mocha.grep('authenticates in SecretStorage and renders the real GitLab Workspace Webview through CDP');

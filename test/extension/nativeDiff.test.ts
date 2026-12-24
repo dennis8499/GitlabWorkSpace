@@ -56,10 +56,13 @@ suite('Native readonly Git Diff snapshots', function () {
       { uri: vscode.Uri.file(root), name: 'Native Diff fixture' }), true);
     await added;
     try {
+      // Opening can resolve before VS Code's Git extension returns its public
+      // Repository handle. The target Extension Host state is the contract used
+      // by the subsequent Diff action, so let that registration settle below.
       const repository = await native.openRepository(vscode.Uri.file(root));
-      assert.ok(repository); await repository.status();
+      if (repository) await repository.status();
       let id: string | undefined;
-      for (let attempt = 0; attempt < 100 && !id; attempt++) {
+      for (let attempt = 0; attempt < 300 && !id; attempt++) {
         id = (await api.getGitRepositoryState()).repositories.find(repo => path.resolve(repo.path).toLowerCase() === path.resolve(root).toLowerCase())?.id;
         if (!id) await new Promise(resolve => setTimeout(resolve, 50));
       }
