@@ -1,11 +1,11 @@
-const { lstatSync, readFileSync, realpathSync } = require('node:fs');
-const { createHash } = require('node:crypto');
+const { lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } = require('node:fs');
+const { createHash, randomUUID } = require('node:crypto');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 
 const { gitlab } = require('../release-target.json');
 const acceptanceTarget = Object.freeze({ environment: 'current', version: gitlab.version, url: gitlab.url });
-const acceptanceSchema = 'GitLabWorkspaceAcceptanceFixture/v1';
+const acceptanceSchema = 'GitLabWorkspaceAcceptanceFixture/v2';
 const ownershipFile = '.gitlab-workspace-acceptance-owner';
 const acceptanceChecks = Object.freeze(['account-and-group', 'http-clone-and-sync', 'issue-lifecycle', 'issue-discussion-and-time', 'merge-request']);
 const gitLabId = value => Number.isSafeInteger(value) && value > 0;
@@ -21,8 +21,7 @@ function acceptancePaths(repository, runId) {
   return {
     root, runDirectory, slug,
     manifest: path.join(runDirectory, 'current-acceptance.json'),
-    checkout: path.join(realpathSync(tmpdir()), 'gitlab-workspace-acceptance', repositoryKey, slug),
-    group: `grp-sn-maint/gitlab-workspace-live-validation/${slug}`
+    checkout: path.join(realpathSync(tmpdir()), 'gitlab-workspace-acceptance', repositoryKey, slug)
   };
 }
 
@@ -63,23 +62,56 @@ function readAcceptanceManifest(repository, runId, options = {}) {
   if (value.schema !== acceptanceSchema || value.runId !== runId ||
       typeof value.checkoutRoot !== 'string' || !path.isAbsolute(value.checkoutRoot) || path.relative(locations.checkout, value.checkoutRoot) !== '' ||
       !['preparing', 'ready', 'cleaned'].includes(value.phase) ||
-      typeof value.ownerMarker !== 'string' || !value.ownerMarker.startsWith(`${locations.slug}-`) || !gitLabId(value.parentId) || !gitLabId(value.userId)) {
+      typeof value.ownerMarker !== 'string' || !value.ownerMarker.startsWith(`${locations.slug}-`) || !gitLabId(value.userId)) {
     throw new Error('The acceptance manifest does not match this run.');
   }
   assertAcceptanceTarget(value.environment, value.url, value.version);
-  if (value.group && (!gitLabId(value.group.id) || value.group.fullPath !== locations.group)) {
-    throw new Error('The acceptance group does not match this run.');
-  }
   const project = value.project;
-  if (project && (!gitLabId(project.id) || project.path !== `${locations.group}/service`)) {
+  if (value.group && (!gitLabId(value.group.id) || typeof value.group.fullPath !== 'string' || !value.group.fullPath)) {
+    throw new Error('The acceptance project namespace does not match its manifest.');
+  }
+  if (project && (!gitLabId(project.id) || typeof project.path !== 'string' || !project.path ||
+      !value.group || project.path !== `${value.group.fullPath}/${project.path.split('/').at(-1)}` ||
+      options.projectPath !== undefined && project.path !== options.projectPath)) {
     throw new Error('The acceptance project does not match this run.');
+  }
+  if (project?.acceptanceIssueIid !== undefined && !gitLabId(project.acceptanceIssueIid)) {
+    throw new Error('The acceptance Issue identity does not match this run.');
   }
   if (!options.allowIncomplete) {
     if (value.phase !== 'ready' || !value.group || !project || !commitSha(project.baseSha) || !commitSha(project.headSha) ||
+        project.baseBranch !== 'main' || project.targetBranch !== 'main' ||
         project.sourceBranch !== `validation/${runId}/review` || !gitLabId(project.mergeRequestIid)) {
       throw new Error('The acceptance fixture is incomplete.');
     }
     assertFixtureOwnership(value.checkoutRoot, value.ownerMarker);
+  }
+  return value;
+}
+
+function recordAcceptanceIssue(repository, runId, issue, options = {}) {
+  const locations = acceptancePaths(repository, runId);
+  const file = options.file ?? locations.manifest;
+  const value = readAcceptanceManifest(repository, runId, { ...options, file });
+  const project = value.project;
+  if (value.phase !== 'ready' || !project || !gitLabId(issue?.iid) || issue.project_id !== project.id ||
+      issue.title !== `Acceptance Issue ${runId}` || issue.author?.id !== value.userId) {
+    throw new Error('The Issue does not belong to this acceptance run.');
+  }
+  if (project.acceptanceIssueIid !== undefined && project.acceptanceIssueIid !== issue.iid) {
+    throw new Error('This acceptance run already records a different Issue.');
+  }
+  if (project.acceptanceIssueIid === issue.iid) return value;
+
+  project.acceptanceIssueIid = issue.iid;
+  assertFixturePath(file, locations.manifest, false);
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+  try {
+    renameSync(temporary, file);
+  } catch (error) {
+    try { unlinkSync(temporary); } catch { /* Keep the original rename error. */ }
+    throw error;
   }
   return value;
 }

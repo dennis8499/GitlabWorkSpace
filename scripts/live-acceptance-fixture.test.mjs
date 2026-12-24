@@ -8,8 +8,11 @@ import { fileURLToPath } from 'node:url';
 import acceptance from './live-acceptance-fixture.cjs';
 import { cleanupAcceptance } from './live-validation.mjs';
 
-const { acceptanceTarget, acceptanceSchema, ownershipFile, acceptancePaths, readAcceptanceManifest, assertAcceptanceReport, assertAcceptanceRemote, assertFixturePath } = acceptance;
+const { acceptanceTarget, acceptanceSchema, ownershipFile, acceptancePaths, readAcceptanceManifest, recordAcceptanceIssue,
+  assertAcceptanceReport, assertAcceptanceRemote, assertFixturePath } = acceptance;
 const runId = 'fixture-1';
+const projectPath = 'grp-sn-maint/acceptance-sandbox';
+const groupPath = 'grp-sn-maint';
 
 function fixture(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'glw-acceptance-test-'));
@@ -25,9 +28,9 @@ function fixture(t) {
   const ownerMarker = locations.slug + '-unique';
   const manifest = {
     ...acceptanceTarget, schema: acceptanceSchema, phase: 'ready', runId, checkoutRoot: locations.checkout,
-    parentId: 1, userId: 2, ownerMarker, group: { id: 3, fullPath: locations.group },
-    project: { id: 4, path: locations.group + '/service', baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40),
-      sourceBranch: 'validation/' + runId + '/review', mergeRequestIid: 1 }
+    userId: 2, ownerMarker, group: { id: 3, fullPath: groupPath },
+    project: { id: 4, path: projectPath, baseBranch: 'main', targetBranch: 'main', baseSha: 'a'.repeat(40),
+      headSha: 'b'.repeat(40), sourceBranch: 'validation/' + runId + '/review', mergeRequestIid: 1 }
   };
   mkdirSync(locations.runDirectory, { recursive: true });
   mkdirSync(locations.checkout, { recursive: true });
@@ -35,38 +38,62 @@ function fixture(t) {
   const save = () => writeFileSync(locations.manifest, JSON.stringify(manifest));
   save();
 
-  const description = 'GitLab Workspace isolated live-validation fixture; owner=' + ownerMarker;
-  let group = { id: 3, full_path: locations.group, parent_id: 1, description };
-  const projects = [{ id: 4, path_with_namespace: locations.group + '/service', description }];
+  let branch = { commit: { id: manifest.project.headSha } };
   const requests = [];
+  const issues = [];
+  const project = { id: 4, path: 'acceptance-sandbox', path_with_namespace: projectPath, default_branch: 'main', empty_repo: false,
+    http_url_to_repo: `${acceptanceTarget.url}/${projectPath}.git`, namespace: { id: 3, full_path: groupPath },
+    permissions: { project_access: { access_level: 40 } } };
+  const mergeRequest = { iid: 1, state: 'merged', source_branch: manifest.project.sourceBranch, target_branch: 'main', description: `Run: ${runId}` };
+  const branchRoute = `projects/4/repository/branches/${encodeURIComponent(manifest.project.sourceBranch)}`;
   const client = {
     key: acceptanceTarget.environment, url: new URL(acceptanceTarget.url),
-    async request(route, options) {
-      requests.push({ route, method: options?.method ?? 'GET' });
+    async request(route, options = {}) {
+      requests.push({ route, method: options.method ?? 'GET' });
+      if (route === 'version') return { version: acceptanceTarget.version };
+      if (route === 'metadata') return { version: acceptanceTarget.version, enterprise: false };
       if (route === 'user') return { id: 2 };
-      if (route === 'groups/' + encodeURIComponent(locations.group)) return group;
-      if (route === 'groups/3' && options?.method === 'DELETE') { group = undefined; return; }
+      if (route === `projects/${encodeURIComponent(projectPath)}`) return project;
+      if (route === 'groups/3') return { id: 3, full_path: groupPath, permissions: { group_access: { access_level: 40 } } };
+      if (route === 'projects/4/merge_requests/1') return mergeRequest;
+      const issueRoute = route.match(/^projects\/4\/issues\/(\d+)$/);
+      if (issueRoute) {
+        const issue = issues.find(item => item.iid === Number(issueRoute[1]));
+        if (options.method === 'DELETE') {
+          if (issue) issues.splice(issues.indexOf(issue), 1);
+          return undefined;
+        }
+        if (!issue && options.tolerate404) return undefined;
+        return issue;
+      }
+      if (route === branchRoute && options.method === 'DELETE') { branch = undefined; return; }
+      if (route === branchRoute && !branch && options.tolerate404) return undefined;
+      if (route === branchRoute && branch) return branch;
       throw new Error('Unexpected acceptance request ' + route);
     },
-    async pages(route) { return route.endsWith('/subgroups') ? [] : projects; }
+    async pages(route) {
+      if (route.includes('/projects?')) return [project];
+      if (route.includes('/issues?')) return issues.map(({ iid, title, author }) => ({ iid, title, author }));
+      return [];
+    }
   };
-  return { root, locations, manifest, save, requests, client, projects };
+  return { root, locations, manifest, save, requests, client, branchRoute, issues };
 }
 
-test('acceptance binds its manifest to the run, version, group and existing checkout', t => {
+test('acceptance binds its manifest to the run, version, project and existing checkout', t => {
   const f = fixture(t);
-  assert.deepEqual(readAcceptanceManifest(f.root, runId), f.manifest);
-  f.manifest.group.fullPath += '-other';
+  assert.deepEqual(readAcceptanceManifest(f.root, runId, { projectPath }), f.manifest);
+  f.manifest.project.path += '-other';
   f.save();
-  assert.throws(() => readAcceptanceManifest(f.root, runId), /group does not match/);
-  f.manifest.group.fullPath = f.locations.group;
+  assert.throws(() => readAcceptanceManifest(f.root, runId, { projectPath }), /project does not match/);
+  f.manifest.project.path = projectPath;
   f.manifest.url = 'https://gitlab.example.invalid';
   f.save();
-  assert.throws(() => readAcceptanceManifest(f.root, runId), /isolated CE/);
+  assert.throws(() => readAcceptanceManifest(f.root, runId, { projectPath }), /isolated CE/);
   f.manifest.url = acceptanceTarget.url;
   f.save();
   writeFileSync(path.join(f.locations.checkout, ownershipFile), 'a different run');
-  assert.throws(() => readAcceptanceManifest(f.root, runId), /ownership differs/);
+  assert.throws(() => readAcceptanceManifest(f.root, runId, { projectPath }), /ownership differs/);
 });
 
 test('acceptance reads a Windows checkout when the Host uses different drive-letter casing', { skip: process.platform !== 'win32' }, t => {
@@ -92,72 +119,71 @@ test('acceptance rejects a checkout path outside the recorded run or missing its
   }
 });
 
-test('acceptance cleanup preserves a group that contains an unexpected project', async t => {
+test('acceptance records only the Issue created by its run', t => {
   const f = fixture(t);
-  f.projects.push({ id: 5, path_with_namespace: f.locations.group + '/other' });
-  await assert.rejects(cleanupAcceptance(f.client, runId, f.root), /outside its manifest/);
-  assert.equal(f.requests.some(request => request.method === 'DELETE'), false);
-  assert.equal(existsSync(f.locations.checkout), true);
-  assert.equal(readAcceptanceManifest(f.root, runId).phase, 'ready');
+  const issue = { iid: 10, project_id: 4, title: `Acceptance Issue ${runId}`, author: { id: 2 } };
+  const recorded = recordAcceptanceIssue(f.root, runId, issue, { projectPath });
+  assert.equal(recorded.project.acceptanceIssueIid, 10);
+  assert.equal(readAcceptanceManifest(f.root, runId).project.acceptanceIssueIid, 10);
+  assert.throws(() => recordAcceptanceIssue(f.root, runId, { ...issue, iid: 11 }, { projectPath }), /different Issue/);
 });
 
-test('acceptance cleanup deletes only the recorded group and retains its receipt', async t => {
+test('acceptance cleanup deletes only the recorded Issue and branch and retains the project and MR receipt', async t => {
   const f = fixture(t);
-  const outcome = await cleanupAcceptance(f.client, runId, f.root);
-  assert.equal(outcome.deleted, true);
-  assert.deepEqual(f.requests.filter(request => request.method === 'DELETE'), [{ route: 'groups/3', method: 'DELETE' }]);
+  const title = `Acceptance Issue ${runId}`;
+  recordAcceptanceIssue(f.root, runId, { iid: 10, project_id: 4, title, author: { id: 2 } }, { projectPath });
+  f.issues.push(
+    { iid: 10, project_id: 4, title, author: { id: 2 }, description: '' },
+    { iid: 11, project_id: 4, title, author: { id: 2 }, description: 'Unrelated Issue with the same title' }
+  );
+  const outcome = await cleanupAcceptance(f.client, runId, f.root, projectPath);
+  assert.equal(outcome.branchDeleted, true);
+  assert.equal(outcome.issueDeleted, true);
+  assert.equal(outcome.mergeRequestRetained, true);
+  assert.equal(outcome.projectRetained, true);
+  assert.deepEqual(f.requests.filter(request => request.method === 'DELETE'), [
+    { route: 'projects/4/issues/10', method: 'DELETE' },
+    { route: f.branchRoute, method: 'DELETE' }
+  ]);
+  assert.equal(f.requests.some(request => request.method === 'DELETE' && request.route.startsWith('groups/')), false);
+  assert.deepEqual(f.issues.map(issue => issue.iid), [11]);
   assert.equal(existsSync(f.locations.checkout), false);
   assert.equal(JSON.parse(readFileSync(f.locations.manifest, 'utf8')).phase, 'cleaned');
 });
 
-test('acceptance cleanup confirms deferred deletion without sending another delete', async t => {
+test('acceptance cleanup refuses ambiguous Issues when the run did not record an IID', async t => {
   const f = fixture(t);
-  const groupRoute = 'groups/' + encodeURIComponent(f.locations.group);
-  const request = f.client.request;
-  const group = await request(groupRoute);
-  let pendingReads = 2;
-  f.client.request = async (route, options) => {
-    const result = await request(route, options);
-    if (route !== groupRoute || result || pendingReads === 0) return result;
-    pendingReads -= 1;
-    return group;
-  };
-  await assert.rejects(cleanupAcceptance(f.client, runId, f.root), /has not completed fixture deletion/);
+  const title = `Acceptance Issue ${runId}`;
+  f.issues.push(
+    { iid: 10, project_id: 4, title, author: { id: 2 } },
+    { iid: 11, project_id: 4, title, author: { id: 2 } }
+  );
+  await assert.rejects(cleanupAcceptance(f.client, runId, f.root, projectPath), /IID is not recorded/);
+  assert.equal(f.requests.some(request => ['DELETE', 'PUT'].includes(request.method)), false);
+  assert.deepEqual(f.issues.map(issue => issue.iid), [10, 11]);
   assert.equal(existsSync(f.locations.checkout), true);
-  assert.equal((await cleanupAcceptance(f.client, runId, f.root)).deleted, true);
-  assert.deepEqual(f.requests.filter(request => request.method === 'DELETE'), [{ route: 'groups/3', method: 'DELETE' }]);
-  assert.equal(existsSync(f.locations.checkout), false);
+  assert.equal(readAcceptanceManifest(f.root, runId, { allowIncomplete: true }).phase, 'ready');
 });
 
-test('interrupted acceptance setup can recover only its marked group and project', async t => {
+test('acceptance cleanup refuses a branch whose head changed after setup', async t => {
   const f = fixture(t);
-  f.manifest.phase = 'preparing';
-  delete f.manifest.group;
-  delete f.manifest.project;
-  f.save();
-  const expectedMarker = f.projects[0].description;
-  f.projects[0].description = 'an unrelated project';
-  await assert.rejects(cleanupAcceptance(f.client, runId, f.root), /outside its manifest/);
-  assert.equal(f.requests.some(request => request.method === 'DELETE'), false);
-  f.projects[0].description = expectedMarker;
-  assert.equal((await cleanupAcceptance(f.client, runId, f.root)).deleted, true);
-  const receipt = readAcceptanceManifest(f.root, runId, { allowIncomplete: true });
-  assert.equal(receipt.group.id, 3);
-  assert.equal(receipt.project.id, 4);
-  assert.equal(receipt.phase, 'cleaned');
-});
-
-test('acceptance cleanup reports a preserved local directory and still removes the marked remote group', async t => {
-  const f = fixture(t);
-  f.manifest.phase = 'preparing';
-  f.save();
-  rmSync(path.join(f.locations.checkout, ownershipFile));
-  const local = path.join(f.locations.checkout, 'local.txt');
-  writeFileSync(local, 'keep this content');
-  const receipt = await cleanupAcceptance(f.client, runId, f.root);
-  assert.equal(receipt.deleted, true);
-  assert.deepEqual(receipt.preserved, [f.locations.checkout]);
-  assert.equal(readFileSync(local, 'utf8'), 'keep this content');
+  f.client.request = async (route, options = {}) => {
+    if (route === 'version') return { version: acceptanceTarget.version };
+    if (route === 'metadata') return { version: acceptanceTarget.version, enterprise: false };
+    if (route === 'user') return { id: 2 };
+    if (route === `projects/${encodeURIComponent(projectPath)}`) return {
+      id: 4, path: 'acceptance-sandbox', path_with_namespace: projectPath, namespace: { id: 3, full_path: groupPath },
+      permissions: { project_access: { access_level: 40 } }
+    };
+    if (route === 'groups/3') return { id: 3, full_path: groupPath, permissions: { group_access: { access_level: 40 } } };
+    if (route === 'projects/4/merge_requests/1') return { iid: 1, state: 'merged', source_branch: f.manifest.project.sourceBranch,
+      target_branch: 'main', description: `Run: ${runId}` };
+    if (route === f.branchRoute) return { commit: { id: 'c'.repeat(40) } };
+    throw new Error('Unexpected acceptance request ' + route);
+  };
+  f.client.pages = async (route) => route.includes('/projects?') ? [{ id: 4, path_with_namespace: projectPath }] : [];
+  await assert.rejects(cleanupAcceptance(f.client, runId, f.root, projectPath), /head changed/);
+  assert.equal(existsSync(f.locations.checkout), true);
 });
 
 test('a passing smoke report cannot stand in for executed acceptance checks', () => {
@@ -173,8 +199,9 @@ test('acceptance commands reject an unpinned environment before making an authen
   const entry = fileURLToPath(new URL('./live-validation.mjs', import.meta.url));
   const blockNetwork = 'data:text/javascript,' + encodeURIComponent("globalThis.fetch = () => { throw new Error('Unexpected validation fetch'); };");
   for (const command of ['setup-acceptance', 'cleanup-acceptance']) {
-    const invocation = spawnSync(process.execPath, ['--import', blockNetwork, entry, command, '--environment', 'unpinned', '--run-id', runId], {
-      encoding: 'utf8', env: { ...process.env, GLW_CURRENT_TOKEN: 'fixture-credential' }
+    const invocation = spawnSync(process.execPath, ['--import', blockNetwork, entry, command, '--environment', 'unpinned', '--run-id', runId,
+      '--project-path', projectPath], {
+      encoding: 'utf8', env: { ...process.env, GLW_ACCEPTANCE_SANDBOX_TOKEN: 'fixture-credential' }
     });
     assert.equal(invocation.status, 1);
     assert.match(invocation.stderr, /Choose --environment current/);
@@ -182,7 +209,7 @@ test('acceptance commands reject an unpinned environment before making an authen
   }
 });
 
-test('fixture seeding requires the exact Git remote inside the recorded group', t => {
+test('fixture seeding requires the exact dedicated project remote', t => {
   const f = fixture(t);
   const project = f.manifest.project.path;
   assert.doesNotThrow(() => assertAcceptanceRemote(acceptanceTarget.url + '/' + project + '.git', project));

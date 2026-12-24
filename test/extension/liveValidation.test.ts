@@ -707,7 +707,7 @@ interface LiveAcceptanceManifest {
   userId: number;
   checkoutRoot: string;
   group: { id: number; fullPath: string };
-  project: { id: number; path: string; sourceBranch: string; baseSha: string; headSha: string; mergeRequestIid: number };
+  project: { id: number; path: string; sourceBranch: string; baseSha: string; headSha: string; mergeRequestIid: number; acceptanceIssueIid?: number };
 }
 
 function loadLiveAcceptance(runId: string): LiveAcceptanceManifest {
@@ -716,6 +716,15 @@ function loadLiveAcceptance(runId: string): LiveAcceptanceManifest {
     readAcceptanceManifest(root: string, id: string, options: { file?: string }): LiveAcceptanceManifest;
   };
   return loader.readAcceptanceManifest(repository, runId, { file: process.env.GLW_LIVE_MANIFEST });
+}
+
+function recordLiveAcceptanceIssue(runId: string, issue: { iid: number; project_id: number; title: string; author?: { id: number } }): void {
+  const repository = path.resolve(__dirname, '../../..');
+  const loader = require('../../../scripts/live-acceptance-fixture.cjs') as {
+    recordAcceptanceIssue(root: string, id: string, issue: { iid: number; project_id: number; title: string; author?: { id: number } },
+      options: { file: string }): LiveAcceptanceManifest;
+  };
+  loader.recordAcceptanceIssue(repository, runId, issue, { file: process.env.GLW_LIVE_MANIFEST! });
 }
 
 async function exerciseGitLabAcceptance(api: TestExtensionApi, manifest: LiveAcceptanceManifest, ui: WebviewCdp, window: typeof vscode.window,
@@ -764,12 +773,18 @@ async function exerciseGitLabAcceptance(api: TestExtensionApi, manifest: LiveAcc
   const host = api.getWorkspaceForTesting();
   const issueAction = (request: IssuePanelRequest) => host.dispatchMessage({ type: 'issueRequest', request });
   const title = 'Acceptance Issue ' + runId;
+  const existingIssueIids = new Set((await client.searchProjectIssues(project.id, title))
+    .filter(result => result.title === title && result.project_id === project.id).map(result => result.iid));
   await host.dispatchMessage({ type: 'createIssue', projectId: project.id });
   await ui.waitUntil(`Array.from(document.querySelectorAll('#issue-panel select')).some(select => select.value === ${JSON.stringify(String(project.id))} && select.selectedOptions[0]?.textContent === ${JSON.stringify(project.path)})`,
     30_000, 'the Issue form has loaded the selected fixture project');
   await issueAction({ type: 'create', projectId: project.id, input: { title, assigneeId: manifest.userId } });
-  const issue = (await client.searchProjectIssues(project.id, title)).find(result => result.title === title);
-  assert.ok(issue && issue.project_id === project.id, 'the requested Issue exists in the fixture project');
+  const createdIssues = (await client.searchProjectIssues(project.id, title)).filter(result =>
+    result.title === title && result.project_id === project.id && result.author?.id === manifest.userId && !existingIssueIids.has(result.iid));
+  assert.equal(createdIssues.length, 1, 'the run created one new Issue even when another Issue has the same title');
+  const issue = createdIssues[0]!;
+  recordLiveAcceptanceIssue(runId, issue);
+  manifest.project.acceptanceIssueIid = issue.iid;
   await ui.waitUntil(`document.querySelector('#issue-panel h1')?.textContent === ${JSON.stringify(`#${issue.iid} ${title}`)}`,
     30_000, 'the Webview has opened the created Issue');
   const loadPermissions = () => issueAction({ type: 'loadSection', sections: ['permissions'] });

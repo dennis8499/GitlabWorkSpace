@@ -212,6 +212,44 @@ async function preflight(client) {
   };
 }
 
+async function verifyAcceptanceProject(client, projectPath) {
+  if (typeof projectPath !== 'string' || !/^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+$/i.test(projectPath)) {
+    throw new Error('Provide --project-path for the pre-provisioned dedicated acceptance project.');
+  }
+  const [version, metadata, user, project] = await Promise.all([
+    client.request('version'), client.request('metadata'), client.request('user'),
+    client.request(`projects/${encodeURIComponent(projectPath)}`)
+  ]);
+  const expectedVersion = ENVIRONMENTS[client.key].version;
+  if (metadata.version !== expectedVersion || metadata.enterprise !== false) {
+    throw new Error(`Expected GitLab CE ${expectedVersion}; received version=${metadata.version ?? version.version ?? 'unknown'}, enterprise=${metadata.enterprise ?? 'unverified'}.`);
+  }
+  if (!project?.id || project.path_with_namespace !== projectPath || !project.namespace?.id || !project.namespace?.full_path ||
+      project.path_with_namespace !== `${project.namespace.full_path}/${project.path}`) {
+    throw new Error(`The configured acceptance project ${projectPath} is not a valid project in the pinned GitLab instance.`);
+  }
+  if (project.default_branch && project.default_branch !== 'main') {
+    throw new Error(`The dedicated acceptance project must use main as its default branch (found ${project.default_branch}).`);
+  }
+  const group = await client.request(`groups/${project.namespace.id}`);
+  if (group?.full_path !== project.namespace.full_path) throw new Error('The dedicated acceptance namespace is not visible to the sandbox credential.');
+  const [namespaceProjects, subgroups] = await Promise.all([
+    client.pages(`groups/${group.id}/projects?include_subgroups=false&with_shared=false`),
+    client.pages(`groups/${group.id}/subgroups`)
+  ]);
+  if (subgroups.length || namespaceProjects.length !== 1 || namespaceProjects[0]?.id !== project.id ||
+      namespaceProjects[0]?.path_with_namespace !== projectPath) {
+    throw new Error('The sandbox namespace must contain only the configured acceptance project and no subgroups.');
+  }
+  const accessLevel = group.permissions?.group_access?.access_level ?? project.permissions?.group_access?.access_level ??
+    project.permissions?.project_access?.access_level;
+  if (!Number.isSafeInteger(accessLevel) || accessLevel < 30 || accessLevel > 40) {
+    throw new Error(`The acceptance credential must have Developer or Maintainer access in the dedicated sandbox namespace (access level=${accessLevel ?? 'unverified'}); Owner access is rejected.`);
+  }
+  return { version, metadata, expectedVersion, user, project, accessLevel,
+    group: { id: project.namespace.id, fullPath: project.namespace.full_path } };
+}
+
 function summarizeMetrics(metrics) {
   return {
     requests: metrics.requests, responseBytes: metrics.responseBytes, failures: metrics.failures,
@@ -385,41 +423,67 @@ async function setupAcceptance(client, runId) {
   return { group: group.fullPath, runId, file: locations.manifest };
 }
 
-export async function cleanupAcceptance(client, runId, repository = ROOT) {
+export async function cleanupAcceptance(client, runId, repository = ROOT, projectPath = process.env.GLW_ACCEPTANCE_PROJECT_PATH) {
   assertAcceptanceTarget(client.key, client.url.href.replace(/\/$/, ''), ENVIRONMENTS[client.key].version);
   const locations = acceptancePaths(repository, runId);
-  const manifest = readAcceptanceManifest(repository, runId, { allowIncomplete: true });
+  const manifest = readAcceptanceManifest(repository, runId, { allowIncomplete: true, ...(projectPath ? { projectPath } : {}) });
   const seed = path.join(locations.runDirectory, 'seed');
-  const ownership = `${MARKER}; owner=${manifest.ownerMarker}`;
-  const user = await client.request('user');
-  if (user.id !== manifest.userId) throw new Error('The acceptance cleanup requires the account that created the fixture.');
-  const groupRoute = `groups/${encodeURIComponent(locations.group)}`;
-  const group = await client.request(groupRoute, { tolerate404: true });
-  if (group) {
-    const recovering = manifest.phase === 'preparing';
-    if (!Number.isSafeInteger(group.id) || group.id < 1 || (!recovering || manifest.group) && group.id !== manifest.group?.id ||
-        group.full_path !== locations.group || group.parent_id !== manifest.parentId || group.description !== ownership) {
-      throw new Error('The acceptance group ownership differs from its manifest.');
+  const { user, project } = await verifyAcceptanceProject(client, projectPath ?? manifest.project?.path);
+  if (user.id !== manifest.userId || project.id !== manifest.project?.id || project.path_with_namespace !== manifest.project?.path) {
+    throw new Error('The acceptance cleanup credential or dedicated project differs from its manifest.');
+  }
+  let branchDeleted = false;
+  let retainedMergeRequest = false;
+  let mergeRequestClosed = false;
+  let issueDeleted = false;
+  let mergeRequest;
+  const issueTitle = `Acceptance Issue ${runId}`;
+  const issueIid = manifest.project?.acceptanceIssueIid;
+  let issue;
+  if (issueIid) {
+    issue = await client.request(`projects/${project.id}/issues/${issueIid}`, { tolerate404: true });
+    if (issue && (issue.iid !== issueIid || issue.project_id !== project.id || issue.title !== issueTitle || issue.author?.id !== manifest.userId)) {
+      throw new Error('Refusing to delete an Issue whose recorded identity, title or author changed.');
     }
-    const [projects, subgroups] = await Promise.all([
-      client.pages(`groups/${group.id}/projects?include_subgroups=false`), client.pages(`groups/${group.id}/subgroups`)
-    ]);
-    const expectedProject = `${locations.group}/service`;
-    if (subgroups.length || projects.length > 1 || projects.some(project =>
-      !Number.isSafeInteger(project.id) || project.id < 1 || project.path_with_namespace !== expectedProject ||
-      (!recovering || manifest.project) && project.id !== manifest.project?.id || project.description !== ownership)) {
-      throw new Error('The acceptance group contains resources outside its manifest.');
+  } else if (manifest.project?.path) {
+    const possibleIssues = await client.pages(`projects/${project.id}/issues?scope=all&state=all&search=${encodeURIComponent(issueTitle)}`);
+    if (possibleIssues.some(item => item.title === issueTitle && item.author?.id === manifest.userId)) {
+      throw new Error('Refusing cleanup because the acceptance Issue IID is not recorded in its manifest.');
     }
-    // A successful create can outlive a lost response. Recover only this run's exact, marked identities.
-    manifest.group ??= { id: group.id, fullPath: group.full_path };
-    if (!manifest.project && projects[0]) manifest.project = { id: projects[0].id, path: expectedProject };
-    writeManifest(locations.manifest, manifest);
-    if (!manifest.deletionRequestedAt) {
-      await client.request(`groups/${group.id}`, { method: 'DELETE' });
-      manifest.deletionRequestedAt = new Date().toISOString();
-      writeManifest(locations.manifest, manifest);
+  }
+  if (manifest.project?.mergeRequestIid) {
+    mergeRequest = await client.request(`projects/${project.id}/merge_requests/${manifest.project.mergeRequestIid}`);
+  } else if (manifest.project?.sourceBranch) {
+    const candidates = await client.pages(`projects/${project.id}/merge_requests?state=all&source_branch=${encodeURIComponent(manifest.project.sourceBranch)}`);
+    mergeRequest = candidates.find(item => item.source_branch === manifest.project.sourceBranch &&
+      item.target_branch === manifest.project.targetBranch && String(item.description ?? '').includes(`Run: ${runId}`));
+  }
+  if (mergeRequest) {
+    if (mergeRequest.source_branch !== manifest.project.sourceBranch || mergeRequest.target_branch !== manifest.project.targetBranch ||
+        !String(mergeRequest.description ?? '').includes(`Run: ${runId}`)) {
+      throw new Error('Refusing cleanup while the recorded Merge Request is not a finished run-owned request.');
     }
-    if (await client.request(groupRoute, { tolerate404: true })) throw new Error('GitLab has not completed fixture deletion. Retry cleanup after it finishes.');
+    if (mergeRequest.state === 'opened') {
+      await client.request(`projects/${project.id}/merge_requests/${mergeRequest.iid}`, { method: 'PUT', body: { state_event: 'close' } });
+      mergeRequestClosed = true;
+      mergeRequest.state = 'closed';
+    }
+    if (!['merged', 'closed'].includes(mergeRequest.state)) throw new Error('Refusing cleanup while the recorded Merge Request is not a finished run-owned request.');
+    retainedMergeRequest = true;
+  }
+  if (issue) {
+    await client.request(`projects/${project.id}/issues/${issueIid}`, { method: 'DELETE' });
+    issueDeleted = true;
+  }
+  if (manifest.project?.sourceBranch && manifest.project?.headSha) {
+    const branchRoute = `projects/${project.id}/repository/branches/${encodeURIComponent(manifest.project.sourceBranch)}`;
+    const branch = await client.request(branchRoute, { tolerate404: true });
+    if (branch) {
+      if (branch.commit?.id !== manifest.project.headSha) throw new Error('Refusing to delete a validation branch whose head changed after setup.');
+      await client.request(branchRoute, { method: 'DELETE' });
+      if (await client.request(branchRoute, { tolerate404: true })) throw new Error('GitLab has not completed validation branch deletion.');
+      branchDeleted = true;
+    }
   }
   const preserved = [];
   for (const directory of [locations.checkout, seed].filter(target => existsSync(target))) {
@@ -428,11 +492,13 @@ export async function cleanupAcceptance(client, runId, repository = ROOT) {
     rmSync(directory, { recursive: true });
   }
   manifest.phase = 'cleaned';
-  manifest.cleanup = { deleted: Boolean(manifest.deletionRequestedAt) || manifest.cleanup?.deleted === true,
-    at: manifest.cleanup?.at ?? new Date().toISOString(), preserved };
-  delete manifest.deletionRequestedAt;
+  manifest.cleanup = { branchDeleted: branchDeleted || manifest.cleanup?.branchDeleted === true,
+    issueDeleted: issueDeleted || manifest.cleanup?.issueDeleted === true,
+    mergeRequestClosed: mergeRequestClosed || manifest.cleanup?.mergeRequestClosed === true,
+    mergeRequestRetained: retainedMergeRequest || manifest.cleanup?.mergeRequestRetained === true,
+    projectRetained: true, at: new Date().toISOString(), preserved };
   writeManifest(locations.manifest, manifest);
-  return { ...manifest.cleanup, group: locations.group, runId, file: locations.manifest };
+  return { ...manifest.cleanup, project: manifest.project.path, runId, file: locations.manifest };
 }
 
 async function ensureDemo(client) {
