@@ -145,7 +145,18 @@ test('Windows repeats a claim with the same nonce after the first broker loses i
 test('Windows waits for supervised descendants after the lease owner is killed', windows, async t => {
   const f = await fixture(t);
   const marker = path.join(f.root, 'descendant');
-  const descendant = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setInterval(() => {}, 1000);`;
+  const heartbeat = path.join(f.root, 'descendant-heartbeat');
+  const stopMarker = path.join(f.root, 'stop-descendant');
+  const descendant = `
+    const fs = require('node:fs');
+    fs.writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+    const pulse = () => {
+      if (fs.existsSync(${JSON.stringify(stopMarker)})) { process.exit(0); return; }
+      fs.writeFileSync(${JSON.stringify(heartbeat)}, String(process.hrtime.bigint()));
+    };
+    pulse();
+    setInterval(pulse, 25);
+  `;
   const main = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' }); setInterval(() => {}, 1000);`;
   const body = `await runWindowsLeaseProcess(process.execPath, ['-e', ${JSON.stringify(main)}], [lease.recovery],
     { timeoutMs: 20000, maxStdoutBytes: 4096 });`;
@@ -158,12 +169,23 @@ test('Windows waits for supervised descendants after the lease owner is killed',
     const owner = JSON.parse(await readFile(f.ownerPath, 'utf8'));
     assert.equal(owner.lifecycle.jobs.length, 1);
     await assert.rejects(LocalNetworkLease.acquire(f.directory, kind, { recoverable: true, timeoutMs: 1 }), { name: 'TimeoutError' });
+    const heartbeatBefore = await readWhenPresent(heartbeat);
+    await sleep(75);
+    const heartbeatWhileAlive = await readFile(heartbeat, 'utf8');
+    assert.notEqual(heartbeatWhileAlive, heartbeatBefore, 'the descendant heartbeat was not active before its owner was killed');
     await stopFixture(host, ended);
     const replacement = await acquire(f.directory);
     assert.ok(replacement.recovery);
-    assert.notEqual(await windowsProcessBirth(descendantPid), descendantBirth, 'the original descendant still owns its process ID');
+    await sleep(75);
+    const heartbeatAtRecovery = await readFile(heartbeat, 'utf8');
+    await sleep(400);
+    const heartbeatAfterRecovery = await readFile(heartbeat, 'utf8');
+    assert.equal(heartbeatAfterRecovery, heartbeatAtRecovery, 'the supervised descendant continued running after the lease was recovered');
     await replacement.release();
-  } finally { await stopFixture(host, ended); }
+  } finally {
+    await writeFile(stopMarker, 'stop').catch(() => undefined);
+    await stopFixture(host, ended);
+  }
 });
 
 test('Windows retains ownership if the supervisor itself is killed before recording completion', windows, async t => {
