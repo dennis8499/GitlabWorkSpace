@@ -24,6 +24,8 @@ Use a dedicated GitLab test project for authenticated acceptance. Keep the tests
 
 Authenticated GitLab acceptance uses a pre-provisioned sandbox namespace with one dedicated project and an unprotected `main` branch. Supply `GLW_ACCEPTANCE_PROJECT_PATH` and `GLW_ACCEPTANCE_SANDBOX_TOKEN`; use a Group Access Token scoped to that sandbox namespace with Developer or Maintainer access and `api` plus `write_repository`. The Extension Host needs the namespace for Group selection and project listing, so the sandbox namespace must contain only this acceptance project. The runner rejects Owner access, creates only a run-specific review branch, Issue and Merge Request, and never creates or deletes a Group or project. Cleanup closes an unfinished run-owned MR, removes its exact Issue and review branch, and keeps the project and MR receipt for audit. Use a fresh run ID each time. Do not use an Owner PAT.
 
+With a Developer or Maintainer token, the UI must block the Owner-only Issue delete action and send no `DELETE` request. Acceptance cleanup removes the run-owned Issue and review branch through its dedicated fixture cleanup path.
+
 GitLab requires the namespace Owner role to provision a Group Access Token. That role is only needed for one-time token setup; acceptance uses the lower-role sandbox token and never receives the Owner credential.
 
 ```powershell

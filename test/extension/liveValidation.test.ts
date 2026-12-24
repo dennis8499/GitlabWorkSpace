@@ -827,9 +827,14 @@ async function exerciseGitLabAcceptance(api: TestExtensionApi, manifest: LiveAcc
   assert.equal((await client.getIssue(project.id, issue.iid)).time_stats?.total_time_spent, 300);
   passed['issue-discussion-and-time'] = 'PASS';
   await loadPermissions();
-  await confirm('showWarningMessage', 'Delete Issue', [`#${issue.iid}?`],
-    () => issueAction({ type: 'invoke', issueId: issue.id, action: 'delete' }));
-  await assert.rejects(client.getIssue(project.id, issue.iid), { status: 404 });
+  const issuePath = `projects/${project.id}/issues/${issue.iid}`;
+  const deleteRequestsBefore = metrics.filter(metric => metric.method === 'DELETE' && metric.path.includes(issuePath)).length;
+  await assert.rejects(issueAction({ type: 'invoke', issueId: issue.id, action: 'delete' }),
+    /無法確認此帳號是否有刪除 Issue 的權限|刪除 Issue 需要專案 Owner 權限/);
+  assert.equal((await client.getIssue(project.id, issue.iid)).state, 'opened',
+    'a Developer or Maintainer token cannot delete an Issue reserved for a Project Owner');
+  assert.equal(metrics.filter(metric => metric.method === 'DELETE' && metric.path.includes(issuePath)).length, deleteRequestsBefore,
+    'the Host blocks the non-Owner delete before sending a GitLab DELETE');
   passed['issue-lifecycle'] = 'PASS';
 
   const iid = project.mergeRequestIid;
