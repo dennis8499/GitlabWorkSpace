@@ -167,7 +167,7 @@ test('acceptance cleanup refuses ambiguous Issues when the run did not record an
 
 test('acceptance cleanup refuses a branch whose head changed after setup', async t => {
   const f = fixture(t);
-  f.client.request = async (route, options = {}) => {
+  f.client.request = async route => {
     if (route === 'version') return { version: acceptanceTarget.version };
     if (route === 'metadata') return { version: acceptanceTarget.version, enterprise: false };
     if (route === 'user') return { id: 2 };
@@ -209,8 +209,7 @@ test('acceptance commands reject an unpinned environment before making an authen
   }
 });
 
-test('fixture seeding requires the exact dedicated project remote', t => {
-  const f = fixture(t);
+test('fixture seeding requires the exact dedicated project remote', () => {
   assert.doesNotThrow(() => assertAcceptanceRemote(`${acceptanceTarget.url}/${projectPath}.git`, projectPath));
   assert.throws(() => assertAcceptanceRemote(`${acceptanceTarget.url}/other/service.git`, projectPath), /dedicated project/);
 });

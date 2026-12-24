@@ -142,7 +142,7 @@ def main():
     run_root = evidence / ('native-install-' + uuid.uuid4().hex[:12])
     run_root.mkdir(parents=True)
     environment = {key: value for key, value in os.environ.items()
-                   if not key.upper().startswith('VSCODE_') and key.upper() not in ('ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR')}
+                   if not key.upper().startswith('VSCODE_') and key.upper() not in ('ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ASAR', 'RELEASE_EVIDENCE_TOKEN')}
     package = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
     report = {'status': 'running', 'boundary': 'VS Code CLI native VSIX install + integration from installed resources',
               'native_ui_tested': False, 'production_activation_tested': False,

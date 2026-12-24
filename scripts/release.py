@@ -25,6 +25,12 @@ def main() -> None:
     root = lock.get('packages', {}).get('', {})
     if (lock.get('name'), lock.get('version'), root.get('name'), root.get('version')) != (name, version, name, version):
         raise SystemExit('package.json and package-lock.json do not match.')
+    target = json.loads((ROOT / "release-target.json").read_text(encoding="utf-8"))
+    kit = target.get("workflowKit", {})
+    if (target.get("schema") != "gitlab-workspace/release-target/v1" or target.get("version") != version
+            or not isinstance(kit, dict) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(kit.get("version")))
+            or not re.fullmatch(r"[a-f0-9]{64}", str(kit.get("descriptorSha256")))):
+        raise SystemExit("Check release-target.json version and pinned WorkflowKit descriptor.")
     print(f'{name} v{version}: local release identity verified.', flush=True)
     if args.check_only:
         return

@@ -8,6 +8,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const evidenceToken = process.env.RELEASE_EVIDENCE_TOKEN;
+delete process.env.RELEASE_EVIDENCE_TOKEN;
 const options = {};
 for (let index = 2; index < process.argv.length; index += 2) options[process.argv[index]] = process.argv[index + 1];
 if (!options['--extension-root'] || !options['--evidence-dir']) throw new Error('Use --extension-root <installed extension> --evidence-dir <output> [--source github|gitea]');
@@ -90,8 +92,8 @@ function verifyCandidateSkills(target) {
   return records;
 }
 const pythonRunner = path.join(__dirname, 'run-python.mjs');
-function python(args) {
-  const result = spawnSync(process.execPath, [pythonRunner, ...args], { encoding: 'utf8', windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+function python(args, env = process.env) {
+  const result = spawnSync(process.execPath, [pythonRunner, ...args], { env, encoding: 'utf8', windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
   assert.equal(result.status, 0, result.error?.message ?? result.stderr ?? result.stdout);
   return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
 }
@@ -109,6 +111,13 @@ async function main() {
   report.releaseVersion = release.version;
   report.releaseId = release.id;
   report.assets = release.descriptor.assets;
+  // Only the idempotence retry belongs to the kit. Always exercise the installed
+  // VSIX transport, the first install and status/skills on both profiles.
+  const proof = !candidateDirectory && source === 'github' && evidenceToken
+    ? python([path.join(__dirname, 'upstream_evidence.py'), release.version, release.descriptorSha256,
+      report.assets.package.sha256, report.assets.installer.sha256],
+    { ...process.env, RELEASE_EVIDENCE_TOKEN: evidenceToken }) : null;
+  if (proof) report.reused = [proof];
   for (const profile of ['group', 'repository']) {
     const target = path.join(temporary, profile);
     fs.mkdirSync(target);
@@ -119,8 +128,8 @@ async function main() {
     const args = [downloaded.installerPath, '--target', target, '--archive', downloaded.archivePath, '--source', source];
     const installed = python(args);
     assert.equal(installed.ok, true);
-    const repeated = python(args);
-    assert.equal(repeated.applied, false);
+    const repeated = proof ? undefined : python(args);
+    if (!proof) assert.equal(repeated.applied, false);
     const state = python([downloaded.installerPath, 'status', target, '--expected-version', release.version]);
     assert.equal(state.status, 'installed');
     assert.equal(state.profile, profile);
@@ -132,7 +141,7 @@ async function main() {
     assert.ok(context.availableFeatures.includes('release-review'));
     assert.ok(context.availableFeatures.includes('query'));
     for (const skill of release.descriptor.skills) assert.ok(fs.statSync(path.join(target, '.agents/skills', skill, 'SKILL.md')).isFile());
-    report.profiles.push({ profile, install: installed.status, repeated: repeated.status, skills: context.availableFeatures,
+    report.profiles.push({ profile, install: installed.status, repeated: proof ? 'verified-upstream' : repeated.status, skills: context.availableFeatures,
       ...(candidateDirectory ? { candidateSkills: verifyCandidateSkills(target) } : {}) });
   }
   const restarted = new WorkflowKitReleaseManager(path.join(temporary, 'cache'),

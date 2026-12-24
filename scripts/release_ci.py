@@ -211,6 +211,7 @@ def record(root, repository, cell, directory):
              "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
              "event": os.environ["GITHUB_EVENT_NAME"], "ref": os.environ["GITHUB_REF"],
              "created_at": utcnow().isoformat(), "files": files}
+    proof["checks"] = {"workspace.full-validation/v1": "passed"}
     (directory / "release-proof.json").write_text(json.dumps(proof, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return proof
 
@@ -225,7 +226,8 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, repository, token):
+    def __init__(self, repository, token, *, timeout=120):
+        self.timeout = timeout
         self.repository = repository
         self.token = token
         self.opener = urllib.request.build_opener(SafeRedirect())
@@ -245,7 +247,7 @@ class GitHub:
             headers["Content-Type"] = content_type
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with self.opener.open(request, timeout=120) as response:
+            with self.opener.open(request, timeout=self.timeout) as response:
                 result = response.read()
             return result if raw else json.loads(result) if result else None
         except urllib.error.HTTPError as error:

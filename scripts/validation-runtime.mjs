@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream, readFileSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -150,4 +150,32 @@ export async function runLogged(job, { cwd, evidenceDir, env = process.env, echo
     ...result, log };
   console.log(`[validation] ${job.id}: ${record.exitCode === 0 ? 'passed' : 'FAILED'} (${record.seconds}s); ${log}`);
   return record;
+}
+
+// The retired 1.5 installer exercises only the pinned fixture, the status
+// reader and the Python/Git environment. Keep it mandatory on uncertain inputs.
+export function unchangedLegacyBaseline(root, execute = execFileSync) {
+  const git = (...args) => execute('git', ['-C', root, ...args], {
+    encoding: 'utf8', windowsHide: true, timeout: 10000, stdio: ['ignore', 'pipe', 'pipe']
+  }).trim();
+  try {
+    if (git('rev-parse', '--is-shallow-repository') !== 'false') return;
+    const tag = git('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*.[0-9]*.[0-9]*', 'HEAD^');
+    if (!/^v\d+\.\d+\.\d+$/.test(tag)) return;
+    const before = JSON.parse(git('show', tag + ':release-target.json'));
+    const current = JSON.parse(readFileSync(path.join(root, 'release-target.json'), 'utf8'));
+    for (const key of ['python', 'desktop', 'ci']) {
+      if (!current[key] || JSON.stringify(current[key]) !== JSON.stringify(before[key])) return;
+    }
+    const inputs = ['resources/workflow-kit-status.py', 'resources/workflow-kit-status.json',
+      'test/release/commit_reviewer_integration_test.py', 'test/release/workflowkit_fixtures.py',
+      'test/fixtures/workflowkit-release-1.5.0', 'scripts/run-python.mjs',
+      'scripts/python-runtime.mjs', '.github/workflows/release.yml'];
+    if (!git('ls-files', '--error-unmatch', '--', ...inputs)) return;
+    if (git('diff', '--name-only', '--no-ext-diff', tag, '--', ...inputs)) return;
+    if (git('status', '--porcelain', '--untracked-files=normal', '--', ...inputs)) return;
+    return tag;
+  } catch {
+    return;
+  }
 }

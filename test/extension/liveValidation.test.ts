@@ -12,6 +12,7 @@ import type { IssuePanelRequest } from '../../src/issues/protocol';
 import type { NotificationSnapshot } from '../../src/notifications/notificationProtocol';
 import type { WorkspaceRequest, WorkspaceSnapshot } from '../../src/workspace/workspaceProtocol';
 import type { IssueGraphSnapshot } from '../../src/workspace/issueGraph';
+import { createLocal20Transport, type Local20Manifest } from './local20Transport';
 import { observeGitLabApi, type ApiMetric } from './liveApiMetrics';
 
 interface TestExtensionApi {
@@ -44,44 +45,6 @@ function liveFixtureProjectPaths(): string[] {
 function fixtureRepositoryPath(...parts: string[]): string {
   const resolved = path.resolve(...parts);
   return process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved;
-}
-
-function createLocal20Transport(baseUrl: string, manifest: { group: { id: number; fullPath: string }; resources: { projects: Array<{ id: number; name: string; path: string; path_with_namespace: string }> } }, expectedToken: string): typeof fetch {
-  const origin = new URL(baseUrl).origin;
-  const group = { id: manifest.group.id, name: manifest.group.fullPath.split('/').at(-1), full_path: manifest.group.fullPath,
-    web_url: `${baseUrl}/groups/${manifest.group.fullPath}`, visibility: 'private' };
-  const projects = manifest.resources.projects.map((item) => ({
-    ...item, web_url: `${baseUrl}/${item.path_with_namespace}`, http_url_to_repo: `${baseUrl}/${item.path_with_namespace}.git`,
-    ssh_url_to_repo: null, default_branch: 'main', empty_repo: false,
-    namespace: { id: manifest.group.id, name: group.name, full_path: manifest.group.fullPath },
-    permissions: { project_access: { access_level: 40 }, group_access: null }
-  }));
-  const json = (value: unknown, status = 200): Response => new Response(JSON.stringify(value), {
-    status, headers: { 'content-type': 'application/json; charset=utf-8' }
-  });
-  return async (input, init) => {
-    const url = new URL(typeof input === 'string' || input instanceof URL ? input.toString() : input.url);
-    if (url.origin !== origin) throw new Error('The local20 transport blocked an external GitLab request.');
-    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    if (headers.get('PRIVATE-TOKEN') !== expectedToken) return json({ message: 'Unauthorized' }, 401);
-    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-    const route = url.pathname.replace(/^\/api\/(?:v\d+\/)?/, '');
-    if (route === 'user' && method === 'GET') return json({ id: 8801, username: 'local20-fixture', name: 'Local 20 Repo Fixture' });
-    if (route === 'metadata' && method === 'GET' || route === 'version' && method === 'GET') {
-      return json({ version: process.env.GLW_LIVE_EXPECTED_GITLAB_VERSION, revision: 'local-fixture', enterprise: false });
-    }
-    if (route === 'graphql' && method === 'POST') {
-      const body = typeof init?.body === 'string' ? init.body : '';
-      const aliases = [...body.matchAll(/(type\d+):\s*__type\(name:\s*"([A-Za-z_][A-Za-z0-9_]*)"\)/g)].map((match) => match[1]);
-      return json({ data: Object.fromEntries(aliases.map((alias) => [alias, null])) });
-    }
-    if (route === 'groups' && method === 'GET') return json([group]);
-    if (route === `groups/${manifest.group.id}` && method === 'GET') return json(group);
-    if (route.startsWith(`groups/${manifest.group.id}/projects`) && method === 'GET') return json(projects);
-    if (route.startsWith(`groups/${manifest.group.id}/`) && method === 'GET') return json([]);
-    if (method !== 'GET') throw new Error(`The local20 transport rejected unexpected write ${method} ${route}.`);
-    return json([]);
-  };
 }
 
 suite('Live GitLab Workspace Webview validation', function () {
@@ -446,10 +409,7 @@ suite('Live GitLab Workspace Webview validation', function () {
   const originalFetch = globalThis.fetch;
   let gitLabOffline = false;
   const local20Transport = localFixture
-    ? createLocal20Transport(baseUrl, JSON.parse(readFileSync(process.env.GLW_LIVE_MANIFEST!, 'utf8')) as {
-      group: { id: number; fullPath: string };
-      resources: { projects: Array<{ id: number; name: string; path: string; path_with_namespace: string }> };
-    }, token)
+    ? createLocal20Transport(baseUrl, JSON.parse(readFileSync(process.env.GLW_LIVE_MANIFEST!, 'utf8')) as Local20Manifest, token)
     : undefined;
   const { fetch: recordFetch, metrics, requestCount } = observeGitLabApi(baseUrl, async (input, init) => {
     if (gitLabOffline) throw new TypeError('The isolated GitLab transport is offline.');

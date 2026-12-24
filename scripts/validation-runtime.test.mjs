@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { assertPrepared, fingerprint, preparationInputs, runLogged, runPool, savePreparation, workerCount } from './validation-runtime.mjs';
+import { assertPrepared, fingerprint, preparationInputs, runLogged, runPool, savePreparation, unchangedLegacyBaseline, workerCount } from './validation-runtime.mjs';
 
 test('prepared execution rejects source drift, missing output, and an unprepared stage', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'glw-prepared-proof-'));
@@ -99,4 +99,21 @@ test('bounded child processes retain all failures, stdout and stderr in separate
 test('worker configuration cannot silently disable checks or create an unbounded pool', () => {
   assert.equal(workerCount(), 2);
   for (const invalid of ['0', '-1', '2.5', 'Infinity', '17', 'bad']) assert.throws(() => workerCount(invalid));
+});
+
+test('skip only the legacy fixture on a stable baseline with unchanged inputs', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'legacy-route-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const target = { python: '3.14.7', desktop: { build: '1' }, ci: { runner: 'windows' } };
+  await writeFile(path.join(root, 'release-target.json'), JSON.stringify(target));
+  const invoke = (overrides = {}) => unchangedLegacyBaseline(root, (cmd, args) => {
+    assert.equal(cmd, 'git');
+    return ({ 'rev-parse': 'false', 'ls-files': 'fixture', describe: 'v1.2.3', show: JSON.stringify(target), diff: '', status: '', ...overrides })[args[2]];
+  });
+  assert.equal(invoke(), 'v1.2.3');
+  for (const options of [{ 'rev-parse': 'true' }, { 'ls-files': '' }, { describe: 'invalid' }, { diff: 'resources/workflow-kit-status.py' },
+    { status: '?? new fixture' }, { show: JSON.stringify({ ...target, python: '3.11' }) }, { show: '' }]) {
+    assert.equal(invoke(options), undefined);
+  }
+  assert.equal(unchangedLegacyBaseline(root, () => { throw new Error('no git history'); }), undefined);
 });

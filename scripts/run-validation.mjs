@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acquireValidationLock, assertPrepared, hasValidationLease, receiptPath, runLogged, runPool, savePreparation, workerCount } from './validation-runtime.mjs';
+import { acquireValidationLock, assertPrepared, hasValidationLease, receiptPath, runLogged, runPool, savePreparation, unchangedLegacyBaseline, workerCount } from './validation-runtime.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const [mode = 'all', ...args] = process.argv.slice(2);
@@ -38,6 +38,7 @@ const evidenceDir = path.resolve(process.env.GITLAB_WORKSPACE_VALIDATION_DIR ??
   path.join(root, '.gitlab-workspace-validation', 'runs', new Date().toISOString().replaceAll(':', '-') + '-' + process.pid));
 const lease = await acquireValidationLock(root, { mode, evidenceDir });
 const results = [];
+const conditionalChecks = [];
 const began = performance.now();
 let reportQueue = Promise.resolve();
 let evidenceReady = false;
@@ -52,7 +53,7 @@ async function execute(job, options = {}) {
 async function report(error, finished = false) {
   if (!evidenceReady) return;
   const payload = JSON.stringify({
-    schema: 'gitlab-workspace-validation/v1', mode, workers,
+    schema: 'gitlab-workspace-validation/v1', mode, workers, conditionalChecks,
     seconds: Number(((performance.now() - began) / 1000).toFixed(3)),
     nodeVersion: process.version, platform: process.platform, arch: process.arch,
     status: finished ? (error || results.some(result => result.exitCode !== 0) ? 'failed' : 'success') : 'running',
@@ -139,7 +140,13 @@ try {
         if (error.code === 'ENOENT') return [];
         throw error;
       })).filter(name => name.endsWith('_test.py') && name !== 'workflowkit_131_integration_test.py').sort();
-      const jobs = files.map(name => python('release-' + name.replace('_test.py', ''), 'test/release/' + name));
+      const legacy = 'commit_reviewer_integration_test.py';
+      const baseline = mode === 'all' && files.includes(legacy) && unchangedLegacyBaseline(root);
+      if (baseline) {
+        conditionalChecks.push({ name: legacy, result: 'not-required', baseline, reason: 'legacy inputs unchanged' });
+        console.log('[validation] legacy 1.5 inputs unchanged since ' + baseline + ', use npm run test:legacy to force');
+      }
+      const jobs = files.filter(name => !baseline || name !== legacy).map(name => python('release-' + name.replace('_test.py', ''), 'test/release/' + name));
       await runPool(jobs, workers, job => execute(job));
     }
     if (includes('all', 'ui', 'package') && results.every(result => result.exitCode === 0)) {

@@ -47,6 +47,8 @@ Host 和 Webview 使用 TypeScript 共用資料型別與演算法。工作台以
 
 現行 WorkflowKit Host 測試查詢 `release-target.json` 指定的版本標籤並核對發布索引的 SHA-256。若已備妥該版本正式發布的 `release.json`、ZIP 與安裝器，可將 `GITLAB_WORKSPACE_WORKFLOWKIT_TEST_ASSETS` 設為附件所在目錄。測試仍會透過同一個安裝流程驗證附件摘要。
 
+`npm test` 只在可取得前一個穩定 tag、完整歷史且 1.5.0 夾具、狀態讀取工具、測試程式、Python 執行器、桌面及 CI 設定均未變動時，省略已退役的 1.5.0 安裝案例。`timings.json` 的 `conditionalChecks` 會記錄基準和原因。`npm run test:legacy` 可單跑此案例，`npm run test:release` 與 `npm run test:compatibility` 都會強制執行。現行版安裝和 VSIX 驗證照常執行。
+
 歷史 WorkflowKit 測試從本庫的固定 Git 提交讀取原始附件，驗證大小及 SHA-256 後才寫入單次測試的暫存目錄。使用淺層複製時，須先補齊錯誤訊息指定的提交及物件。要另跑 1.0.0 與 1.3.x 的安裝、升級及回滾案例，執行 `python -X utf8 -B test/release/workflowkit_131_integration_test.py`。
 
 PR 會由受信任 base commit 的分類器選擇驗證流程。Webview／行為變更使用 `ui`，只有單元測試使用 `quick`，公開文件使用 `package`，其他程式、設定或未知變更使用完整驗證。重新命名會比對新舊路徑。main、版本標籤、手動執行和重用 workflow 依 `release-target.json` 的 `ci` 設定執行完整驗證。Branch protection 可要求穩定的 `Validation gate`。
