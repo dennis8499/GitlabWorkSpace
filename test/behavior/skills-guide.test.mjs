@@ -84,6 +84,32 @@ async function mount(t, profile, saved, features, initialSnapshot = snapshot(pro
     holdOperations: () => { holdOperations = true; }, get savedState() { return state; } };
 }
 
+for (const profile of ['group', 'repository']) test(`${profile} SecurityReviewer gates scopes and sends the selected inputs`, async t => {
+  const current = snapshot(profile, ['security-review']);
+  current.skillsContext.launchV2 = true;
+  current.skillsContext.reviewerNoFetchSupported = true;
+  current.skillsContext.reviewerCapabilities = {
+    'security-reviewer': { schema: 'SecurityReviewCapabilities/v1', tool: 'security-reviewer', features: { review_history: true } }
+  };
+  const view = await mount(t, profile, undefined, ['security-review'], current);
+  view.document.getElementById('skill-tool-security-reviewer').click();
+  await view.tick(); await view.tick();
+  const button = view.document.querySelector('.wiki-copy-button');
+  assert.equal(button.disabled, false, view.document.querySelector('.skills-guide').textContent);
+  assert.match(view.document.querySelector('.wiki-prompt-preview').textContent, /HEAD 快照/);
+  await view.change('[id="wiki-input-security-review.base"]', 'main', 'input');
+  assert.equal(button.disabled, true);
+  await view.change('[id="wiki-input-security-review.head"]', 'feature/policy', 'input');
+  await view.change('[id="wiki-input-security-review.depth"]', '深入複核');
+  await view.change('[id="wiki-input-security-review.network"]', '僅本機');
+  assert.equal(button.disabled, false);
+  button.click(); await view.tick();
+  const request = view.requests.findLast(item => item.type === 'copySkillGuidePrompt');
+  assert.equal(request.featureId, 'security-review');
+  assert.equal(request.inputs['security-review.network'], '僅本機');
+  assert.equal(request.inputs['security-review.depth'], '深入複核');
+});
+
 for (const profile of ['group', 'repository']) test(`${profile} Wiki choices copy a ready prompt`, async t => {
   const view = await mount(t, profile, undefined, ['query', 'ingest', 'functional-exploration', 'audit']);
   const { document, change } = view;
@@ -183,15 +209,17 @@ for (const profile of ['group', 'repository']) test(`${profile} unknown saved se
   assert.equal(document.querySelector('.wiki-guide-card h2').textContent, '查詢 Wiki');
   assert.equal(document.querySelector('[id="wiki-input-query.question"]').value, 'saved question');
   const tabs = [...document.querySelectorAll('.skills-tool-tabs [role="tab"]')];
-  assert.equal(tabs.length, 3);
+  assert.deepEqual(tabs.map(tab => tab.id), ['skill-tool-codebase-wiki', 'skill-tool-merge-reviewer',
+    'skill-tool-release-reviewer', 'skill-tool-security-reviewer']);
   const readsBeforeNavigation = view.requests.filter(request => ['loadSkillBranches', 'loadReviewSessions', 'loadReviewerCapabilities'].includes(request.type)).length;
   tabs[0].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
   await view.tick();
-  assert.equal(document.activeElement.id, 'skill-tool-release-reviewer');
+  assert.equal(document.activeElement.id, 'skill-tool-security-reviewer');
   assert.equal(document.getElementById('skill-tool-codebase-wiki').getAttribute('aria-selected'), 'true');
   assert.equal(view.requests.filter(request => ['loadSkillBranches', 'loadReviewSessions', 'loadReviewerCapabilities'].includes(request.type)).length, readsBeforeNavigation);
-  tabs[2].dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  tabs.at(-1).dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
   await view.tick();
+  assert.equal(document.activeElement.id, 'skill-tool-codebase-wiki');
   assert.equal(document.getElementById('skill-tool-codebase-wiki').getAttribute('aria-selected'), 'true');
   document.querySelector('.wiki-copy-button').click(); await view.tick();
   assert.equal(view.requests.at(-1).featureId, 'query');

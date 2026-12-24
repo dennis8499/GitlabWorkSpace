@@ -2566,7 +2566,7 @@ test('Skills tabs preserve legacy Wiki drafts and isolate release inputs across 
     await view.tick();
   };
   assert.deepEqual([...document.querySelectorAll('.skills-tool-tabs [role=tab]')].map(tab => tab.id),
-    ['skill-tool-codebase-wiki', 'skill-tool-merge-reviewer', 'skill-tool-release-reviewer']);
+    ['skill-tool-codebase-wiki', 'skill-tool-merge-reviewer', 'skill-tool-release-reviewer', 'skill-tool-security-reviewer']);
   assert.equal(document.querySelector('[id="wiki-input-query.question"]').value, '保留的 Wiki 問題');
   await change('.skills-tool-selector select', 'release-reviewer');
   assert.equal(selectedSkillFeature(document), 'release-review');
@@ -2711,6 +2711,18 @@ test('MR details copy both Reviewer prompts with the current MR scope', async t 
     await view.tick();
   }
   assert.equal(view.requests.filter(message => message.type === 'copyMergeRequestReviewPrompt').length, 2);
+  data.skillsContext = { ...data.skillsContext, availableFeatures: [...data.skillsContext.availableFeatures, 'security-review'] };
+  view.sendSnapshot({ ...data }); await view.tick();
+  const security = [...document.querySelectorAll('.mr-cli-review-actions button')].slice(2);
+  assert.equal(security.length, 2);
+  security[0].click(); await view.tick();
+  assert.equal(view.requests.findLast(message => message.type === 'copyMergeRequestReviewPrompt').reviewerTool, 'security-reviewer');
+  view.receipt(view.rawRequests.findLast(message => message.type === 'copyMergeRequestReviewPrompt')); await view.tick();
+  security[1].click(); await view.tick();
+  const cli = view.rawRequests.findLast(message => message.type === 'runCodexCli');
+  assert.equal(cli.source.reviewerTool, 'security-reviewer');
+  assert.equal(cli.source.iid, 4);
+  view.receipt(cli); await view.tick();
   const merge = { runId: 'merge-run', title: 'MergeReviewer', source: 'merge-request', projectId: 2, iid: 4, state: 'failed' };
   const release = { runId: 'release-run', title: 'ReleaseReviewer', source: 'merge-request', projectId: 2, iid: 4, state: 'running' };
   view.sendSnapshot({ ...data, codexCliRuns: [merge, release] }); await view.tick();

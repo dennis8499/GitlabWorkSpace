@@ -24,7 +24,7 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
   workspace: string, installation?: VerifiedWorkflowKitManifest): Promise<ReviewerCapabilities | undefined> {
   const key = JSON.stringify([binding.script_path, binding.payload_sha256, python.executable, python.args,
     workspace, python.env.GITLAB_WORKSPACE_RUNTIME_DIR, python.env.REVIEW_SHARED_CACHE_DIR,
-    binding.workflow_kit_runner?.script_sha256,
+    binding.workflow_kit_runner?.security_review_launch, binding.workflow_kit_runner?.script_sha256,
     binding.workflow_kit_runner?.review_launch_sha256, binding.workflow_kit_runner?.read_only_inspection,
     binding.workflow_kit_runner?.review_launch_no_fetch, binding.workflow_kit_runner?.review_launch_versions,
     binding.workflow_kit_runner?.review_launch_tools, installation?.sha256]);
@@ -34,7 +34,7 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
     const options = { env: python.env, encoding: 'utf8' as const,
       windowsHide: true, timeout: 15_000, maxBuffer: 64 * 1024 };
     const run = async (helperArgs: readonly string[]) => {
-      const readOnly = binding.tool === 'merge-reviewer' || binding.workflow_kit_runner?.review_launch_tools?.includes(binding.tool) === true;
+      const readOnly = binding.tool === 'security-reviewer' || binding.tool === 'merge-reviewer' || binding.workflow_kit_runner?.review_launch_tools?.includes(binding.tool) === true;
       const command = await workflowKitPythonCommand(python, binding.workflow_kit_runner, helperArgs, { readOnly, installation });
       return exec(command.executable, command.args, options);
     };
@@ -46,6 +46,7 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
       }
       result = await run(capabilityArgs);
     } catch (error) {
+      if (binding.tool === 'security-reviewer') throw error;
       const failure = error as { code?: unknown; stderr?: unknown };
       if (failure.code !== 2 || typeof failure.stderr !== 'string'
         || !/invalid choice:\s*['"]capabilities['"]/i.test(failure.stderr)) throw error;
@@ -67,6 +68,17 @@ export function readReviewerCapabilities(binding: InstalledReviewerBinding, pyth
       throw new Error('已安裝 Reviewer 功能或來源身分不相容，請重新安裝相同來源的工作流程包。');
     }
     const capabilities = value as Record<string, unknown>;
+    if (binding.tool === 'security-reviewer') {
+      const security = capabilities as unknown as import('./reviewSessionProtocol').SecurityReviewerCapabilities;
+      if (security.schema !== 'SecurityReviewCapabilities/v1' || security.tool !== binding.tool ||
+        security.skill_version !== binding.version || security.payload_sha256 !== binding.payload_sha256 ||
+        security.payload_files !== binding.payload_files || security.git_commands !== 0 || security.network_commands !== 0 ||
+        !security.features || (['launch_preflight', 'read_only_inspection', 'security_scope', 'status_summary',
+          'review_history', 'no_fetch'] as const).some(key => security.features[key] !== true)) {
+        throw new Error('SecurityReviewer 安裝身分或能力不符，請更新工作流程包。');
+      }
+      return security;
+    }
     if (capabilities.schema === 'MergeReviewCapabilities/v1') {
       const native = capabilities as unknown as NativeMergeReviewerCapabilities;
       const features = native.features;

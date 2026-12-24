@@ -8,7 +8,7 @@ import {
   type WikiGuideContext, type WikiGuideCard, type WikiGuideField, type WikiGuideInputValues
 } from './codebaseWikiGuideData';
 
-export type SkillGuideToolId = 'codebase-wiki' | 'merge-reviewer' | 'release-reviewer';
+export type SkillGuideToolId = 'codebase-wiki' | 'merge-reviewer' | 'release-reviewer' | 'security-reviewer';
 export type SkillGuideInputValues = WikiGuideInputValues;
 export type SkillGuideContext = WikiGuideContext & { reviewRuntimeRoot?: string; releaseReviewRuntimeRoot?: string; reviewAuthScope?: string;
   reviewerBinding?: InstalledReviewerBinding; reviewerCapabilities?: ReviewerCapabilities; reviewerRequestId?: string; modelRouting?: boolean;
@@ -30,6 +30,7 @@ export const skillGuideTools: ReadonlyArray<{ id: SkillGuideToolId; title: strin
   { id: 'codebase-wiki', title: 'Codebase LLM Wiki', defaultCard: DEFAULT_WIKI_GUIDE_CARD_ID },
   { id: 'merge-reviewer', title: 'MergeReviewer', defaultCard: 'merge-repo' },
   { id: 'release-reviewer', title: 'ReleaseReviewer', defaultCard: 'release-review' },
+  { id: 'security-reviewer', title: 'SecurityReviewer', defaultCard: 'security-review' },
 ];
 
 const field = (id: string, label: string, options: Partial<SkillGuideField> = {}): SkillGuideField => ({ id, label, ...options });
@@ -56,6 +57,18 @@ export const skillGuideCards: readonly SkillGuideCard[] = [
     output: '所選 Repo 的 review-reports/release-review-*.md，一份標題為「上版檢查」且含人工 Checklist 的繁體中文報告。',
     behavior: '完整輸入交給 Skill 後立即凍結兩個分支與工作區其他 Repo 的本機 HEAD，再固定合併前審查。由 Code Diff 追查直接上版阻擋與新增部署依賴。',
     fields: releaseFields()
+  },
+  {
+    tool: 'security-reviewer', id: 'security-review', title: '安全審查',
+    description: '只選 Repo 審查 HEAD。也可填兩個分支比較差異，或只填一筆提交。路徑可限定上述任一範圍。',
+    output: '一份繁中 Markdown，保存於所選 Repo 的 review-reports/security-review-*.md。',
+    behavior: '使用已提交的本機版本，複核防禦控制與既有告警，提出處置與修正建議。',
+    fields: [repoField(), ...releaseFields().slice(1, 3).map(f => ({ ...f, required: false })),
+      field('commit', '指定提交 SHA', { placeholder: '與分支比較擇一' }),
+      field('path', '審查路徑', { placeholder: '例如 src/Payment，留空涵蓋整個範圍' }),
+      field('depth', '審查深度', { kind: 'select', defaultValue: '標準審查', options: ['標準審查', '深入複核'] }),
+      field('network', '套件公告', { kind: 'select', defaultValue: '限公開套件', options: ['限公開套件', MERGE_NETWORK_LOCAL] }),
+      field('evidence', '既有告警報告', { placeholder: 'Repo 內的 Markdown 或 SARIF 相對路徑' }), releaseFields()[3]]
   }
 ];
 
@@ -141,6 +154,14 @@ export function canCopySkillPrompt(card: SkillGuideCard, inputs: SkillGuideInput
   if (card.tool === 'codebase-wiki') return canCopyWikiPrompt(card, inputs);
   if (['release-review', 'merge-repo'].includes(card.id) && Object.keys(inputs).some(key => key.startsWith(card.id + '.') &&
     !['repo', 'base', 'head', 'effort', 'previous', ...(card.id === 'merge-repo' ? ['network'] : ['rollout', 'noFsmonitor'])].includes(key.slice(card.id.length + 1)))) return false;
+  if (card.tool === 'security-reviewer') {
+    if (Object.keys(inputs).some(key => key.startsWith('security-review.') && key !== 'security-review.previous' &&
+        !card.fields.some(f => key === 'security-review.' + f.id))) return false;
+    for (const field of ['base', 'head']) {
+      const ref = value(card, field, inputs).trim();
+      if (ref && !isExplicitBranch(ref) && !/^[0-9a-f]{7,64}$/i.test(ref)) return false;
+    }
+  }
   try { validateReviewOptions(card.tool, parseReviewOptions(card.tool, inputs), inputs[card.id + '.repo']); }
   catch { return false; }
   if (!getSkillGuideFields(card, inputs).every(item => {
@@ -172,12 +193,12 @@ export function buildSkillGuidePrompt(card: SkillGuideCard, inputs: SkillGuideIn
   const task = buildSkillGuideTaskPrompt(card, inputs, context);
   const preview = context.reviewLaunch ? [] : reviewOptionSummary(parseReviewOptions(card.tool, inputs));
   return withOutputStyle([task, ...preview].join('\n'),
-    ['merge-reviewer', 'release-reviewer'].includes(card.tool) ? 'report' : undefined);
+    ['merge-reviewer', 'release-reviewer', 'security-reviewer'].includes(card.tool) ? 'report' : undefined);
 }
 
 function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInputValues, context: SkillGuideContext): string {
   const releaseWorkspace = context.workspaceRoot ?? context.groupRoot ?? context.root;
-  if (['release-reviewer', 'merge-reviewer'].includes(card.tool) && (context.workspaceRootAmbiguous || !releaseWorkspace)) {
+  if (['release-reviewer', 'merge-reviewer', 'security-reviewer'].includes(card.tool) && (context.workspaceRootAmbiguous || !releaseWorkspace)) {
     throw new Error('無法辨識唯一 VSCode 工作區根目錄；請先儲存 multi-root 工作區或開啟明確資料夾。');
   }
   const input = (id: string) => value(card, id, inputs).trim();
@@ -185,6 +206,27 @@ function buildSkillGuideTaskPrompt(card: SkillGuideCard, inputs: SkillGuideInput
   const selectedRepo = resolveReviewerRepository(input('repo'), context.repositories);
   const project = JSON.stringify(selectedRepo?.path ?? '〔請選擇目前工作區的 Repo〕');
   if (card.tool === 'release-reviewer' && Object.keys(inputs).some(key => key.startsWith('release-review.') && !['repo', 'base', 'head', 'effort', 'previous', 'rollout', 'noFsmonitor'].includes(key.slice('release-review.'.length)))) throw new Error('ReleaseReviewer 包含不支援的欄位；請重新載入已保存的輸入。');
+  if (card.tool === 'security-reviewer') {
+    const launch = context.reviewLaunch;
+    const request = launch?.request;
+    if (request && (request.tool !== card.tool || request.workspace !== releaseWorkspace ||
+        request.project !== selectedRepo?.path || request.request_id !== context.reviewerRequestId ||
+        request.base !== input('base') || request.head !== input('head') || !request.security)) {
+      throw new Error('安全審查與已綁定的工作區或版本不符。');
+    }
+    const scope = request?.security ?? parseReviewOptions(card.tool, inputs).security!;
+    const local = request ? request.no_fetch === true : input('network') === MERGE_NETWORK_LOCAL;
+    const target = scope.mode === 'diff' ? quoted('base') + ' → ' + quoted('head') :
+      scope.mode === 'commit' ? JSON.stringify(scope.commit) : 'HEAD 快照';
+    return [
+      '使用 $security-reviewer 審查 ' + project + ' 的 ' + target + '。先讀取已安裝的 security-reviewer/SKILL.md。',
+      '審查範圍 ' + JSON.stringify(scope) + '。' + (local ? '僅本機，禁止網路查詢。' : '僅可核對已確認公開的套件公告。'),
+      ...(request?.previous_request_id ? ['比對已發布的審查 ' + request.previous_request_id] : []),
+      ...(launch ? ['原綁定命令如下，保留相同請求及已固定的證據。', reviewLaunchCommand(launch),
+        '依 references/session.md 讀完必要證據、保存草稿，再 check、finish 及 status 核對收據。'] : []),
+      '在入口 Repo 的 review-reports/ 交付一份繁中 Markdown。附處置建議、風險統計、缺口與報告連結。只做防禦性審查，不改程式或外部系統。'
+    ].join('\n');
+  }
   const release = card.tool === 'release-reviewer';
   const reviewer = release || card.tool === 'merge-reviewer';
   const noFetch = card.tool === 'merge-reviewer' && input('network') === MERGE_NETWORK_LOCAL;

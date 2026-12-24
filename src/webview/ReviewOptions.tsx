@@ -1,10 +1,10 @@
 /** @jsxImportSource preact */
 import { advancedReviewFeatures, type RolloutPeer } from '../workspace/reviewLaunchProtocol';
-import type { ReviewerCapabilities, ReviewerToolId, ReviewSessionSummary } from '../workspace/reviewSessionProtocol';
+import { reviewerDefinitions, type ReviewerCapabilities, type ReviewerToolId, type ReviewSessionSummary } from '../workspace/reviewSessionProtocol';
 
 export function reviewFormOptions(tool: ReviewerToolId, repo: string | undefined, inputs: Record<string, string>,
   sessions: ReviewSessionSummary[], repositories: readonly { path: string; name: string }[], launchV2: boolean, capabilities?: ReviewerCapabilities) {
-  const prefix = tool === 'merge-reviewer' ? 'merge-repo.' : 'release-review.';
+  const prefix = reviewerDefinitions[tool].card + '.';
   const enabled = advancedReviewFeatures(launchV2, capabilities);
   const history = sessions.filter(s => s.tool === tool && s.state === 'published' && s.comparisonAvailable && s.repositoryPath === repo);
   const previous = inputs[prefix + 'previous'] ?? '';
@@ -37,7 +37,7 @@ export function ReviewOptions({ form, update }: {
         ...(prefix === 'release-review.' ? { 'release-review.rollout': '', 'release-review.noFsmonitor': '' } : {}) })}>清除進階選項</button></p>}
     {enabled.compare && <label>歷次比較<select value={previous} onChange={e => update({ [prefix + 'previous']: e.currentTarget.value })}>
       <option value="">{history.length ? '不比對' : '此 Repo 暫無已驗證的發布紀錄'}</option>
-      {history.map(s => <option key={s.requestId} value={s.requestId}>{s.updatedAt} · {s.head} → {s.base} · {s.requestId.slice(0, 8)}</option>)}
+      {history.map(s => <option key={s.requestId} value={s.requestId}>{s.updatedAt} · {s.base ? s.head + ' → ' + s.base : s.security?.commit ?? s.headSha?.slice(0, 8) ?? 'HEAD'} · {s.requestId.slice(0, 8)}</option>)}
     </select></label>}
     {enabled.rollout && <fieldset><legend>跨 Repo 部署與回復</legend>
       {rows.map(({ path, rollout }, index) => <fieldset key={path}>

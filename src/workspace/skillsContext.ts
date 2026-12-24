@@ -3,7 +3,7 @@ import { skillGuideFeatureIds, type InstalledWorkflowKitState, type SkillsContex
 import { workflowKitCapabilityAvailable, workflowKitInterfaceCompatible, workflowKitInstallationVerified } from './workflowKitCompatibility';
 
 const workbenchFeatures = new Set([
-  ...skillGuideFeatureIds, 'codebase-wiki', 'merge-reviewer', 'release-reviewer', 'bmad-entrypoints', 'bmad-workflow'
+  ...skillGuideFeatureIds, 'codebase-wiki', 'merge-reviewer', 'release-reviewer', 'security-reviewer', 'bmad-entrypoints', 'bmad-workflow'
 ]);
 
 export function resolveSkillsContext(input: {

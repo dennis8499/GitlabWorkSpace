@@ -101,7 +101,7 @@ export async function readWorkflowKitRunnerBinding(root: string, verifiedMarker?
   }
   const actual = await runnerDigest(runnerPath);
   if (actual !== expected.toLowerCase()) throw new Error('WorkflowKit runner 與已驗證的安裝紀錄不符；請重新安裝工作流程包。');
-  let launch: Pick<WorkflowKitRunnerBinding, 'review_launch_versions' | 'wiki_doctor' | 'review_launch_request' | 'review_launch_no_fetch' | 'review_launch_sha256' | 'read_only_inspection' | 'read_only_manifest_sha256' | 'review_launch_tools'> = {};
+  let launch: Pick<WorkflowKitRunnerBinding, 'review_launch_versions' | 'security_review_launch' | 'wiki_doctor' | 'review_launch_request' | 'review_launch_no_fetch' | 'review_launch_sha256' | 'read_only_inspection' | 'read_only_manifest_sha256' | 'review_launch_tools'> = {};
   if (files[CAPABILITIES_FILE] !== undefined) {
     const capabilities = JSON.parse((await verifiedAsset(root, CAPABILITIES_FILE, files[CAPABILITIES_FILE])).toString('utf8'));
     if (capabilities.schema !== 'WorkflowKitRunnerCapabilities/v1' || capabilities.review_launch_request !== 1 || capabilities.read_only_inspection !== true) {
@@ -122,6 +122,7 @@ export async function readWorkflowKitRunnerBinding(root: string, verifiedMarker?
     await verifiedAsset(root, LAUNCH_FILE, files[LAUNCH_FILE]);
     launch = { review_launch_request: 1, read_only_inspection: true, review_launch_sha256: files[LAUNCH_FILE] as string,
       ...(Array.isArray(versions) ? { review_launch_versions: versions } : {}),
+      ...(capabilities.security_review_launch === 1 ? { security_review_launch: 1 } : {}),
       ...(capabilities.wiki_doctor === 1 ? { wiki_doctor: 1 as const } : {}),
       ...(capabilities.review_launch_no_fetch === true ? { review_launch_no_fetch: true as const } : {}),
       ...(capabilities.read_only_manifest_sha256 === true ? { read_only_manifest_sha256: true } : {}),
@@ -161,6 +162,7 @@ export async function workflowKitPythonCommand(python: PythonRuntime,
   if (runner.review_launch_request === 1) {
     const current = await readWorkflowKitRunnerBinding(root, installation);
     if (current?.review_launch_request !== 1 || current.review_launch_sha256 !== runner.review_launch_sha256 ||
+      current.security_review_launch !== runner.security_review_launch ||
       JSON.stringify(current.review_launch_versions) !== JSON.stringify(runner.review_launch_versions) ||
       current.review_launch_no_fetch !== runner.review_launch_no_fetch ||
       current.script_sha256 !== runner.script_sha256 || JSON.stringify(current.review_launch_tools) !== JSON.stringify(runner.review_launch_tools)) {

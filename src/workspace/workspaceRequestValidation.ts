@@ -25,7 +25,7 @@ const one = (...values: string[]): Check => ({ kind: 'one', values });
 const array = (rule: Check, max = 1000): Check => ({ kind: 'array', rule, max });
 const object = (fields: Shape): Check => ({ kind: 'object', fields });
 const dictionary = (rule: Check, max = 1000): Check => ({ kind: 'dictionary', rule, max });
-const strings = array(key), ids = array(id, 10000), tool = one('merge-reviewer', 'release-reviewer');
+const strings = array(key), ids = array(id, 10000), tool = one('merge-reviewer', 'release-reviewer', 'security-reviewer');
 const source = one('gitea', 'github'), mode = one('dashboard', 'clone', 'sa', 'bmad', 'developer', 'reviewer', 'git');
 const metadata: Shape = { operationId: optional({ kind: 'operationId' }),
   operationScope: optional(string(500)), hostSessionId: optional(identity), scopeEpoch: optional(integer), projectRevision: optional(key), editorDraftWrite: optional(boolean),
@@ -171,7 +171,7 @@ export const workspaceRequestSchemas = {
   selectMergeRequest: projectMr, refreshMergeRequest: projectMr, reconcileMergeRequestWrite: projectMr,
   loadMergeRequestSection: { ...projectMr, section: one('diffs', 'discussions') }, postMergeRequestNote: { ...projectMr, body: string(1_100_000, 1) },
   loadSkillBranches: { repo: path, revision: key, requestId: identity },
-  pickSkillBranch: { repo: path, revision: key, requestId: identity, field: one('merge-repo.base', 'merge-repo.head', 'release-review.base', 'release-review.head'), localOnly: optional(boolean) },
+  pickSkillBranch: { repo: path, revision: key, requestId: identity, field: one('merge-repo.base', 'merge-repo.head', 'release-review.base', 'release-review.head', 'security-review.base', 'security-review.head'), localOnly: optional(boolean) },
   loadReviewerCapabilities: review, loadReviewSessions: { revision: key, tool, requestId: optional(identity) },
   runWikiDoctor: { revision: key, requestId: identity },
   cancelReviewSession: review, copyReviewRefresh: review, copyReviewResume: review, openReviewReport: review,

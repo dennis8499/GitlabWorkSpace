@@ -293,6 +293,7 @@ export function codexReviewerTool(source: CodexCliSource): ReviewerToolId | unde
   if (source.kind === 'review') return source.tool;
   if (source.kind === 'skill') {
     if (source.featureId === 'merge-repo') return 'merge-reviewer';
+    if (source.featureId === 'security-review') return 'security-reviewer';
     if (source.featureId === 'release-review') return 'release-reviewer';
   }
 }

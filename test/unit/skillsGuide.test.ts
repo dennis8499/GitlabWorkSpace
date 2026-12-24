@@ -15,7 +15,7 @@ test('default guide prompts preserve workflow contracts without invoking an extr
       const inputs = Object.fromEntries(card.fields.map(field => [`${card.id}.${field.id}`,
         field.id === 'repo' ? context.repositories[0].path : field.id === 'issues' ? '#123'
           : field.id === 'selfEmails' ? 'dev@example.test' : field.id === 'remote' ? 'origin' : field.id === 'target' ? 'main'
-          : field.id === 'base' ? 'main' : field.id === 'head' ? 'feature/change' : field.defaultValue ?? 'fixture']));
+          : field.id === 'base' ? 'main' : field.id === 'head' ? 'feature/change' : field.defaultValue ?? (card.tool === 'security-reviewer' ? '' : 'fixture')]));
       const prompt = buildSkillGuidePrompt(card, inputs, { ...context, profile, root: context.repositories[0].path });
       if (card.tool === 'codebase-wiki') {
         assert.equal(prompt, buildWikiGuidePrompt(card.id, inputs, { ...context, profile, root: context.repositories[0].path }),
@@ -24,7 +24,7 @@ test('default guide prompts preserve workflow contracts without invoking an extr
       assert.doesNotMatch(prompt, /\$output-style|output-style\/SKILL\.md/, `${profile}/${card.id}`);
       assert.match(prompt, /只有使用者明確要求或選取 output-style/);
       assert.equal(prompt.split('只有使用者明確要求或選取 output-style').length - 1, 1);
-      if (['merge-reviewer', 'release-reviewer'].includes(card.tool)) assert.match(prompt, /輸出風格（報告階段）/);
+      if (['merge-reviewer', 'release-reviewer', 'security-reviewer'].includes(card.tool)) assert.match(prompt, /輸出風格（報告階段）/);
       assert.equal(withOutputStyle(prompt), prompt);
       assert.equal(withOutputStyle(prompt, 'report'), prompt);
       assert.match(prompt, /保留原 Skill 的必要欄位、證據、審查狀態/);
@@ -45,12 +45,12 @@ test('both profiles expose the supported Wiki and review cards', () => {
   for (const profile of ['group', 'repository'] as const) {
     assert.deepEqual(getSkillGuideCards(profile).map(card => card.id).sort(), [
       'adr', 'archaeology', 'audit', 'functional-exploration', 'ingest', 'lint', 'merge-repo', 'query',
-      'release-review', 'synthesis', 'visualize'
+      'release-review', 'security-review', 'synthesis', 'visualize'
     ]);
   }
 });
 
-test('three tool entrances retain Wiki drafts and supported default selections', () => {
+test('four tool entrances retain Wiki drafts and supported default selections', () => {
   const state = restoreSkillGuideState(undefined, { 'query.question': '退款流程？\n請附來源。' }, 'query');
   assert.equal(state.tool, 'codebase-wiki');
   assert.equal(state.selections['codebase-wiki'], 'query');

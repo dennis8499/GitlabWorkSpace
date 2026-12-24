@@ -1370,7 +1370,7 @@ function App() {
   }
   if (!snapshot) return <main class="loading"><span class="spinner" />正在載入 GitLab Workspace…</main>;
   const reviewerRepositories = snapshot.skillsContext?.reviewerRepositories ?? snapshot.skillsContext?.repositories ?? [];
-  const reviewerCardId = skillsGuide.tool === 'release-reviewer' ? 'release-review' : 'merge-repo';
+  const reviewerCardId = skillsGuide.tool === 'security-reviewer' ? 'security-review' : skillsGuide.tool === 'release-reviewer' ? 'release-review' : 'merge-repo';
   const reviewerRepo = resolveReviewerRepository(skillsGuide.inputs[`${reviewerCardId}.repo`] ?? '', reviewerRepositories);
   const currentSkillBranches = reviewerRepo?.path === skillBranches?.repo && snapshot.skillsContext?.revision === skillBranches?.revision ? skillBranches : undefined;
   const blockingWork = blockingWrite || (!snapshot.operationSnapshot && !!snapshot.busy);
@@ -1674,6 +1674,16 @@ function App() {
                     type: 'copyMergeRequestReviewPrompt', projectId: mr.project_id, iid: mr.iid,
                     reviewerTool: 'release-reviewer', expectedScope: snapshot.connectedScope
                   })}>複製 ReleaseReviewer 提示詞</button>
+                  {snapshot.skillsContext?.availableFeatures.includes('security-review') &&
+                    <button type="button" {...availabilityProps('mr-actions', mrBlockers['分支審查'])} onClick={() => post({
+                      type: 'copyMergeRequestReviewPrompt', projectId: mr.project_id, iid: mr.iid,
+                      reviewerTool: 'security-reviewer', expectedScope: snapshot.connectedScope
+                    })}>複製 SecurityReviewer 提示詞</button>}
+                  {snapshot.skillsContext?.availableFeatures.includes('security-review') &&
+                    <button type="button" {...availabilityProps('mr-actions', mrBlockers['分支審查'])} onClick={() => post({
+                      type: 'runCodexCli', source: { kind: 'merge-request', projectId: mr.project_id, iid: mr.iid,
+                        reviewerTool: 'security-reviewer', expectedScope: snapshot.connectedScope }
+                    })}>用 Codex CLI 安全審查</button>}
                 </div>
                 <CodexCliRuns runs={(snapshot.codexCliRuns ?? []).filter(run => run.projectId === mr.project_id && run.iid === mr.iid)}
                   onReset={resetCodexRun} onShow={showCodexTerminal} />

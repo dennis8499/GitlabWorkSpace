@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { advancedReviewFeatures, reviewOptions, supportsReviewLaunch, validateReviewOptions,
   type ReviewOptions, type ReviewLaunchBinding, type ReviewLaunchRequest } from './reviewLaunchProtocol';
-import { installedReviewerIdentity, isReviewerTool, type WorkflowKitRunnerBinding,
+import { reviewerDefinitions, installedReviewerIdentity, isReviewerTool, type WorkflowKitRunnerBinding,
   type InstalledReviewerBinding, type ReviewerCapabilities, type ReviewerToolId } from './reviewSessionProtocol';
 import { readReviewJob, readVerifiedReviewPublication, sameReviewPath } from './reviewSessions';
 
@@ -24,6 +24,11 @@ async function plainPath(file: string): Promise<void> {
 }
 
 function validateLaunchVersion(request: ReviewLaunchRequest) {
+  if (!isReviewerTool(request.tool) || request.draft_format !== reviewerDefinitions[request.tool].draft ||
+    request.tool === 'release-reviewer' && request.no_fetch !== undefined) throw new Error('審查工具與啟動格式不符。');
+  const scoped = request.tool === 'security-reviewer' && request.security?.mode !== 'diff';
+  if ([request.base, request.head].some(value => typeof value !== 'string' ||
+    (scoped ? value !== '' : !value.trim() || /[\r\n\0]/.test(value)))) throw new Error('審查範圍與版本不一致。');
   const options = reviewOptions(request);
   if (request.schema === 'ReviewLaunchRequest/v1' ? Object.keys(options).length > 0 :
     request.schema !== 'ReviewLaunchRequest/v2' || !request.binding?.workflow_kit_runner?.review_launch_versions?.includes(2)) {
@@ -79,7 +84,6 @@ export async function readSavedReviewLaunch(nativeRuntime: string, requestId: st
   const request = value as ReviewLaunchRequest;
   validateLaunchVersion(request);
   if (request.request_id !== requestId || !isReviewerTool(request.tool) || request.binding?.tool !== request.tool ||
-      (request.tool === 'merge-reviewer' ? request.draft_format !== 'compact' : request.draft_format !== 'v3' || request.no_fetch !== undefined) ||
       ![request.workspace, request.project, request.runtime_root].every(item => typeof item === 'string' && path.isAbsolute(item)) ||
       typeof request.base !== 'string' || typeof request.head !== 'string' ||
       request.no_fetch !== undefined && typeof request.no_fetch !== 'boolean' ||
@@ -92,11 +96,9 @@ export async function saveReviewLaunchRequest(request: ReviewLaunchRequest, acti
   validateLaunchVersion(request);
   request = { ...request, binding: installedReviewerIdentity(request.binding) };
   if (!/^[a-f0-9]{32}$/.test(request.request_id) || !isReviewerTool(request.tool) || request.binding.tool !== request.tool ||
-      (request.tool === 'merge-reviewer' ? request.draft_format !== 'compact' : request.draft_format !== 'v3' || request.no_fetch !== undefined) ||
       (request.no_fetch !== undefined && typeof request.no_fetch !== 'boolean') ||
       (request.refresh !== undefined && typeof request.refresh !== 'boolean') ||
-      ![request.workspace, request.project, request.runtime_root].every(value => path.isAbsolute(value)) ||
-      [request.base, request.head].some(value => !value || /[\r\n\0]/.test(value))) throw new Error('審查啟動輸入無效。');
+      ![request.workspace, request.project, request.runtime_root].every(value => path.isAbsolute(value))) throw new Error('審查啟動輸入無效。');
   const directory = path.join(reviewRunnerRuntime(request.runtime_root), 'launch');
   const file = path.join(directory, request.request_id + '.json');
   await plainPath(file);
@@ -126,6 +128,7 @@ export async function saveReviewLaunchRequest(request: ReviewLaunchRequest, acti
         throw new Error('同一 request 的啟動輸入已變更；請保留原紀錄並建立新的審查。', { cause: error });
       }
       if (JSON.stringify(previous.binding) !== JSON.stringify(request.binding)) {
+        if (request.tool === 'security-reviewer') throw new Error('請使用原綁定的 SecurityReviewer 與 WorkflowKit 套件恢復審查。', { cause: error });
         if (request.tool === 'release-reviewer') throw new Error('請使用原綁定的 Release Reviewer 與 WorkflowKit 套件恢復審查。', { cause: error });
         const job = await readReviewJob(request.runtime_root, request.request_id, request.workspace, [request.project], request.tool);
         if (!['ready', 'reviewing', 'validating', 'published'].includes(job.state) || job.inputs.base !== request.base || job.inputs.head !== request.head ||

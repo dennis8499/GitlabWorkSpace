@@ -6,6 +6,8 @@
 
 0.64.1 將 WorkflowKit 3.0.2 設為目前整合基準，並同步 BMAD 7.2.1 的教學目錄與入口。工作台仍依套件介面及能力啟用 WorkflowKit 功能。詳見[版本說明](docs/releases/v0.64.1.md)及[安裝與審查操作](docs/user-guide.md#skillswiki-與審查)。
 
+支援安裝具備 `security-review` 能力的 WorkflowKit 候選套件。在 Skills 或 MR 入口使用 SecurityReviewer 進行安全審查，從審查紀錄開啟報告。詳見[使用方式](docs/codex-cli.md#安全審查)。
+
 ## 快速開始
 
 1. 在 VS Code 選擇 **Extensions → Install from VSIX…**，安裝 [正式發布的 VSIX](https://github.com/dennis8499/GitlabWorkSpace/releases)。

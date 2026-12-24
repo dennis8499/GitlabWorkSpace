@@ -1,4 +1,4 @@
-import type { InstalledReviewerBinding, ReviewerCapabilities, ReviewerToolId } from './reviewSessionProtocol';
+import { reviewerDefinitions, type SecurityScope, type InstalledReviewerBinding, type ReviewerCapabilities, type ReviewerToolId } from './reviewSessionProtocol';
 
 export type DeploymentOrder = 'entry' | 'peer' | 'either';
 export interface RolloutPeer {
@@ -6,6 +6,7 @@ export interface RolloutPeer {
   rollout: { current?: string; planned?: string; deploy_first?: DeploymentOrder; rollback_first?: DeploymentOrder | 'none' };
 }
 export interface ReviewOptions {
+  security?: SecurityScope;
   compare_with?: string;
   previous_request_id?: string;
   workspace_context?: { repositories: RolloutPeer[] };
@@ -14,19 +15,31 @@ export interface ReviewOptions {
 export function advancedReviewFeatures(v2: boolean, capabilities?: ReviewerCapabilities) {
   const merge = capabilities?.schema === 'MergeReviewCapabilities/v1' ? capabilities.features : undefined;
   const release = capabilities?.schema === 'ReviewCapabilities/v1' && capabilities.tool === 'release-reviewer' ? capabilities.features : undefined;
-  return { compare: v2 && (merge?.compare_with === true || release?.review_history === true),
+  const security = capabilities?.schema === 'SecurityReviewCapabilities/v1' ? capabilities.features : undefined;
+  return { compare: v2 && (merge?.compare_with === true || release?.review_history === true || security?.review_history === true),
     rollout: v2 && release?.rollout_review === true, fsmonitor: v2 && release?.fsmonitor_control === true };
 }
 
 export function reviewOptions(request: ReviewOptions): ReviewOptions {
-  return { ...(request.compare_with !== undefined ? { compare_with: request.compare_with } : {}),
+  return { ...(request.security !== undefined ? { security: request.security } : {}),
+    ...(request.compare_with !== undefined ? { compare_with: request.compare_with } : {}),
     ...(request.previous_request_id !== undefined ? { previous_request_id: request.previous_request_id } : {}),
     ...(request.workspace_context !== undefined ? { workspace_context: request.workspace_context } : {}),
     ...(request.no_fsmonitor !== undefined ? { no_fsmonitor: request.no_fsmonitor } : {}) };
 }
 
 export function parseReviewOptions(tool: ReviewerToolId, inputs: Record<string, string>): ReviewOptions {
-  const previous = inputs[tool === 'merge-reviewer' ? 'merge-repo.previous' : 'release-review.previous'];
+  const previous = inputs[reviewerDefinitions[tool].card + '.previous'];
+  if (tool === 'security-reviewer') {
+    const get = (key: string) => (inputs['security-review.' + key] ?? '').trim();
+    const base = get('base'), head = get('head'), commit = get('commit');
+    if (!!base !== !!head || (commit && base)) throw new Error('請填妥兩個分支，或只指定一筆提交。');
+    const path = get('path').replaceAll('\\', '/'), evidence = get('evidence').replaceAll('\\', '/');
+    const security: SecurityScope = { mode: base ? 'diff' : commit ? 'commit' : 'snapshot',
+      ...(commit ? { commit } : {}), ...(path ? { path } : {}), ...(evidence ? { evidence } : {}),
+      ...(get('depth') === '深入複核' ? { deep: true } : {}) };
+    return { security, ...(previous ? { previous_request_id: previous } : {}) };
+  }
   if (tool === 'merge-reviewer') return previous ? { compare_with: previous } : {};
   const peers = inputs['release-review.rollout'];
   const monitor = inputs['release-review.noFsmonitor'];
@@ -38,6 +51,23 @@ export function parseReviewOptions(tool: ReviewerToolId, inputs: Record<string, 
 
 export function validateReviewOptions(tool: ReviewerToolId, options: ReviewOptions, project: string, id?: string) {
   const invalid = new Error('進階審查參數無效，請檢查歷次審查、關聯 Repo、版本及部署順序。');
+  if (tool === 'security-reviewer') {
+    const scope = options.security;
+    if (options.no_fsmonitor !== undefined || options.workspace_context !== undefined || !scope ||
+        !['snapshot', 'diff', 'commit'].includes(scope.mode) || (scope.mode === 'commit') !== (scope.commit !== undefined) ||
+        (scope.commit !== undefined && (typeof scope.commit !== 'string' || !/^[a-f0-9]{7,64}$/i.test(scope.commit))) ||
+        (scope.deep !== undefined && scope.deep !== true) ||
+        Object.keys(scope).some(k => !['mode', 'commit', 'deep', 'path', 'evidence', 'expected_base_sha', 'expected_head_sha'].includes(k))) throw invalid;
+    for (const file of [scope.path, scope.evidence]) {
+      if (file !== undefined && (typeof file !== 'string' || !file || /^[/-]|[\\:*?\p{Cc}]/u.test(file) ||
+          file.split('/').some(part => !part || ['.', '..', '.git'].includes(part)))) throw invalid;
+    }
+    if (scope.evidence && !/\.(md|sarif)$/i.test(scope.evidence)) throw invalid;
+    if (scope.expected_base_sha !== undefined || scope.expected_head_sha !== undefined) {
+      if (scope.mode !== 'diff' || [scope.expected_base_sha, scope.expected_head_sha].some(v =>
+        typeof v !== 'string' || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(v))) throw invalid;
+    }
+  } else if (options.security !== undefined) throw invalid;
   if (tool === 'merge-reviewer' ? options.previous_request_id !== undefined || options.workspace_context !== undefined ||
     options.no_fsmonitor !== undefined : options.compare_with !== undefined) throw invalid;
   if (options.no_fsmonitor !== undefined && typeof options.no_fsmonitor !== 'boolean') throw invalid;
@@ -74,7 +104,7 @@ export interface ReviewLaunchRequest extends ReviewOptions {
   workspace_file?: string;
   auth_scope?: string;
   binding: InstalledReviewerBinding;
-  draft_format: 'compact' | 'v3';
+  draft_format: 'compact' | 'v3' | 'security-v1';
   refresh?: boolean;
   no_fetch?: boolean;
 }
@@ -88,6 +118,12 @@ export interface ReviewLaunchBinding {
 export function supportsReviewLaunch(binding: InstalledReviewerBinding | undefined, capabilities: ReviewerCapabilities | undefined): boolean {
   const runner = binding?.workflow_kit_runner;
   if (runner?.review_launch_request !== 1 || runner.read_only_inspection !== true || !runner.review_launch_sha256) return false;
+  if (binding?.tool === 'security-reviewer') {
+    return runner.security_review_launch === 1 && runner.review_launch_versions?.includes(2) === true &&
+      capabilities?.schema === 'SecurityReviewCapabilities/v1' && capabilities.tool === binding.tool &&
+      capabilities.features.security_scope === true && capabilities.features.launch_preflight === true &&
+      capabilities.features.read_only_inspection === true;
+  }
   if (binding?.tool === 'release-reviewer') {
     return runner.review_launch_tools?.includes(binding.tool) === true && capabilities?.schema === 'ReviewCapabilities/v1' &&
       capabilities.tool === binding.tool && capabilities.prepare_evidence === true &&

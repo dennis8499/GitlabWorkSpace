@@ -1,6 +1,22 @@
-export type ReviewerToolId = 'merge-reviewer' | 'release-reviewer';
+export type ReviewerToolId = 'merge-reviewer' | 'release-reviewer' | 'security-reviewer';
+
+export const reviewerDefinitions = {
+  'merge-reviewer': { card: 'merge-repo', label: 'MergeReviewer', draft: 'compact', runtime: 'reviewRuntimeRoot' },
+  'release-reviewer': { card: 'release-review', label: 'ReleaseReviewer', draft: 'v3', runtime: 'releaseReviewRuntimeRoot' },
+  'security-reviewer': { card: 'security-review', label: 'SecurityReviewer', draft: 'security-v1', runtime: 'securityReviewRuntimeRoot' }
+} as const;
+
+export interface SecurityScope {
+  mode: 'snapshot' | 'diff' | 'commit';
+  commit?: string;
+  path?: string;
+  evidence?: string;
+  deep?: true;
+  expected_base_sha?: string;
+  expected_head_sha?: string;
+}
 export function isReviewerTool(value: unknown): value is ReviewerToolId {
-  return value === 'merge-reviewer' || value === 'release-reviewer';
+  return value === 'merge-reviewer' || value === 'release-reviewer' || value === 'security-reviewer';
 }
 
 export interface WorkflowKitRunnerBinding {
@@ -9,6 +25,7 @@ export interface WorkflowKitRunnerBinding {
   review_launch_request?: 1;
   review_launch_versions?: readonly number[];
   wiki_doctor?: 1;
+  security_review_launch?: 1;
   review_launch_no_fetch?: true;
   review_launch_sha256?: string;
   read_only_inspection?: true;
@@ -20,6 +37,7 @@ export interface WorkflowKitRunnerBinding {
 export function workflowKitRunnerIdentity(binding: WorkflowKitRunnerBinding): WorkflowKitRunnerBinding {
   return {
     script_path: binding.script_path, script_sha256: binding.script_sha256,
+    ...(binding.security_review_launch === 1 ? { security_review_launch: 1 } : {}),
     ...(binding.review_launch_versions ? { review_launch_versions: binding.review_launch_versions } : {}),
     ...(binding.review_launch_request !== undefined ? { review_launch_request: binding.review_launch_request } : {}),
     ...(binding.review_launch_no_fetch !== undefined ? { review_launch_no_fetch: binding.review_launch_no_fetch } : {}),
@@ -52,6 +70,7 @@ export interface ReviewOutcomeSummary {
   reviewComplete: boolean | null;
   reviewStatus: string;
   gaps: string[];
+  securityCounts?: { levels: Record<string, number>; pending: number };
   releaseCounts?: { blockerCount: number | null; gapCount: number | null; pendingConfirmationCount: number | null };
 }
 
@@ -83,6 +102,7 @@ export interface ReviewSessionSummary {
   state: string;
   phase: string;
   updatedAt: string;
+  security?: SecurityScope;
   reportPath?: string;
   error?: string;
   fetchCount: number;
@@ -186,7 +206,18 @@ export interface NativeMergeReviewerCapabilities {
   };
 }
 
-export type ReviewerCapabilities = ReviewerSessionCapabilities | NativeMergeReviewerCapabilities;
+export interface SecurityReviewerCapabilities {
+  schema: 'SecurityReviewCapabilities/v1';
+  tool: 'security-reviewer';
+  skill_version: string;
+  payload_sha256: string;
+  payload_files: number;
+  git_commands: 0;
+  network_commands: 0;
+  features: Partial<Record<ReviewerCapabilityFeature | 'security_scope' | 'no_fetch', boolean>>;
+}
+
+export type ReviewerCapabilities = ReviewerSessionCapabilities | NativeMergeReviewerCapabilities | SecurityReviewerCapabilities;
 
 export function supportsPrivateRefCleanup(capabilities?: ReviewerCapabilities): boolean {
   return capabilities?.schema === 'ReviewCapabilities/v1' && capabilities.tool === 'release-reviewer' &&

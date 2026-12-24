@@ -139,6 +139,7 @@ async function main() {
       repositories: [{ name: 'sample', path: repository, matched: true }] }, installed: state, revision: 'online-acceptance' });
     assert.ok(context.availableFeatures.includes('merge-repo'));
     assert.ok(context.availableFeatures.includes('release-review'));
+    if (release.descriptor.skills.includes('security-reviewer')) assert.ok(context.availableFeatures.includes('security-review'));
     assert.ok(context.availableFeatures.includes('query'));
     for (const skill of release.descriptor.skills) assert.ok(fs.statSync(path.join(target, '.agents/skills', skill, 'SKILL.md')).isFile());
     report.profiles.push({ profile, install: installed.status, repeated: proof ? 'verified-upstream' : repeated.status, skills: context.availableFeatures,

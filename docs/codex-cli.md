@@ -8,6 +8,12 @@ MR Reviewer 提示詞會固定目前 MR 的來源與目標 SHA，並帶入所選
 
 如需使用終端，從 **工具與環境 → Codex CLI** 檢查執行檔與登入狀態。可在 VS Code 使用者設定以 `gitlabWorkspace.codex.executablePath` 指定 CLI 路徑。BMAD 的 **其他方式 → 檢查 CLI Build Auto** 可檢查本機提交能力。
 
+## 安全審查
+
+安裝含 SecurityReviewer 的 WorkflowKit 後，在 Skills 選取 SecurityReviewer。只選 Repo 會審查當下已提交的 HEAD，也可同時填基礎與比較分支，或只提供一筆提交 SHA。可選填 Repo 內相對路徑、既有 Markdown 或 SARIF 告警、深入複核、僅本機及歷史報告。僅本機模式不查詢網路，模型服務仍須可用。
+
+在 MR 選擇「複製 SecurityReviewer 提示詞」可鎖定來源及目標 SHA。Git 物件須存在於本機。歷史面板可接續原請求、取消、以新請求重新審查或開啟已驗證的報告。安全審查只發布一份繁中 Markdown，列出風險等級、證據與缺口，不會自動修改程式或 GitLab 狀態。
+
 ## 復原本機工作流程鎖
 
 安裝或更新 WorkflowKit、啟動 Codex 時若遇到工作流程鎖錯誤，先開啟 GitLab Workspace Log，查看 `leaseKind`、`coordinationCode` 和 `leasePath`。Windows 會在能確認原擁有者及其程序樹都已結束時，自動復原新版鎖。`queue-timeout` 表示等候釋放逾時，可等目前工作結束後重試。`process-tree-unconfirmed`、`owner-unconfirmed` 或持續出現的 `metadata-missing`，可使用擴充功能隨附的 `resources/repair-workflow-lease.ps1` 檢查單一鎖。

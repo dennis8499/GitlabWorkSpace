@@ -128,7 +128,7 @@ export interface MergeRequestDetail {
 
 export const skillGuideFeatureIds = [
   'query', 'ingest', 'lint', 'audit', 'archaeology', 'functional-exploration', 'visualize', 'adr', 'synthesis',
-  'merge-repo', 'release-review'
+  'merge-repo', 'release-review', 'security-review'
 ] as const;
 
 export interface WikiDoctorResult {
@@ -180,6 +180,7 @@ export interface SkillsContext {
   workspaceRootAmbiguous?: boolean;
   reviewRuntimeRoot?: string;
   releaseReviewRuntimeRoot?: string;
+  securityReviewRuntimeRoot?: string;
   reviewAuthScope?: string;
 }
 
@@ -372,7 +373,7 @@ export type WorkspaceRequest = (NotificationRequest
   | { type: 'loadMergeRequestSection'; section: 'diffs' | 'discussions'; projectId: number; iid: number }
   | { type: 'postMergeRequestNote'; projectId: number; iid: number; body: string }
   | { type: 'loadSkillBranches'; repo: string; revision: string; requestId: string }
-  | { type: 'pickSkillBranch'; repo: string; revision: string; requestId: string; field: 'merge-repo.base' | 'merge-repo.head' | 'release-review.base' | 'release-review.head'; localOnly?: boolean }
+  | { type: 'pickSkillBranch'; repo: string; revision: string; requestId: string; field: 'merge-repo.base' | 'merge-repo.head' | 'release-review.base' | 'release-review.head' | 'security-review.base' | 'security-review.head'; localOnly?: boolean }
   | { type: 'loadReviewerCapabilities'; revision: string; requestId: string; tool: import('./reviewSessionProtocol').ReviewerToolId }
   | { type: 'loadReviewSessions'; revision: string; tool: import('./reviewSessionProtocol').ReviewerToolId; requestId?: string }
   | { type: 'runWikiDoctor'; revision: string; requestId: string }

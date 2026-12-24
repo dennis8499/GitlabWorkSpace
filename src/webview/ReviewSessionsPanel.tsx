@@ -31,13 +31,14 @@ const validationActivityLabel: Record<string, string> = {
 const duration = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
 export function ReviewSessions({ tool, sessions, error, privateRefCleanupRetry = false, onRefresh, onCancel, onCopyRefresh, onCopyResume, onOpenReport, onLoadProgress }: ReviewSessionsProps) {
-  const label = tool === 'merge-reviewer' ? '本機合併審查' : '本機上版檢查';
+  const label = tool === 'security-reviewer' ? '本機安全審查' : tool === 'merge-reviewer' ? '本機合併審查' : '本機上版檢查';
   return <section class="review-sessions" aria-label={label}>
     <header><h3>{label}</h3><button type="button" class="secondary" onClick={onRefresh}>更新審查狀態</button></header>
     {error ? <p role="status">{error}</p> : !sessions.length ? <p class="subtle">尚無審查紀錄。複製 Reviewer 提示詞並在 Codex 執行審查後，這裡會顯示各份審查的進度。</p>
       : <div class="review-session-list">{sessions.map(item => <article key={item.requestId}>
         <div><strong>{item.repository}</strong><small>{item.requestId.slice(0, 8)}</small></div>
-        <p>{item.head} → {item.base}</p>
+        <p>{item.base ? item.head + ' → ' + item.base : item.security?.commit ?? 'HEAD 快照'}
+          {item.security?.path && ' · ' + item.security.path}{item.security?.deep && ' · 深入複核'}</p>
         <p role="status">{stateLabel[item.state] ?? item.state} · {phaseLabel[item.phase] ?? item.phase}</p>
         {item.progress && (item.progress.validation || item.progress.stage === 'validation' || item.progress.stage === 'evidence-recheck') ? <p class="subtle">
           {item.progress.stage === 'evidence-recheck' ? '固定證據重驗' : '固定證據驗證'} {item.progress.completed}/{item.progress.total}
@@ -65,12 +66,16 @@ export function ReviewSessions({ tool, sessions, error, privateRefCleanupRetry =
         </p>}
         {item.state === 'published' && <div class={item.reviewOutcome?.reviewComplete === true ? 'review-outcome' : 'review-outcome warning'}>
           <p>審查覆蓋：{item.reviewOutcome?.reviewComplete === true ? '完整' : item.reviewOutcome?.reviewComplete === false ? '未完整' : '未知'}</p>
+          {item.reviewOutcome?.securityCounts && <p>{item.reviewOutcome.reviewStatus} · {
+            Object.entries(item.reviewOutcome.securityCounts.levels).map(([level, count]) => level + ' ' + count).join(' · ')
+          } · 待確認 {item.reviewOutcome.securityCounts.pending}</p>}
           {tool === 'release-reviewer' && item.reviewOutcome &&
             <p>發布時：阻擋 {item.reviewOutcome.releaseCounts?.blockerCount ?? '未知'} 項 · 缺口 {item.reviewOutcome.releaseCounts?.gapCount ?? '未知'} 項 · 人工核對 {item.reviewOutcome.releaseCounts?.pendingConfirmationCount ?? '未知'} 項</p>}
           {!!item.reviewOutcome?.gaps.length && <ul>{item.reviewOutcome.gaps.map((gap, index) => <li key={index}>{gap}</li>)}</ul>}
           {!item.reviewOutcome && <p>發布紀錄未保存有效的審查結果摘要，無法確認初次審查完整性。</p>}
         </div>}
         <details class="review-session-diagnostics"><summary>版本與診斷</summary><p class="subtle">遠端同步 {item.fetchCount} 次 · 物件快取 {item.packCacheHits} 份 · {new Date(item.updatedAt).toLocaleString()}</p>
+        {item.security && !item.baseSha && item.headSha && <p class="subtle">固定版本 {item.headSha.slice(0, 8)}</p>}
         {item.baseSha && item.headSha && <p class="subtle">固定版本 {item.headSha.slice(0, 8)} → {item.baseSha.slice(0, 8)}</p>}
         {item.capturedAt && <p class="subtle">證據擷取 {new Date(item.capturedAt).toLocaleString()}</p>}
         {item.gitCoordination && <p class="subtle">

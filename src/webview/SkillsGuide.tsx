@@ -12,7 +12,7 @@ import { reportLocalFeedback } from './notificationFeedback';
 import { BranchInput, type BranchReadStatus, type PickSkillBranch } from './BranchInput';
 import { ReviewOptions, reviewFormOptions } from './ReviewOptions';
 import { ReviewSessions } from './ReviewSessions';
-import { supportsPrivateRefCleanup, type ReviewerToolId, type ReviewSessionSummary } from '../workspace/reviewSessionProtocol';
+import { isReviewerTool, supportsPrivateRefCleanup, type ReviewerToolId, type ReviewSessionSummary } from '../workspace/reviewSessionProtocol';
 const fallbackActions = new ActionController(() => {});
 import { buildSkillGuidePrompt, resolveReviewerRepository, buildSkillGuideContext, canCopySkillPrompt, getSkillGuideCard, skillGuideTools,
   getSkillGuideCards, getSkillGuideFields, MERGE_NETWORK_LOCAL, type SkillGuideContext, type SkillGuideState, type SkillGuideToolId } from './skillsGuideData';
@@ -63,7 +63,7 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
   const tool = skillGuideTools.some(item => item.id === state.tool) ? state.tool : 'codebase-wiki';
   const card = getSkillGuideCard(tool, state.selections[tool], profile);
   const available = skillsContext ? skillsContext.availableFeatures.includes(card.id) : !!context.groupRoot && kitInstalled;
-  const reviewer = tool === 'merge-reviewer' || tool === 'release-reviewer';
+  const reviewer = isReviewerTool(tool);
   const repositoryTool = reviewer;
   const repositories = reviewerRepositories ?? context.repositories;
   const repoInput = state.inputs[`${card.id}.repo`] ?? '';
@@ -81,11 +81,11 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
       inputs: { ...current.inputs, [`${card.id}.repo`]: candidate.path } }));
   }, [repositoryTool, card.id, repoInput, repo, repositories]);
   useEffect(() => {
-    if (tool === 'merge-reviewer' || tool === 'release-reviewer') onLoadReviewSessions?.(tool);
-  }, [tool, skillsContext?.revision, operationScope]);
+    if (isReviewerTool(tool) && (tool !== 'security-reviewer' || available)) onLoadReviewSessions?.(tool);
+  }, [tool, skillsContext?.revision, operationScope, available]);
   useEffect(() => {
-    if (tool === 'merge-reviewer' || tool === 'release-reviewer') onLoadReviewerCapabilities?.(tool);
-  }, [tool, skillsContext?.revision, operationScope]);
+    if (isReviewerTool(tool) && (tool !== 'security-reviewer' || available)) onLoadReviewerCapabilities?.(tool);
+  }, [tool, skillsContext?.revision, operationScope, available]);
   let prompt = '', promptError = '';
   const modelRouting = false;
   const promptContext = repositoryTool ? { ...context, repositories, modelRouting } : context;
@@ -105,11 +105,12 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
     reportLocalFeedback(notice => actions.dispatch(notice), fixedErrors.includes(promptError) ? promptError : '無法產生 Skills 提示詞，請檢查工作區與欄位後重試。',
       { title: 'Skills 提示詞', context: { operationScope } });
   }, [actions, operationScope, skillsContext?.revision, context.root, context.groupRoot, context.workspaceRoot, card.id, promptError]);
-  const localOnly = card.id === 'merge-repo' && state.inputs['merge-repo.network'] === MERGE_NETWORK_LOCAL;
+  const localOnly = (card.id === 'merge-repo' || card.id === 'security-review') && state.inputs[card.id + '.network'] === MERGE_NETWORK_LOCAL;
+  const missingSecurity = tool === 'security-reviewer' && (!launchV2 || context.reviewerCapabilities?.schema !== 'SecurityReviewCapabilities/v1');
   const advanced = reviewer ? reviewFormOptions(tool, repo, state.inputs, reviewSessionsTool === tool ? reviewSessions : [],
     repositories, launchV2 === true, context.reviewerCapabilities) : undefined;
   const offlineBlocked = localOnly && reviewerNoFetchSupported !== true;
-  const ready = available && context.repositoryScanStatus === 'ready' && (!repositoryTool || !!selectedRepo)
+  const ready = available && !missingSecurity && context.repositoryScanStatus === 'ready' && (!repositoryTool || !!selectedRepo)
     && !offlineBlocked && !advanced?.invalid
     && !promptError && canCopySkillPrompt(card, state.inputs);
   const unavailable = skillsContext?.reason ?? (!context.root && !context.groupRoot ? '請先選擇專案資料夾。'
@@ -117,9 +118,10 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
     : !available ? '目前安裝版本未提供此功能，請更新 Skills。' : context.repositoryScanStatus !== 'ready' ? '正在辨識本機 Repo…' : '');
   const promptBlocked = firstBlocker(
     blockedWhen(!available, unavailable || '目前環境尚未提供此功能，請開啟設定準備 Skills。', 'warning'),
+    blockedWhen(missingSecurity, reviewerCapabilitiesStatus === 'loading' ? '正在核對安全審查能力。' : '安全審查需要支援此功能的 WorkflowKit。', 'warning'),
     blockedWhen(advanced?.invalid, '請確認進階審查選項與已驗證的歷次紀錄。', 'warning'),
     blockedWhen(offlineBlocked, reviewerCapabilitiesStatus === 'loading' ? '正在確認僅本機審查能力。' : '目前安裝無法確認僅本機審查能力；請更新工作流程包。', 'warning'),
-    blockedWhen(promptError, promptError, 'error'), blockedWhen(!ready, reviewer ? '請填妥必要欄位，並使用明確分支名稱。' : '請填妥必要欄位。'));
+    blockedWhen(promptError, promptError, 'error'), blockedWhen(!ready, tool === 'security-reviewer' ? '請選擇 Repo，並確認版本與相對路徑。' : reviewer ? '請填妥必要欄位，並使用明確分支名稱。' : '請填妥必要欄位。'));
   const copyBlocked = firstBlocker(blockedWhen(copyPending, '正在處理剪貼簿，請稍候。'), promptBlocked);
   const branchesBlocked = blockedWhen(!repo, '請先選擇目前工作區中的 Repo。');
   const groups = tool === 'codebase-wiki' ? wikiGroups : [{ title: '功能', ids: cards.filter(item => item.tool === tool).map(item => item.id) }];
@@ -168,7 +170,9 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
             onChange={event => {
               const nextRepo = event.currentTarget.value;
               onChange(current => ({ ...current, inputs: { ...current.inputs, [key]: nextRepo,
-                [`${card.id}.base`]: '', [`${card.id}.head`]: '', [`${card.id}.previous`]: '', ...(tool === 'release-reviewer' ? { 'release-review.rollout': '' } : {}) } }), { key, value: nextRepo });
+                [`${card.id}.base`]: '', [`${card.id}.head`]: '', [`${card.id}.previous`]: '', ...(tool === 'security-reviewer' ? {
+                  'security-review.commit': '', 'security-review.path': '', 'security-review.evidence': ''
+                } : tool === 'release-reviewer' ? { 'release-review.rollout': '' } : {}) } }), { key, value: nextRepo });
             }}>
             <option value="">{repositories.length ? '請選擇 VSCode 工作區中的 Repo' : '目前 VSCode 工作區尚未找到 Repo'}</option>
             {value && !selectedRepo && <option value={value} disabled>已保存的 Repo 不在目前工作區：{value}</option>}
@@ -183,6 +187,7 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
           else control = <input id={`wiki-input-${key}`} type="text" value={value} placeholder={item.placeholder} required={item.required} onInput={event => onInput(event.currentTarget.value)} />;
           return <label class="field wiki-guide-field" key={key} for={`wiki-input-${key}`}><span>{item.label}{item.required && <span class="wiki-required">（必填）</span>}</span>{control}</label>;
         })}</div>
+        {card.id === 'security-review' && <p class="subtle">只讀已提交版本。僅本機模式不查公開公告。深入複核會再次核對證據與限制。</p>}
         {card.id === 'merge-repo' && <p class="subtle">僅本機模式不執行 Git fetch 或套件上游 Web Search；Codex 模型服務仍需可用。</p>}
         {advanced && <ReviewOptions form={advanced} update={patch => onChange(current => ({
           ...current, inputs: { ...current.inputs, ...patch }
@@ -210,7 +215,7 @@ export function SkillsGuide({ state, onChange, onEnvironmentChange = onChange, o
           <p class="skills-next-step">複製提示詞後，貼到相同專案根目錄的 Codex 對話即可執行。</p>
         <OperationFeedback resourceKey={`skill:${card.id}`} scopeRevision={operationScope} />
         <OperationFeedback resourceKey="skills" scopeRevision={operationScope} />
-        {(tool === 'merge-reviewer' || tool === 'release-reviewer') && onLoadReviewSessions && <ReviewSessions tool={tool}
+        {isReviewerTool(tool) && (tool !== 'security-reviewer' || available) && onLoadReviewSessions && <ReviewSessions tool={tool}
           sessions={reviewSessionsTool === tool ? reviewSessions.filter(item => item.tool === tool) : []}
           privateRefCleanupRetry={supportsPrivateRefCleanup(context.reviewerCapabilities)}
           error={reviewSessionsTool === tool ? reviewSessionsError : undefined} onRefresh={() => onLoadReviewSessions(tool)}

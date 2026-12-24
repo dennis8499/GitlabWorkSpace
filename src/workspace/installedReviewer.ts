@@ -8,7 +8,7 @@ import { readWorkflowKitRunnerBinding, type VerifiedWorkflowKitInstallation } fr
 /** Bind a copied task to the actual installed entrypoint, without executing it. */
 export async function readInstalledReviewerBinding(root: string, tool: ReviewerToolId,
   installation?: VerifiedWorkflowKitInstallation): Promise<InstalledReviewerBinding> {
-  if (tool !== 'merge-reviewer' && tool !== 'release-reviewer') throw new Error('未知的 Reviewer 工具。');
+  if (tool !== 'merge-reviewer' && tool !== 'release-reviewer' && tool !== 'security-reviewer') throw new Error('未知的 Reviewer 工具。');
   const directory = path.resolve(root, '.agents', 'skills', tool);
   if (installation && !await ownedStoragePath(root, directory)) throw new Error('找不到已驗證的 Reviewer 目錄。');
   const directoryStat = await fs.lstat(directory);
