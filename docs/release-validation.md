@@ -7,6 +7,10 @@
 3. 以 `setup-local20` 建立 20 個本機 Git Repo fixture，再用 `--benchmark --fixture local20` 載入同一 VSIX 量測。Extension Host 對 GitLab API 使用 synthetic fixture transport，沒有讀取 GitLab token 或連到 GitLab。Repo 搜尋的 GitLab 請求須為 0，P95 至多 100 ms，暖啟至多 1,000 ms。Codex 終端須以五個新 VS Code profile 量測冷啟，並於暖機後在同一 profile 量測五次。每次須在 30 秒內收到已驗證的啟動回覆，且按 Enter 前保持等待。
 4. 留存每項證據並核對桌面驗收紀錄。驗證通過後，將該 JSON 登錄為 GitHub Actions 的 `GLW_DESKTOP_PROOF`，再建立指向同一 commit 的版本 tag。
 
+## 版本限定的驗收例外
+
+無法執行某項實網驗收時，只有明列於已提交的 `.github/release-waivers/vX.Y.Z.json` 才能略過。Verifier 目前只允許 waiver `workflowkit-gitea-online-offline`，且只套用於檔名及紀錄指定的版本。桌面 proof 會保留 `WAIVED` 狀態、阻擋原因證據摘要及 waiver 紀錄摘要；正式 Release notes 會列出例外。Waiver 不會將該項標成 `PASS`，其他桌面檢查仍須全部通過。
+
 桌面驗收紀錄使用 `gitlab-workspace/desktop-proof/v2`。包含 `sha`、`ciRunId`、`vsixSha256`，以及 `versions` 中的 `desktop`、`vscode`、`python`、`powerShell`、`codex`、`gitlab` 版號、`gitlabImage` 和 `workflowKit`。每個 `checks` 項目包含 `status` 與原始證據檔案的 `evidenceSha256`。完整項目見 `scripts/release_ci.py` 的 `DESKTOP_CHECKS`。效能欄位為 `local20.repositories`、`local20.gitlabRequests`、`local20.p95Ms`、`local20.warmMs`，以及各含五次量測的 `terminal.coldMs` 與 `terminal.warmMs`。
 
 ```powershell

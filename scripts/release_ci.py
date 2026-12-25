@@ -134,12 +134,24 @@ def identity(root, repository):
             all(re.fullmatch(r"\d+\.\d+\.\d+", target[key]) for key in ("python", "vscode")),
             "Invalid pinned Windows release target")
     validate_version(repository, version)
+    waiver_path = f".github/release-waivers/v{version}.json"
+    desktop_waiver = None
+    desktop_waiver_sha256 = None
+    if (root / waiver_path).is_file():
+        waiver_raw = git_blob(root, waiver_path)
+        desktop_waiver = json.loads(waiver_raw)
+        validate_desktop_waiver(desktop_waiver, version)
+        desktop_waiver_sha256 = digest(waiver_raw)
+        paths.append(waiver_path)
     source = {"repository": repository, "sha": sha, "tree": git(root, "rev-parse", "HEAD^{tree}"),
             "version": version, "workflow": ".github/workflows/" + spec["workflow"],
             "inputs": {p: digest(git_blob(root, p)) for p in paths}, "matrix": spec["cells"],
             "canonical": spec["canonical"], "fixed_dependencies": spec.get("fixed_dependencies", {})}
     if target:
         source["release_target"] = target
+    if desktop_waiver is not None:
+        source["desktop_waiver"] = desktop_waiver
+        source["desktop_waiver_sha256"] = desktop_waiver_sha256
     return source
 
 
@@ -412,6 +424,24 @@ DESKTOP_CHECKS = frozenset({
     "uncertain-write-reconciliation", "overlapping-group-boards", "native-mr-diff", "native-push-approval",
     "native-worker-2000", "workflowkit-github-online-offline", "workflowkit-gitea-online-offline", "keyboard",
 })
+DESKTOP_WAIVABLE_CHECKS = frozenset({"workflowkit-gitea-online-offline"})
+DESKTOP_WAIVER_SCHEMA = "gitlab-workspace/desktop-acceptance-waiver/v1"
+
+
+def validate_desktop_waiver(waiver, version):
+    require(isinstance(waiver, dict) and waiver.get("schema") == DESKTOP_WAIVER_SCHEMA,
+            "Desktop acceptance waiver missing or invalid")
+    require(waiver.get("version") == version, "Desktop acceptance waiver version differs")
+    checks = waiver.get("checks")
+    require(isinstance(checks, dict) and checks and set(checks) <= DESKTOP_WAIVABLE_CHECKS,
+            "Desktop acceptance waiver contains an unsupported check")
+    for name, item in checks.items():
+        require(isinstance(item, dict), "Desktop acceptance waiver entry is invalid: " + name)
+        reason = item.get("reason")
+        require(item.get("status") == "WAIVED" and isinstance(reason, str) and reason.strip() == reason and
+                0 < len(reason) <= 500 and "\n" not in reason and "\r" not in reason,
+                "Desktop acceptance waiver needs a concise single-line reason: " + name)
+    return waiver
 
 
 def _verify_desktop_proof(source, proof, run_id, *, vsix_digest):
@@ -424,12 +454,29 @@ def _verify_desktop_proof(source, proof, run_id, *, vsix_digest):
     versions.update(gitlab=target["gitlab"]["version"], gitlabImage=target["gitlab"]["image"],
                     workflowKit=target["workflowKit"])
     require(proof.get("versions") == versions, "Desktop verification versions differ from release target")
+    waiver = source.get("desktop_waiver")
+    waiver_checks = {}
+    waiver_sha256 = None
+    if waiver is not None:
+        validate_desktop_waiver(waiver, source["version"])
+        waiver_checks = waiver["checks"]
+        waiver_sha256 = source.get("desktop_waiver_sha256")
+        require(re.fullmatch(r"[0-9a-f]{64}", str(waiver_sha256 or "")) is not None,
+                "Desktop acceptance waiver is not source-bound")
     checks = proof.get("checks", {})
     require(isinstance(checks, dict) and DESKTOP_CHECKS <= set(checks), "Desktop verification checks missing")
     for name in DESKTOP_CHECKS:
         check = checks[name]
-        require(isinstance(check, dict) and check.get("status") == "PASS" and
-                re.fullmatch(r"[0-9a-f]{64}", str(check.get("evidenceSha256", ""))), "Desktop verification failed: " + name)
+        require(isinstance(check, dict) and
+                re.fullmatch(r"[0-9a-f]{64}", str(check.get("evidenceSha256", ""))),
+                "Desktop verification failed: " + name)
+        if name in waiver_checks:
+            waiver_item = waiver_checks[name]
+            require(check.get("status") == "WAIVED" and check.get("waiverReason") == waiver_item["reason"] and
+                    check.get("waiverRecordSha256") == waiver_sha256,
+                    "Desktop verification waiver differs from its source record: " + name)
+        else:
+            require(check.get("status") == "PASS", "Desktop verification failed: " + name)
 
     def within(value, bound):
         return type(value) in (int, float) and 0 <= value <= bound
@@ -470,6 +517,10 @@ def publish_assets(api, tag, source, files, *, proof_run_id=None, desktop_proof=
                         "- Published bytes match the validated canonical artifacts.\n\n"
                         "| Asset | SHA-256 | Bytes |\n| --- | --- | ---: |\n" +
                         "".join(f"| `{name}` | `{asset_digests[name]}` | {len(data)} |\n" for name, data in sorted(files.items())))
+        waiver = source.get("desktop_waiver")
+        if waiver:
+            verification += "\n### Desktop acceptance waiver\n\n" + "".join(
+                f"- `{name}`: {item['reason']}\n" for name, item in sorted(waiver["checks"].items()))
         release = api.request("releases", "POST", {"tag_name": tag, "target_commitish": source["sha"],
                               "name": tag, "body": notes["body"] + verification, "draft": True, "prerelease": expected_prerelease})
     require(bool(release.get("prerelease")) == expected_prerelease, "Existing release prerelease status conflicts with version")

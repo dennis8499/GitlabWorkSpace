@@ -1,0 +1,10 @@
+{
+  "schema": "gitlab-workspace/desktop-acceptance-waiver/v1",
+  "version": "0.64.4",
+  "checks": {
+    "workflowkit-gitea-online-offline": {
+      "status": "WAIVED",
+      "reason": "Company-internal DNS for tech-sharing.cathaysec.com.tw is unavailable from this desktop; the user explicitly authorized skipping this live Gitea check for v0.64.4. The pinned WorkflowKit GitHub online/offline check passed."
+    }
+  }
+}

@@ -199,7 +199,8 @@ class ProofTests(unittest.TestCase):
     def test_describe_rejects_a_conflicting_committed_release_target(self):
         root = Path(__file__).resolve().parents[1]
         target = json.loads((root / "release-target.json").read_text(encoding="utf-8"))
-        blobs = {name: (root / name).read_bytes() for name in ("package.json", "package-lock.json")}
+        blobs = {name: (root / name).read_bytes() for name in
+                 ("package.json", "package-lock.json", ".github/release-waivers/v0.64.4.json")}
 
         def read_blob(_root, relative):
             if relative == "release-target.json":
@@ -407,6 +408,32 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("/actions/runs/10", created[0]["body"])
         self.assertIn(expected_digest, created[0]["body"])
 
+    def test_new_release_notes_disclose_desktop_acceptance_waivers(self):
+        request = self.api.request.side_effect
+        created = []
+        reason = "The internal Gitea endpoint is unreachable from the desktop."
+        self.source["desktop_waiver"] = {
+            "schema": ci.DESKTOP_WAIVER_SCHEMA,
+            "version": self.source["version"],
+            "checks": {"workflowkit-gitea-online-offline": {"status": "WAIVED", "reason": reason}},
+        }
+
+        def create(path, method="GET", data=None, **kwargs):
+            if path.startswith("releases/tags/"):
+                return None
+            if path == "releases/generate-notes":
+                return {"body": "Generated changes"}
+            if path == "releases" and method == "POST":
+                created.append(data)
+                return self.release
+            return request(path, method, data, **kwargs)
+
+        self.api.request.side_effect = create
+        ci.publish_assets(self.api, "v1.2.3", self.source, self.files, proof_run_id=10)
+        self.assertIn("Desktop acceptance waiver", created[0]["body"])
+        self.assertIn("workflowkit-gitea-online-offline", created[0]["body"])
+        self.assertIn(reason, created[0]["body"])
+
     def test_existing_workspace_prerelease_flag_must_match_original_policy(self):
         for version, expected in (("0.1.0", True), ("1.2.3-beta.1", True), ("1.2.3+sha", False), ("1.2.3", False)):
             source = dict(self.source, repository="owner/GitlabWorkSpace", version=version)
@@ -464,6 +491,58 @@ class DesktopProofTests(unittest.TestCase):
         ):
             with self.subTest(fields=fields), self.assertRaises(ci.ProofError):
                 ci.verify_desktop_proof(source, dict(proof, **fields), artifact, "10")
+
+    def test_only_source_bound_gitea_waiver_is_accepted(self):
+        target = json.loads((Path(__file__).resolve().parents[1] / "release-target.json").read_text(encoding="utf-8"))
+        artifact = b"fixture-vsix"
+        reason = "Company internal DNS is unavailable; skip this release's live Gitea check."
+        waiver = {
+            "schema": ci.DESKTOP_WAIVER_SCHEMA,
+            "version": target["version"],
+            "checks": {"workflowkit-gitea-online-offline": {"status": "WAIVED", "reason": reason}},
+        }
+        waiver_sha256 = "c" * 64
+        source = {"sha": "a" * 40, "version": target["version"], "release_target": target,
+                  "desktop_waiver": waiver, "desktop_waiver_sha256": waiver_sha256}
+        versions = {name: target[name] for name in ("desktop", "vscode", "python", "powerShell", "codex")}
+        versions.update(gitlab=target["gitlab"]["version"], gitlabImage=target["gitlab"]["image"],
+                        workflowKit=target["workflowKit"])
+        proof = {
+            "schema": "gitlab-workspace/desktop-proof/v2", "sha": source["sha"], "ciRunId": 10,
+            "vsixSha256": ci.digest(artifact), "versions": versions,
+            "checks": {check: {"status": "PASS", "evidenceSha256": "b" * 64} for check in ci.DESKTOP_CHECKS},
+            "local20": {"repositories": 20, "gitlabRequests": 0, "p95Ms": 100, "warmMs": 1_000},
+            "terminal": {"coldMs": [30_000] * 5, "warmMs": [12_000] * 5},
+        }
+        proof["checks"]["workflowkit-gitea-online-offline"] = {
+            "status": "WAIVED", "evidenceSha256": "b" * 64,
+            "waiverReason": reason, "waiverRecordSha256": waiver_sha256,
+        }
+        ci.verify_desktop_proof(source, proof, artifact, "10")
+
+        for changed in (
+            {"checks": {"workflowkit-gitea-online-offline": {"status": "WAIVED", "reason": "wrong"}}},
+            {"checks": {"gitlab-live-writes": {"status": "WAIVED", "reason": reason}}},
+        ):
+            with self.subTest(changed=changed), self.assertRaises(ci.ProofError):
+                ci.verify_desktop_proof(dict(source, desktop_waiver=dict(waiver, **changed)), proof, artifact, "10")
+
+        for changed_check in (
+            dict(proof["checks"]["workflowkit-gitea-online-offline"], waiverReason="wrong"),
+            dict(proof["checks"]["workflowkit-gitea-online-offline"], waiverRecordSha256="d" * 64),
+            dict(proof["checks"]["workflowkit-gitea-online-offline"], status="BLOCKED"),
+        ):
+            invalid = copy.deepcopy(proof)
+            invalid["checks"]["workflowkit-gitea-online-offline"] = changed_check
+            with self.subTest(changed_check=changed_check), self.assertRaises(ci.ProofError):
+                ci.verify_desktop_proof(source, invalid, artifact, "10")
+
+    def test_current_release_waiver_is_bound_to_committed_source(self):
+        root = Path(__file__).resolve().parents[1]
+        source = ci.identity(root, "dennis8499/" + ci.PRODUCT)
+        waiver_path = f".github/release-waivers/v{source['version']}.json"
+        self.assertEqual(source["inputs"][waiver_path], source["desktop_waiver_sha256"])
+        self.assertEqual(set(source["desktop_waiver"]["checks"]), {"workflowkit-gitea-online-offline"})
 
 
 class WorkflowEvidenceContractTests(unittest.TestCase):
